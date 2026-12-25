@@ -1,0 +1,220 @@
+"""Tests for v1.31.0 Payload Safety Guard, Downloader Plugin Decoupling, and ROM Hub Delivery."""
+from __future__ import annotations
+
+import json
+import tarfile
+from types import SimpleNamespace
+import urllib.error
+import urllib.request
+import threading
+from http.server import ThreadingHTTPServer
+import zipfile
+
+import pytest
+
+from romarr import (
+    downloaders,
+    downloader_plugins,
+    hub,
+    payload_guard as pg,
+    plugin_dashboard as pd,
+    ui,
+)
+from romarr.app import ROMarr, make_handler
+
+
+# ---- Strict Payload & Executable Malware Guard ----
+
+def test_disguised_double_extensions_blocked_even_on_pc_repacks():
+    for bad in ("Super Mario.gba.exe", "Zelda.zip.scr", "Disc.iso.lnk", "Setup.7z.bat"):
+        reason = pg.check_filename(bad, "win", allows_installers=True, source="test")
+        assert "disguised executable" in reason.lower(), bad
+
+
+def test_console_executables_blocked_and_pc_requires_explicit_installer_flag():
+    assert "unexpected executable" in pg.check_filename("Setup.exe", "gba", source="test").lower()
+    assert "unexpected executable" in pg.check_filename("Installer.msi", "nds", source="test").lower()
+    assert "unexpected executable" in pg.check_filename("run.ps1", "snes", source="test").lower()
+    # Even on Windows/PC, executables are refused unless allows_installers=True!
+    assert "unexpected executable" in pg.check_filename("Setup.exe", "win", allows_installers=False, source="test").lower()
+    assert pg.check_filename("Setup.exe", "win", allows_installers=True, source="test") == ""
+    assert pg.allows_installers_for("repacks", "win") is True
+    assert pg.allows_installers_for("vimm-net", "win") is False
+    assert pg.allows_installers_for("repacks", "gba") is False
+
+
+def test_magic_byte_guard_blocks_renamed_pe_exe_and_zip_member_exe(tmp_path):
+    # A real PE header disguised as a .gba ROM must be detected and deleted!
+    fake_rom = tmp_path / "Zelda.gba"
+    mz_payload = b"MZ" + b"\x90" * 58 + (0x80).to_bytes(4, "little") + b"This program cannot be run in DOS mode."
+    fake_rom.write_bytes(mz_payload)
+    with pytest.raises(RuntimeError, match="MZ header"):
+        pg.inspect_downloaded_file(fake_rom, "gba", allows_installers=False, source="hub:test")
+    assert not fake_rom.exists()
+
+    # A ZIP containing a renamed PE executable inside must also be caught and deleted!
+    sneaky_zip = tmp_path / "Metroid.zip"
+    with zipfile.ZipFile(sneaky_zip, "w") as zf:
+        zf.writestr("Metroid.gba", mz_payload)
+    with pytest.raises(RuntimeError, match="MZ header"):
+        pg.inspect_downloaded_file(sneaky_zip, "gba", allows_installers=False, source="hub:test")
+    assert not sneaky_zip.exists()
+
+    # A TAR archive containing an .exe must be caught and deleted!
+    bad_tar = tmp_path / "Game.tar.gz"
+    exe_src = tmp_path / "setup.exe"
+    exe_src.write_bytes(b"not even mz")
+    with tarfile.open(bad_tar, "w:gz") as tf:
+        tf.add(exe_src, arcname="setup.exe")
+    with pytest.raises(RuntimeError, match="unexpected executable"):
+        pg.inspect_downloaded_file(bad_tar, "psx", allows_installers=False, source="hub:test")
+    assert not bad_tar.exists()
+
+    # A clean ROM archive passes untouched.
+    clean_zip = tmp_path / "Clean.zip"
+    with zipfile.ZipFile(clean_zip, "w") as zf:
+        zf.writestr("Super Metroid (USA).sfc", b"\x00" * 128)
+    pg.inspect_downloaded_file(clean_zip, "snes", allows_installers=False, source="hub:test")
+    assert clean_zip.exists()
+
+
+def test_delivery_target_blocks_executable_urls_and_bad_schemes():
+    assert "unsupported URL scheme" in pg.check_delivery_target("javascript:alert(1)", "Game", "gba")
+    assert "unexpected executable" in pg.check_delivery_target("https://example.org/files/Setup.exe", "Game", "gba")
+    assert pg.check_delivery_target("https://example.org/files/Game.zip", "Game.zip", "gba") == ""
+
+
+def test_plugin_safety_profile_distinguishes_rom_only_installer_and_metadata():
+    assert pg.plugin_safety_profile("vimm-net", ["search", "importer"], ["gba", "3ds"])["mode"] == "rom_only"
+    assert pg.plugin_safety_profile("repacks", ["search", "torrent"], ["win"])["mode"] == "installer_verified"
+    assert pg.plugin_safety_profile("hasheous", ["metadata"], ["snes"])["mode"] == "metadata_only"
+
+
+# ---- Downloader Plugin Decoupling (Apple / Store / Plugin-Only Mode) ----
+
+def test_plugin_only_mode_gates_all_core_and_modular_download_clients(monkeypatch):
+    monkeypatch.setattr(downloader_plugins, "_enabled_downloader_plugins", lambda: set())
+    env_store = {"ROMARR_APP_STORE_MODE": "1"}
+    try:
+        downloaders.refresh_client_modules(env=env_store)
+        assert dict(downloaders.CLIENT_TYPES) == {}
+        st = downloader_plugins.status(env=env_store)
+        assert st["app_store_mode"] is True
+        assert st["plugin_only_mode"] is True
+        assert st["plugin_backed"] is False
+        assert len(st["packs"]) >= 5
+
+        # Enabling the 'downloaders' plugin unlocks download clients dynamically.
+        monkeypatch.setattr(downloader_plugins, "_enabled_downloader_plugins", lambda: {"downloaders"})
+        downloaders.refresh_client_modules(env=env_store)
+        assert "qbittorrent" in downloaders.CLIENT_TYPES
+        assert "jdownloader" in downloaders.CLIENT_TYPES
+        assert "nzbget" not in downloaders.CLIENT_TYPES  # requires 'usenet' plugin
+    finally:
+        # Always restore default unrestricted client types for subsequent tests.
+        downloaders.refresh_client_modules(env={})
+    assert "qbittorrent" in downloaders.CLIENT_TYPES
+    assert "nzbget" in downloaders.CLIENT_TYPES
+
+
+# ---- Delivery API, Safety API, and Plugin Self-Test ----
+
+@pytest.fixture()
+def api_server(tmp_path):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k"})
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", service
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _req(base, path, body=None, key="k"):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(base + path, data=data, method="POST" if data else "GET")
+    if key:
+        req.add_header("X-Api-Key", key)
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+
+
+def test_hub_safety_delivery_preference_and_jdownloader_browser_handoff(api_server, monkeypatch):
+    base, service = api_server
+    code, out = _req(base, "/api/v1/hub/safety")
+    assert code == 200
+    assert out["guard_active"] is True
+    assert out["executables_only_for_repacks"] is True
+    assert out["blocked_extensions_count"] >= 30
+
+    # Save preferred delivery mode per plugin.
+    code, out = _req(base, "/api/v1/hub/plugin/delivery", {"slug": "homebrew", "mode": "jdownloader"})
+    assert code == 200 and out["mode"] == "jdownloader"
+    assert service.store.settings["hub_plugin_delivery"]["homebrew"] == "jdownloader"
+    code, _ = _req(base, "/api/v1/hub/plugin/delivery", {"slug": "homebrew", "mode": "bad"})
+    assert code == 400
+
+    # Mock URL resolution & JDownloader client for safe delivery tests.
+    monkeypatch.setattr(hub, "resolve_delivery_urls", lambda row: {
+        "ok": True,
+        "urls": [{"url": "https://hh3.gbdev.io/entries/demo/demo.gb", "filename": "demo.gb"}],
+        "browser_url": "https://hh.gbdev.io/game/demo",
+    })
+    sent_urls = []
+    fake_jd = SimpleNamespace(add=lambda url, **kw: sent_urls.append((url, kw)) or True)
+    service.clients = [({"type": "jdownloader", "name": "My JD2"}, fake_jd)]
+
+    code, out = _req(base, "/api/v1/hub/plugin/deliver", {
+        "slug": "homebrew", "mode": "jdownloader",
+        "item": {"title": "Demo GB", "platform": "gb", "url": "https://hh.gbdev.io/game/demo"},
+    })
+    assert code == 200 and out["ok"] is True and out["client"] == "My JD2"
+    assert sent_urls == [("https://hh3.gbdev.io/entries/demo/demo.gb", {"name": "Demo GB"})]
+
+    code, out = _req(base, "/api/v1/hub/plugin/deliver", {
+        "slug": "homebrew", "mode": "browser",
+        "item": {"title": "Demo GB", "platform": "gb", "url": "https://hh.gbdev.io/game/demo"},
+    })
+    assert code == 200 and out["ok"] is True and out["url"] == "https://hh.gbdev.io/game/demo"
+
+    # Console executable delivery MUST be blocked before reaching JDownloader!
+    code, out = _req(base, "/api/v1/hub/plugin/deliver", {
+        "slug": "vimm-net", "mode": "jdownloader",
+        "item": {"title": "Setup.exe", "platform": "gba", "url": "https://vimm.net/Setup.exe"},
+    })
+    assert code == 400 and out.get("blocked") is True
+
+
+def test_hub_ui_exposes_safety_shield_update_all_and_delivery_controls():
+    assert 'id="pd-safety-delivery"' in ui.JS
+    assert 'id="pd-delivery-mode"' in ui.JS
+    assert 'id="pd-test"' in ui.JS
+    assert 'id="hub-update-all"' in ui.JS
+    assert 'data-hub-jd=' in ui.JS
+    assert '/api/v1/hub/plugin/deliver' in ui.JS
+    assert '/api/v1/hub/plugin/delivery' in ui.JS
+    assert '/api/v1/hub/plugin/update-all' in ui.JS
+    assert "Strict ROM Guard Active" in ui.JS
+
+
+def test_payload_guard_blocks_tar_gz_executable_magic_and_corrupt_zip(tmp_path):
+    import io
+
+    pe_hdr = b"MZ\x90\x00" + b"\x00" * 56 + (0x40).to_bytes(4, "little") + b"PE\x00\x00" + b"\x00" * 32
+    targz = tmp_path / "hack.tar.gz"
+    with tarfile.open(targz, "w:gz") as tf:
+        info = tarfile.TarInfo("game.sfc")
+        info.size = len(pe_hdr)
+        tf.addfile(info, io.BytesIO(pe_hdr))
+    with pytest.raises(RuntimeError, match="Blocked disguised binary payload"):
+        pg.inspect_downloaded_file(targz, "snes", source="smwcentral")
+    assert not targz.exists()
+
+    corrupt = tmp_path / "broken.zip"
+    corrupt.write_bytes(b"PK\x03\x04corrupted-zip-data")
+    with pytest.raises(RuntimeError, match="corrupted ZIP"):
+        pg.inspect_downloaded_file(corrupt, "snes", source="smwcentral")
+    assert not corrupt.exists()

@@ -8,9 +8,9 @@ IOS_URL="https://github.com/beeware/Python-Apple-support/releases/download/${PY_
 IOS_SHA256="f1d27dc103e12726381d23e564dca490ebd5ded1ef3d207dce8cdd2deff1dbb7"
 MAC_URL="https://github.com/beeware/Python-Apple-support/releases/download/${PY_TAG}/Python-3.13-macOS-support.b19.tar.gz"
 MAC_SHA256="46b5089960774ade0d027a6be2c6357af2fd3fc9946ffbe66bf68bb252c7fb38"
-ROM_HUB_COMMIT="4846b5a39be6be34d2dab554986166a98a407527"
+ROM_HUB_COMMIT="ade3a16994a3ce174bbb634ca3e2732a669d83ea"
 ROM_HUB_URL="https://codeload.github.com/BlizzHacker/rom-hub/tar.gz/${ROM_HUB_COMMIT}"
-ROM_HUB_SHA256="0626ac99e5b1b71b7f7bdeb726b134b6a4510100fcc04ed0513b9e840d206f0e"
+ROM_HUB_SHA256="23f2a17518a24f4372bd53dfe2629a45a3f5ec1e1d27c3c6f14d119853a5f00e"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 gen="$root/desktop/apple/Generated"

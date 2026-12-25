@@ -1204,6 +1204,7 @@ class ROMarr:
         self.downloads_disabled_by_policy = (
             self.app_store_mode
             or str(e.get("ROMARR_DISABLE_DOWNLOADS", "")).strip().lower() in ("1", "true", "yes")
+            or str(e.get("ROMARR_PLUGIN_DOWNLOADERS_ONLY", "")).strip().lower() in ("1", "true", "yes")
         )
         self.game_library = build_library(self.initial_library_kind, e)
         # Kept under the old name so the rest of the service, and anything that
@@ -5628,6 +5629,15 @@ class ROMarr:
             judged[:len(usable)] = [by_id[id(r)] for r in ordered]
 
         key = f"{game}|{platform.slug if platform else ''}"
+        def _safe_hub_source_id(download_url: str) -> str:
+            raw = str(download_url or "")
+            if not raw.startswith(hub.HUB_SCHEME):
+                return ""
+            try:
+                return str(hub.decode_result(raw).get("source_id") or "")
+            except ValueError:
+                return ""
+
         held = {}
         items = []
         for n, (verdict, r, fallback_rank) in enumerate(judged):
@@ -5649,6 +5659,8 @@ class ROMarr:
                 # browser may have.
                 "info_url": getattr(r, "info_url", ""),
                 "play_url": getattr(r, "play_url", ""),
+                "hub_slug": (r.indexer[4:] if str(r.indexer or "").startswith("hub:") else ""),
+                "hub_source_id": _safe_hub_source_id(r.download_url),
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
@@ -20749,13 +20761,27 @@ def make_handler(service: ROMarr):
                     "downloads_allowed": service.downloads_allowed(),
                     "registered_client_types": sorted(CLIENT_TYPES.keys()),
                 })
+            if route.path == "/api/v1/hub/safety":
+                from . import payload_guard
+                return self._json(200, {
+                    **payload_guard.safety_status(),
+                    "clamav_enabled": bool(service.store.settings.get("clamav_enabled")),
+                    "dats_loaded": len(getattr(service.dats, "dats", {}) or {}),
+                })
             if route.path in ("/api/v1/hub/plugin/detail", "/api/v1/hub/plugin/sync"):
                 slug = (query.get("slug") or [""])[0].strip()
                 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
                     return self._json(400, {"error": "a plugin slug is required"})
                 if route.path == "/api/v1/hub/plugin/sync":
                     return self._json(200, plugin_dashboard.sync_status(slug))
-                result = plugin_dashboard.detail(slug)
+                jd_name = next(
+                    (str(cfg.get("name") or "JDownloader 2")
+                     for cfg, cli in getattr(service, "clients", ())
+                     if str(cfg.get("type") or "").lower() == "jdownloader" and cli is not None),
+                    "",
+                )
+                result = plugin_dashboard.detail(
+                    slug, settings=service.store.settings, jdownloader_name=jd_name)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
                 job_id = (query.get("job_id") or [""])[0].strip()
@@ -22795,6 +22821,36 @@ def make_handler(service: ROMarr):
                     email=payload.get("email", ""), password=payload.get("password", ""),
                     clear=payload.get("clear", False))
                 return self._json(200 if result.get("ok") else 400, result)
+            if route.path == "/api/v1/hub/plugin/update-all":
+                result = service.change_hub_plugin(hub.update_plugins)
+                return self._json(200 if result.get("ok") else 500, result)
+            if route.path == "/api/v1/hub/plugin/delivery":
+                payload = body if isinstance(body, dict) else {}
+                slug = str(payload.get("slug") or "").strip()
+                mode = str(payload.get("mode") or "auto").strip().lower()
+                if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+                    return self._json(400, {"error": "a plugin slug is required"})
+                if mode not in plugin_dashboard.DELIVERY_MODES:
+                    return self._json(400, {"error": "mode must be auto, direct, jdownloader, or browser"})
+                with service._metadata_lock:
+                    prefs = dict(service.store.settings.get("hub_plugin_delivery") or {})
+                    if mode == "auto":
+                        prefs.pop(slug, None)
+                    else:
+                        prefs[slug] = mode
+                    service.store.settings["hub_plugin_delivery"] = prefs
+                    service.store.save()
+                return self._json(200, {"ok": True, "slug": slug, "mode": mode})
+            if route.path == "/api/v1/hub/plugin/deliver":
+                payload = body if isinstance(body, dict) else {}
+                slug = str(payload.get("slug") or "").strip()
+                if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+                    return self._json(400, {"error": "a plugin slug is required"})
+                result = plugin_dashboard.deliver(
+                    service, slug, str(payload.get("mode") or ""),
+                    payload.get("item") if isinstance(payload.get("item"), dict) else {})
+                code = 200 if result.get("ok") else (403 if result.get("code") == "download_plugin_required" else 400)
+                return self._json(code, result)
             if route.path in ("/api/v1/hub/plugin/config", "/api/v1/hub/plugin/run",
                               "/api/v1/hub/plugin/sync-start"):
                 payload = body if isinstance(body, dict) else {}

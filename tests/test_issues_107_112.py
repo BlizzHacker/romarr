@@ -362,7 +362,7 @@ def test_issue_93_rom_hub_pin_updated():
     reach enrich plugins, GitHub token for listings, 512 core cap, and the
     catalogue pointing at 23 republished plugin tags."""
     root = pathlib.Path(__file__).resolve().parents[1]
-    expected_sha = "4846b5a39be6be34d2dab554986166a98a407527"
+    expected_sha = "ade3a16994a3ce174bbb634ca3e2732a669d83ea"
     # The CI install pin lives in the hash-pinned lock (locks/ci.in, locks/ci.txt),
     # not in the workflow, so the lock files take docker.yml's place here.
     for rel in ("Dockerfile", "Dockerfile.browser", "docs/PLUGINS.md",

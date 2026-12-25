@@ -148,8 +148,10 @@ def demo_refusal(title: str, wanted: str = "") -> str:
 #: Extensions Windows will run. `.com` is only refused when it is disguised:
 #: "Game - SomeSite.com" is a title naming a website, not a program.
 EXECUTABLE_EXTENSIONS = frozenset({
-    ".appx", ".bat", ".cmd", ".com", ".exe", ".jar", ".js", ".jse", ".msi",
-    ".msix", ".pif", ".ps1", ".scr", ".vbe", ".vbs", ".wsf", ".wsh",
+    ".application", ".appx", ".appxbundle", ".bat", ".cmd", ".com", ".cpl",
+    ".dll", ".docm", ".exe", ".gadget", ".hta", ".inf", ".jar", ".js", ".jse",
+    ".lnk", ".msi", ".msix", ".msp", ".pif", ".pptm", ".ps1", ".psd1", ".psm1",
+    ".reg", ".scf", ".scr", ".vbe", ".vbs", ".wsf", ".wsh", ".xlsm",
 })
 
 #: Extensions that name a ROM, disc image, archive or media file. One of these

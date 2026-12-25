@@ -7307,19 +7307,30 @@ def _service_text(text) -> str:
 # plugin adapters dynamically so installing `rom-hub-downloaders` unlocks
 # all modular clients without a restart.
 _MODULE_BUILDERS: dict = {}
+_CORE_CLIENT_TYPES: dict = dict(CLIENT_TYPES)
 
 
 def refresh_client_modules(*, env=None) -> list[str]:
-    """Load/reload modular `dl_*.py` download client adapters and remove stale ones."""
+    """Load/reload download client adapters according to plugin policy and remove stale ones."""
     from . import downloader_plugins
+
+    allowed_core = downloader_plugins.allowed_core_client_kinds(env=env)
+    # Restore or gate core client specs depending on App Store / plugin-only policy.
+    for _kind, _spec in _CORE_CLIENT_TYPES.items():
+        if allowed_core is None or _kind in allowed_core:
+            CLIENT_TYPES[_kind] = _spec
+        else:
+            CLIENT_TYPES.pop(_kind, None)
 
     loaded_kinds: list[str] = []
     next_builders: dict = {}
     next_specs: dict = {}
     for _module in downloader_plugins.load_client_modules(env=env):
         for _kind, _spec in _module.CLIENT_TYPES.items():
-            if _kind in CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
+            if _kind in _CORE_CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
                 raise RuntimeError(f"download client kind {_kind!r} is defined twice")
+            if allowed_core is not None and _kind not in allowed_core:
+                continue
             next_specs[_kind] = _spec
             next_builders[_kind] = _module.build
             loaded_kinds.append(_kind)
