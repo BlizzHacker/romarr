@@ -1,3 +1,6 @@
+1.30.10
+- Update ROMarr to 1.30.10.
+
 1.30.9
 - Update ROMarr to 1.30.9.
 
