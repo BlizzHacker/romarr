@@ -69,7 +69,7 @@ import unicodedata
 
 import requests
 
-from .backlog import BacklogStore, pc_intel_links
+from .backlog import BacklogStore, fetch_pc_compatibility, pc_intel_links
 from .backlog_tables import backlog_file
 from . import arcade_rebuild
 from .catalog_metadata import LaunchBoxCatalog
@@ -197,7 +197,7 @@ from .ui import login_page as ui_login_page
 from .version import compare_key, derive_version, is_unknown
 from .sidecars import read_nfo
 from .build_info import get_build_info
-LIST_ACCOUNT_FIELDS = ("type", "provider", "source", "content", "profile", "url",
+LIST_ACCOUNT_FIELDS = ("type", "provider", "source", "gog_source", "content", "profile", "url",
                        "steam_id", "gog_username", *LIST_SECRETS)
 LIST_SYNC_FIELDS = ("owned_snapshot", "unmatched", "last_sync", "_epic_saved")
 
@@ -20307,11 +20307,44 @@ def make_handler(service: ROMarr):
                     return self._json(200, res)
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/insights":
+                try:
+                    cached = getattr(service, "_library_cache", None)
+                    shelf_games = (cached[0] if cached and cached[0] else [])
+                    shelf_rows = [
+                        {
+                            "id": getattr(g, "id", ""),
+                            "name": getattr(g, "name", ""),
+                            "platform": service._slug_of(g),
+                            "cover": getattr(g, "cover", ""),
+                            "year": getattr(g, "year", 0),
+                            "genres": getattr(g, "genres", ()),
+                        }
+                        for g in shelf_games
+                    ]
+                    lim = int((query.get("limit") or ["6"])[0] or 6)
+                    data = service.backlog_store().insights(
+                        shelf_rows,
+                        journal_entries=service.play_journal().all_entries(),
+                        limit_recommended=lim,
+                    )
+                    return self._json(200, data)
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/pc-intel":
+                title_q = (query.get("title") or [""])[0]
+                plat_q = (query.get("platform") or [""])[0]
+                appid_q = (query.get("steam_appid") or [""])[0]
+                if (query.get("live") or [""])[0] == "1":
+                    return self._json(200, fetch_pc_compatibility(
+                        title_q,
+                        platform=plat_q,
+                        steam_appid=appid_q,
+                    ))
                 return self._json(200, pc_intel_links(
-                    (query.get("title") or [""])[0],
-                    platform=(query.get("platform") or [""])[0],
-                    steam_appid=(query.get("steam_appid") or [""])[0],
+                    title_q,
+                    platform=plat_q,
+                    steam_appid=appid_q,
                 ))
             if route.path == "/api/v1/upgrades/revisions":
                 shelf_rows = [
@@ -22492,7 +22525,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/importlist":
                 cfg = {k: body.get(k, "") for k in
                        ("id", "name", "type", "platform", "content", "url",
-                        "steam_id", "profile", "api_key", "source",
+                        "steam_id", "profile", "api_key", "source", "gog_source",
                         "gog_username", "openxbl_key", "npsso", "itchio_key",
                         "epic_code", "ea_token", "battlenet_json",
                         "humble_cookie", "battlenet_cookie", "provider")}
@@ -22551,7 +22584,7 @@ def make_handler(service: ROMarr):
                 from .lists import fetch_entries as _fetch_entries
                 preview_cfg = {k: body.get(k) or ""
                                for k in ("type", "content", "url", "steam_id",
-                                         "profile", "api_key", "source",
+                                         "profile", "api_key", "source", "gog_source",
                                          "gog_username", "openxbl_key",
                                          "npsso", "itchio_key", "epic_code",
                                          "ea_token", "battlenet_json",

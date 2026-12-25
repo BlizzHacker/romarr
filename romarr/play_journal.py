@@ -158,6 +158,13 @@ class PlayJournal:
             f'ORDER BY "played_on" DESC, "id" DESC LIMIT {max(1, min(int(limit), 1000))}'))
         return [self._entry(r) for r in rows]
 
+    def all_entries(self, limit: int = 2000) -> list[dict]:
+        """Recent journal sessions across all games (newest first)."""
+        lim = max(1, min(int(limit), 5000))
+        rows = self._tables.query(lambda rows: rows.find(
+            JOURNAL, "", (), f'ORDER BY "played_on" DESC, "id" DESC LIMIT {lim}'))
+        return [self._entry(r) for r in rows]
+
     def summary(self, game_key: str = "") -> dict:
         """Second-precision totals across all entries, not just a page of results."""
         seconds = """SUM(CASE WHEN "source" = 'manual' THEN "minutes" * 60 ELSE "seconds" END)"""
