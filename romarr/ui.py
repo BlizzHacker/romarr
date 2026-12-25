@@ -1731,13 +1731,16 @@ THEME_BOOT = r"""
   }
   var seasonalState=computeSeasonal();
   var defaultPack=seasonalState.pack||fallbackDefault;
-  var useDefault=!!defaultPack && recall(KEY)===null && recall(AKEY)===null && recall(PKEY)===null;
+  function hasStoredChoice(){ return recall(KEY)!==null || recall(AKEY)!==null || recall(PKEY)!==null; }
+  var useDefault=!!defaultPack && !hasStoredChoice();
+  var previewing=false;
   function syncSeasonal(repaint){
+    if(hasStoredChoice()) useDefault=false;
     var next=computeSeasonal(), nextPack=next.pack||fallbackDefault;
     var changed=!!useDefault && (!defaultPack || !nextPack || defaultPack.id!==nextPack.id);
     seasonalState=next;
     defaultPack=nextPack;
-    if(changed && repaint && defaultPack){
+    if(changed && repaint && !previewing && defaultPack){
       paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
     }
     return next;
@@ -1745,7 +1748,7 @@ THEME_BOOT = r"""
   function selectedPack(){ return readPack() || (useDefault?defaultPack:null); }
   if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
     document.addEventListener('visibilitychange',function(){
-      if(!document.hidden && useDefault) syncSeasonal(true);
+      if(!document.hidden) syncSeasonal(true);
     });
   }
   var mode=recall(KEY);
@@ -1820,6 +1823,7 @@ THEME_BOOT = r"""
     set:function(mode,accent){
       // Picking a plain mode is leaving any theme: its colours would
       // otherwise sit inline on top of the mode that was asked for.
+      previewing=false;
       if(MODES.indexOf(mode)>=0){ useDefault=false; forget(PKEY); paintPack(null); }
       else if(useDefault && rgb(accent)){ store(PKEY,JSON.stringify(defaultPack)); useDefault=false; }
       var m=MODES.indexOf(mode)>=0?mode:this.mode(),
@@ -1827,7 +1831,7 @@ THEME_BOOT = r"""
       apply(m,a); store(KEY,m); store(AKEY,a);
     },
     pack:function(){ return selectedPack(); },
-    isSeasonal:function(){ return !!useDefault && !!defaultPack; },
+    isSeasonal:function(){ if(hasStoredChoice()) useDefault=false; return !!useDefault && !!defaultPack; },
     seasonal:function(){
       var s=syncSeasonal(true);
       return {
@@ -1840,9 +1844,10 @@ THEME_BOOT = r"""
     setSeasonRegion:function(r){
       var v=(r==='northern'||r==='southern')?r:'auto';
       if(v==='auto') forget(SKEY); else store(SKEY,v);
+      if(hasStoredChoice()) useDefault=false;
       seasonalState=computeSeasonal();
       defaultPack=seasonalState.pack||fallbackDefault;
-      if(useDefault && defaultPack){
+      if(useDefault && !previewing && defaultPack){
         paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
       }else{
         try{ root.dispatchEvent(new CustomEvent('themechange')); }catch(e){}
@@ -1850,6 +1855,7 @@ THEME_BOOT = r"""
       return v;
     },
     useSeasonal:function(){
+      previewing=false;
       forget(KEY); forget(AKEY); forget(PKEY);
       seasonalState=computeSeasonal();
       defaultPack=seasonalState.pack||fallbackDefault;
@@ -1862,12 +1868,14 @@ THEME_BOOT = r"""
     // the plain mode underneath. False when the pack does not validate.
     setPack:function(p){
       if(p===null){
+        previewing=false;
         if(useDefault){ store(KEY,this.mode()); store(AKEY,this.accent()); useDefault=false; }
         forget(PKEY); paintPack(null); apply(this.mode(),this.accent());
         return true;
       }
       var c=cleanPack(p);
       if(!c) return false;
+      previewing=false;
       useDefault=false; store(PKEY,JSON.stringify(c)); store(KEY,c.base); store(AKEY,c.colors.accent);
       paintPack(c); apply(c.base,c.colors.accent);
       return true;
@@ -1877,11 +1885,13 @@ THEME_BOOT = r"""
     preview:function(p){
       var c=cleanPack(p);
       if(!c) return false;
+      previewing=true;
       paintPack(c); apply(c.base,c.colors.accent);
       return true;
     },
     endPreview:function(){
-      if(useDefault) syncSeasonal(false);
+      previewing=false;
+      syncSeasonal(false);
       var c=selectedPack(), a=recall(AKEY);
       paintPack(c);
       apply(c?c.base:(MODES.indexOf(recall(KEY))>=0?recall(KEY):this.mode()),

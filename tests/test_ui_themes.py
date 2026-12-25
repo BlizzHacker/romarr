@@ -877,15 +877,30 @@ assert.equal(store['romarr.theme'],undefined);
 assert.equal(store['romarr.accent'],undefined);
 assert.equal(store['romarr.themePack'],undefined);
 
-// 1b. Calendar rollover on an open implicit-default tab refreshes the active pack.
+// 1b. Calendar rollover on an open implicit-default tab refreshes the active pack,
+//     while keeping an active editor preview intact until endPreview().
 globalThis.__ROMARR_NOW__='2026-12-27';
 assert.equal(ROMTHEME.seasonal().id,'seasonal-winter');
 assert.equal(attrs['data-theme-pack'],'seasonal-winter');
+assert.equal(ROMTHEME.preview(PACK),true);
+assert.equal(attrs['data-theme-pack'],'night');
 globalThis.__ROMARR_NOW__='2026-12-31';
 (docListeners.visibilitychange||[]).forEach(fn=>fn());
-assert.equal(attrs['data-theme-pack'],'seasonal-new-year');
-globalThis.__ROMARR_NOW__='2026-12-25';
+assert.equal(attrs['data-theme-pack'],'night');
 ROMTHEME.endPreview();
+assert.equal(attrs['data-theme-pack'],'seasonal-new-year');
+// Cross-tab storage write disables implicit seasonal repaints immediately.
+store['romarr.theme']='light';
+globalThis.__ROMARR_NOW__='2026-07-15';
+(docListeners.visibilitychange||[]).forEach(fn=>fn());
+assert.equal(ROMTHEME.isSeasonal(),false);
+assert.equal(attrs['data-theme-pack'],'seasonal-new-year');
+ROMTHEME.setSeasonRegion('southern');
+assert.equal(attrs['data-theme-pack'],'seasonal-new-year');
+ROMTHEME.setSeasonRegion('auto');
+delete store['romarr.theme'];
+globalThis.__ROMARR_NOW__='2026-12-25';
+boot();
 assert.equal(attrs['data-theme-pack'],'seasonal-christmas');
 
 // 2. Southern Hemisphere gets Christmas on Dec 25, Winter on Jul 15.
