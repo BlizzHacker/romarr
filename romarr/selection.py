@@ -791,16 +791,27 @@ def _canonical_tokens(raw_tokens: list[str]) -> list[str]:
     return out
 
 
-#: The end of a possessive or a "n't": the "s" of "Assassin's", the "t" of
-#: "Don't". Release names drop the apostrophe or put a separator in its place.
+#: The apostrophe of a possessive or a "n't": "Assassin's", "Don't".
 _APOSTROPHE_RE = re.compile(
-    r"(?<=[A-Za-z])['\u2019\u2018\u00b4` ._-](?=[sStT](?![A-Za-z0-9]))")
+    r"(?<=[A-Za-z])['\u2019\u2018\u00b4`](?=[sStT](?![A-Za-z0-9]))")
+#: A word and the "s" or "t" that a separator parts from it: "Assassin s".
+_PARTED_ENDING_RE = re.compile(r"([^\W_]+)[ ._-]([sStT])(?![A-Za-z0-9])")
+
+
+def _join_parted_endings(core: str, wanted_tokens: list[str]) -> str:
+    """Join "Assassin s" when the wanted name has the word "assassins".
+
+    Release names may put a separator in an apostrophe's place. Only the
+    wanted name tells that from a region letter: "Tetris S" is Tetris, Spain.
+    """
+    return _PARTED_ENDING_RE.sub(
+        lambda m: m[1] + m[2] if _normalise(m[1] + m[2]) in wanted_tokens else m[0], core)
 
 
 def _prepare_core(text: str) -> str:
     """Return title core after extension, bracket, article and apostrophe normalisation.
 
-    "Assassin's", "Assassins" and "Assassin s" all become "Assassins".
+    "Assassin's" becomes "Assassins". See `_join_parted_endings` for "Assassin s".
     """
     without_ext, removed = _strip_extensions(text or "")
     stripped = _strip_brackets(without_ext, _TAG_MARK)
@@ -1145,7 +1156,7 @@ def _alias_tail_has_no_sequel(release_title: str, alias: str) -> bool:
         readings.append(stripped)
     n = len(a_tokens)
     for reading in readings:
-        core = _prepare_core(reading)
+        core = _join_parted_endings(_prepare_core(reading), a_tokens)
         folded = unicodedata.normalize("NFKD", core).encode("ascii", "ignore").decode("ascii")
         r_tokens = _canonical_tokens(_ALPHA_NUM_TOKEN_RE.findall(folded.lower()))
         for start in range(len(r_tokens) - n + 1):
@@ -1178,7 +1189,7 @@ def _read_title(release_title: str, wanted: str) -> tuple[int, str]:
     if not w_tokens:
         return NO_MATCH, ""
 
-    r_core = _prepare_core(release_title)
+    r_core = _join_parted_endings(_prepare_core(release_title), w_tokens)
     r_folded = unicodedata.normalize("NFKD", r_core).encode("ascii", "ignore").decode("ascii")
     r_spans = list(_ALPHA_NUM_TOKEN_RE.finditer(r_folded.lower()))
     r_tokens = _canonical_tokens([m.group(0) for m in r_spans])

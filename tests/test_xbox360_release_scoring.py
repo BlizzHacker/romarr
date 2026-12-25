@@ -110,6 +110,12 @@ def test_the_apostrophe_rule_does_not_loosen_the_name(wanted: str, title: str):
     assert not title_matches(title, wanted)
 
 
+@pytest.mark.parametrize("title", ["Tetris S.gb", "Tetris-S.gb", "Tetris_S.gb", "Tetris (S).gb"])
+def test_a_region_letter_is_not_the_end_of_the_name(title: str):
+    """An "S" of its own after the name is Spain, unless the name asked for has that "s"."""
+    assert title_matches(title, "Tetris")
+
+
 # --- another spelling of the console ----------------------------------------
 
 def test_xbx360_names_the_console():
