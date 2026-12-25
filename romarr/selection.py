@@ -791,13 +791,22 @@ def _canonical_tokens(raw_tokens: list[str]) -> list[str]:
     return out
 
 
+#: The end of a possessive or a "n't": the "s" of "Assassin's", the "t" of
+#: "Don't". Release names drop the apostrophe or put a separator in its place.
+_APOSTROPHE_RE = re.compile(
+    r"(?<=[A-Za-z])['\u2019\u2018\u00b4` ._-](?=[sStT](?![A-Za-z0-9]))")
+
+
 def _prepare_core(text: str) -> str:
-    """Return title core after extension, bracket, and article normalisation."""
+    """Return title core after extension, bracket, article and apostrophe normalisation.
+
+    "Assassin's", "Assassins" and "Assassin s" all become "Assassins".
+    """
     without_ext, removed = _strip_extensions(text or "")
     stripped = _strip_brackets(without_ext, _TAG_MARK)
     if not removed:
         stripped, _ = _strip_extensions(stripped, min_len=4)
-    return _strip_articles(stripped)
+    return _APOSTROPHE_RE.sub("", _strip_articles(stripped))
 
 
 _RELEASE_NUMBER_PREFIX_RE = re.compile(r"^\s*\d{1,5}\s+-\s+")
@@ -1825,11 +1834,18 @@ def judge(release: Release, wanted: str,
         prof_max = getattr(profile, "max_size_bytes", 0) if profile else 0
         if prof_max > 0:
             if getattr(profile, "_max_size_is_global", False):
-                ceiling = min(platform.max_size, prof_max)
+                ceiling = min(platform.max_release_size, prof_max)
             else:
                 ceiling = prof_max
         else:
-            ceiling = platform.max_size
+            ceiling = platform.max_release_size
+        if platform.max_set_size and not (
+                names_plat or path_confirms_platform
+                or names_platform(release.title, platform.slug)
+                or set(PLATFORM_CATEGORIES.get(platform.slug, ())) & set(release.categories)):
+            # More than one disc has to say which console it is for: a lone
+            # ".iso" is one disc, and a bigger one is usually the PC game.
+            ceiling = min(ceiling, platform.max_size)
         if release.size > ceiling:
             return Judgement(
                 -400,

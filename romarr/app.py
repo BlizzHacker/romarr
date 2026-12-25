@@ -10915,7 +10915,7 @@ class ROMarr:
                 # Games here ship as base game, update and DLC packages.
                 "parts": platform.slug in PACKAGE_PLATFORMS,
                 "extensions": list(platform.extensions),
-                "max_size_mb": platform.max_size // (1024 * 1024),
+                "max_size_mb": platform.max_release_size // (1024 * 1024),
                 "play_routes": list(routes.kinds),
                 "players": list(routes.players),
                 "plays": routes.plays_without_downloading,
