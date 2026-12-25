@@ -651,7 +651,7 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
                 "ok": False,
                 "error": "No JDownloader 2 client configured. Add JDownloader 2 under Settings -> Download Clients first.",
             }
-        sent = 0
+        validated_urls: list[str] = []
         for entry in urls[:16]:
             u = str(entry.get("url") or "").strip()
             fn = str(entry.get("filename") or title).strip()
@@ -659,6 +659,9 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
                 u, fn, plat, allows_installers=allows_inst, source=f"hub:{slug}")
             if err:
                 return {"ok": False, "blocked": True, "error": err}
+            validated_urls.append(u)
+        sent = 0
+        for u in validated_urls:
             if not jd_client.add(u, name=title):
                 return {"ok": False, "error": f"JDownloader ({jd_name}) rejected the link."}
             sent += 1
@@ -667,7 +670,7 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
             "mode": "jdownloader",
             "client": jd_name,
             "sent": sent,
-            "url": urls[0]["url"],
+            "url": validated_urls[0],
         }
 
     # mode == "import": hand to ROMarr's grab pipeline when platform & source_id are present.

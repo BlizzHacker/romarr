@@ -24,6 +24,8 @@ import shutil
 import subprocess
 import tarfile
 import threading
+import time
+import threading
 from typing import Any
 from urllib.parse import unquote, urlsplit
 import zipfile
@@ -324,41 +326,104 @@ def _list_archive_members(path: Path) -> tuple[list[str], str]:
     return [], ""
 
 
+_BSDTAR_MAX_MEMBERS = 256
+_BSDTAR_INSPECT_BUDGET_S = 20.0
+
+
 def _inspect_bsdtar_member_magic(path: Path, members: list[str], platform: str, *,
                                  allows_installers: bool) -> tuple[str, str]:
-    """Inspect magic bytes of members inside 7z/RAR archives via bsdtar -xOf."""
-    bsdtar = shutil.which("bsdtar")
-    if not bsdtar or not members:
+    """Inspect magic bytes of every member inside 7z/RAR archives via bsdtar -xOf.
+
+    Fails closed when bsdtar is unavailable, the archive exceeds the bounded
+    member or wall-clock inspection budget, or any member extraction errors.
+    """
+    if not members:
         return "", ""
+    bsdtar = shutil.which("bsdtar")
+    if not bsdtar:
+        return (
+            f"Blocked {path.suffix.upper()} archive {path.name!r}: bsdtar is unavailable to inspect archive members.",
+            "<archive>",
+        )
+    if len(members) > _BSDTAR_MAX_MEMBERS:
+        return (
+            f"Blocked archive {path.name!r}: contains {len(members)} members, exceeding the "
+            f"{_BSDTAR_MAX_MEMBERS}-member safety inspection limit.",
+            "<archive>",
+        )
     abs_path = str(path.resolve())
-    for member in members[:64]:
+    deadline = time.monotonic() + _BSDTAR_INSPECT_BUDGET_S
+    for member in members:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return (
+                f"Blocked archive {path.name!r}: member magic inspection exceeded "
+                f"{_BSDTAR_INSPECT_BUDGET_S:.0f}s time budget.",
+                member,
+            )
         try:
             proc = subprocess.Popen(
                 [bsdtar, "-xOf", abs_path, "--", member],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"Blocked archive {path.name!r}: failed to inspect member {member!r}: {exc}", member
+
+        read_box: list[bytes] = []
+        err_box: list[BaseException] = []
+
+        def _read_head() -> None:
             try:
-                head = proc.stdout.read(512) if proc.stdout is not None else b""
-            finally:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                if proc.stdout is not None:
-                    proc.stdout.close()
-                if proc.stderr is not None:
-                    proc.stderr.close()
-            if head:
-                m_magic = _magic_refusal(head, member, platform, allows_installers=allows_installers)
-                if m_magic:
-                    return m_magic, member
-        except (OSError, subprocess.SubprocessError):
-            continue
+                data = proc.stdout.read(512) if proc.stdout is not None else b""
+                read_box.append(data)
+            except BaseException as exc:  # pragma: no cover - defensive pipe read guard
+                err_box.append(exc)
+
+        reader = threading.Thread(target=_read_head, daemon=True)
+        reader.start()
+        reader.join(timeout=max(0.05, remaining))
+        timed_out = reader.is_alive()
+        try:
+            if timed_out:
+                proc.kill()
+            else:
+                proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except OSError:
+                pass
+        if timed_out:
+            reader.join(timeout=1.0)
+            return (
+                f"Blocked archive {path.name!r}: member magic inspection timed out on {member!r}.",
+                member,
+            )
+        if err_box:
+            return (
+                f"Blocked archive {path.name!r}: error reading member {member!r}: {err_box[0]}",
+                member,
+            )
+        head = read_box[0] if read_box else b""
+        if head:
+            m_magic = _magic_refusal(head, member, platform, allows_installers=allows_installers)
+            if m_magic:
+                return m_magic, member
     return "", ""
 
 

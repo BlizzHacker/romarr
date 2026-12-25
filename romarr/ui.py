@@ -3102,9 +3102,7 @@ const pluginDashboard=async(slug,onBack)=>{
             const btns=[]
               .concat(canImp?['<button class="mini accent" data-deliv="import" data-idx="'+idx+'">Import</button>']:[])
               .concat(canJd?['<button class="mini" data-deliv="jdownloader" data-idx="'+idx+'" title="Send link to JDownloader 2">JDownloader</button>']:[])
-              .concat(hasUrl
-                ? ['<a class="mini" href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer" title="Open verified source link in browser">Browser ↗</a>']
-                : (canBr?['<button class="mini" data-deliv="browser" data-idx="'+idx+'" title="Resolve source link for browser">Resolve Link</button>']:[]))
+              .concat(canBr?['<button class="mini" data-deliv="browser" data-idx="'+idx+'" title="Validate and get browser link">Browser</button>']:[])
               .concat(hasUrl?['<button class="mini" data-copy-idx="'+idx+'" title="Copy URL">Copy</button>']:[]);
             return '<tr><td>'+esc(x.title||'')+pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
               +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td><td><div class="row" style="gap:4px;flex-wrap:wrap">'
@@ -3119,11 +3117,19 @@ const pluginDashboard=async(slug,onBack)=>{
         db.disabled=false;
         if(!dr.ok){ toast(dr.error||'Delivery failed'); return; }
         if(dr.mode==='browser'&&dr.url){
+          let safeHref='';
+          try{
+            const parsed=new URL(String(dr.url));
+            if((parsed.protocol==='https:'||parsed.protocol==='http:')&&parsed.hostname&&!parsed.username&&!parsed.password){
+              safeHref=parsed.href;
+            }
+          }catch{}
+          if(!safeHref){ toast('Blocked unsafe browser URL'); return; }
           const a=document.createElement('a');
-          a.className='mini accent'; a.href=dr.url; a.target='_blank'; a.rel='noopener noreferrer';
+          a.className='mini accent'; a.href=safeHref; a.target='_blank'; a.rel='noopener noreferrer';
           a.textContent='Open Link ↗';
           db.replaceWith(a);
-          toast('Link resolved — click Open Link ↗');
+          toast('Link validated — click Open Link ↗');
         }else if(dr.mode==='jdownloader'){
           toast('Sent to '+(dr.client||'JDownloader 2')+' ('+(dr.sent||1)+' link)');
         }else{

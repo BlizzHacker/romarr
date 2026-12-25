@@ -270,3 +270,59 @@ def test_native_console_formats_and_long_executable_extensions_and_secret_redact
         assert merged["password"] == "super-secret-value"
     finally:
         downloaders.refresh_client_modules(env={})
+
+
+def test_review_hardening_slug_validation_batch_delivery_and_bsdtar_fail_closed(api_server, tmp_path, monkeypatch):
+    from romarr.store import StateWriteUncertain
+
+    base, service = api_server
+
+    # 1. Malformed non-string / empty slugs on /api/v1/hub/plugin/update-all return 400 (never fall back to update-all).
+    for bad_payload in ({"slug": False}, {"slug": 0}, {"slug": []}, {"slug": ""}):
+        code, out = _req(base, "/api/v1/hub/plugin/update-all", bad_payload)
+        assert code == 400 and "invalid" in out.get("error", "").lower(), bad_payload
+
+    # 2. StateWriteUncertain keeps the written in-memory delivery preference rather than rolling it back.
+    monkeypatch.setattr(service.store, "save", lambda **_kw: (_ for _ in ()).throw(StateWriteUncertain("fsync dir failed")))
+    code, out = _req(base, "/api/v1/hub/plugin/delivery", {"slug": "homebrew", "mode": "browser"})
+    assert code == 500 and out.get("uncertain") is True
+    assert service.store.settings["hub_plugin_delivery"]["homebrew"] == "browser"
+
+    # 3. JDownloader batch pre-validates every URL before calling add() on any of them.
+    monkeypatch.setattr(hub, "resolve_delivery_urls", lambda row: {
+        "ok": True,
+        "urls": [
+            {"url": "https://example.org/game.gb", "filename": "game.gb"},
+            {"url": "https://example.org/Setup.exe", "filename": "Setup.exe"},
+        ],
+        "browser_url": "https://example.org/game",
+    })
+    added = []
+    class _SpyJDownloader:
+        romarr_name = "Spy JD2"
+        def add(self, url, **kw):
+            added.append(url)
+            return True
+    service.clients = [_SpyJDownloader()]
+    code, out = _req(base, "/api/v1/hub/plugin/deliver", {
+        "slug": "homebrew", "mode": "jdownloader",
+        "item": {"source_id": "mix-1", "title": "Mixed Batch", "platform": "gb"},
+    })
+    assert code == 400 and out.get("blocked") is True
+    assert added == []
+
+    # 4. bsdtar member inspection fails closed when bsdtar is absent, member count exceeds limit, or Popen raises.
+    dummy_7z = tmp_path / "pack.7z"
+    dummy_7z.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
+    monkeypatch.setattr(pg.shutil, "which", lambda _cmd: None)
+    err, _ = pg._inspect_bsdtar_member_magic(dummy_7z, ["game.gba"], "gba", allows_installers=False)
+    assert "bsdtar is unavailable" in err
+
+    monkeypatch.setattr(pg.shutil, "which", lambda _cmd: "/usr/bin/bsdtar")
+    too_many = [f"f{i}.gba" for i in range(pg._BSDTAR_MAX_MEMBERS + 1)]
+    err, _ = pg._inspect_bsdtar_member_magic(dummy_7z, too_many, "gba", allows_installers=False)
+    assert "inspection limit" in err
+
+    monkeypatch.setattr(pg.subprocess, "Popen", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("boom")))
+    err, _ = pg._inspect_bsdtar_member_magic(dummy_7z, ["game.gba"], "gba", allows_installers=False)
+    assert "failed to inspect member" in err

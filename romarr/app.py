@@ -187,7 +187,7 @@ from . import package_facts, update_versions
 from .game_packages import (BASE, DEFAULT_PARTS, DLC, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS,
                             PARTS, UPDATE, describe_parts, normalise_parts, real_name)
 from . import portal_player, portal_socket
-from .store import Event, QueueItem, SeerrRequest, Store, SwitchCompressionJob, now_iso, title_key
+from .store import Event, QueueItem, SeerrRequest, StateWriteUncertain, Store, SwitchCompressionJob, now_iso, title_key
 from .ui import favicon_svg as ui_favicon_svg
 from .ui import web_manifest, service_worker, app_icon
 from .ui import page as ui_page
@@ -22821,9 +22821,15 @@ def make_handler(service: ROMarr):
                 return self._json(200 if result.get("ok") else 400, result)
             if route.path == "/api/v1/hub/plugin/update-all":
                 payload = body if isinstance(body, dict) else {}
-                only_slug = str(payload.get("slug") or "").strip()
-                if only_slug and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", only_slug):
-                    return self._json(400, {"error": "invalid plugin slug"})
+                if "slug" in payload and payload["slug"] is not None:
+                    raw_slug = payload["slug"]
+                    if not isinstance(raw_slug, str):
+                        return self._json(400, {"error": "invalid plugin slug"})
+                    only_slug = raw_slug.strip()
+                    if not only_slug or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", only_slug):
+                        return self._json(400, {"error": "invalid plugin slug"})
+                else:
+                    only_slug = ""
                 result = service.change_hub_plugin(
                     lambda: service.update_plugins(only_slug=only_slug or None)
                 )
@@ -22846,6 +22852,9 @@ def make_handler(service: ROMarr):
                     service.store.settings["hub_plugin_delivery"] = prefs
                     try:
                         service.store.save(raise_on_error=True)
+                    except StateWriteUncertain as exc:
+                        # Replacement already happened on disk; keep in-memory state aligned.
+                        return self._json(500, {"ok": False, "uncertain": True, "error": f"Delivery mode written with uncertain durability: {exc}"})
                     except OSError as exc:
                         service.store.settings["hub_plugin_delivery"] = prev_prefs
                         return self._json(500, {"ok": False, "error": f"Could not save delivery mode: {exc}"})
