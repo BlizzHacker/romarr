@@ -713,6 +713,17 @@ class BacklogStore:
                 is_id_placeholder = (by_id.title == by_id.game_key and not by_id.platform)
                 if is_id_placeholder:
                     if gid and id_counts.get(gid, 0) == 1:
+                        meta_match = statuses.get(pt) or statuses.get(raw_pt) or by_pt.get(pt)
+                        if meta_match is not None and (by_id.status == "unplayed" or by_id.rating == 0):
+                            return BacklogEntry(
+                                game_key=by_id.game_key,
+                                title=meta_match.title or title,
+                                platform=meta_match.platform or cplat,
+                                status=meta_match.status if by_id.status == "unplayed" else by_id.status,
+                                rating=by_id.rating if by_id.rating > 0 else meta_match.rating,
+                                notes=by_id.notes or meta_match.notes,
+                                updated_at=by_id.updated_at or meta_match.updated_at,
+                            )
                         return by_id
                 else:
                     entry_pt = normalize_key(title=by_id.title, platform=_canon_platform(by_id.platform))

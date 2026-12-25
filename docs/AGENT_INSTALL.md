@@ -87,14 +87,14 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/
 ### 4. Verify the running instance
 
 Check the unauthenticated HTTP health endpoint on the operator's chosen port (do not print or log passwords or API keys):
-- **Docker / Desktop / Source:** `curl -fsS http://127.0.0.1:6868/api/health` (using the operator's chosen host port).
+- **Docker / Windows / Homebrew / Source:** `curl -fsS http://127.0.0.1:6868/api/health` (using the operator's chosen host port).
 - **Proxmox VE LXC:** Query the container IP printed by the installer (`curl -fsS http://<container-ip>:6868/api/health`), or run inside the container via `pct exec <ctid> -- curl -fsS http://127.0.0.1:6868/api/health`.
-- **Android APK:** The Android app runs its embedded backend on an ephemeral `127.0.0.1` port inside the app (not port `6868`); do not probe a fixed port — open the ROMarr Android app directly to verify startup.
+- **Android APK & Apple TestFlight (iPhone, iPad, Mac):** Both apps run their embedded backend on an ephemeral `127.0.0.1` port inside the app (not port `6868`); do not probe a fixed port — open the ROMarr app directly to verify startup.
 
 ### 5. Hand off next steps & optional MCP wiring
 
 Report to the user:
-1. For server/desktop installs, the exact URL to open (`http://localhost:6868` or `http://<host-ip>:6868`); for Android installs, tell them to open the ROMarr app directly. Have them set their password and run **Settings -> Setup Guide**.
+1. For server/desktop installs, the exact URL to open (`http://localhost:6868` or `http://<host-ip>:6868`); for Android and Apple TestFlight installs, tell them to open the ROMarr app directly. Have them set their password and run **Settings -> Setup Guide**.
 2. Suggested next clicks:
    - **Hub -> Plugins** to install any of the 171+ ROM Hub plugins (OS-confined subprocesses on Linux unless opted out; unconfined subprocesses on Windows/macOS; in-process threads on Android).
    - **Settings -> Media Management -> Advanced: Antivirus & hash reputation scanners** to optionally configure ClamAV or VirusTotal for download-client imports (Strict Payload Guard inspects downloaded files on direct ROM Hub imports and checks URL/title before Browser-action handoff).
