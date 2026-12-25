@@ -147,6 +147,7 @@ class SabConfig:
     api_key: str = ""
     category: str = "romarr"
     timeout: int = 30
+    remove_completed: bool = False
 
 
 _MAX_NZB_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -670,6 +671,26 @@ class SABnzbd(_UsenetJobs):
             for s in slots
             if str(s.get("status", "")).lower() == "completed"
         ]
+
+    @property
+    def remove_completed(self) -> bool:
+        """Whether an imported job and its files are to be removed."""
+        return self._config.remove_completed
+
+    def forget_completed(self, job_id: str) -> bool:
+        """Take one finished job out of the history.
+
+        It goes to SABnzbd's archive, as Sonarr and Radarr do it, so SABnzbd
+        can still recognise a duplicate. The files are not touched: SABnzbd
+        never deletes those of a completed job, even with `del_files`.
+        """
+        # These words are commands here and a comma makes a list. An id is
+        # "SABnzbd_nzo_..." or, from SABnzbd 5, a UUID.
+        job_id = str(job_id or "")
+        if job_id.lower() in ("all", "failed", "completed") or not re.fullmatch(r"[\w-]+", job_id):
+            return False
+        out = self._call("history", name="delete", value=job_id, archive=1)
+        return bool(out and out.get("status"))
 
     #: SABnzbd's queue states in the words the queue page knows.
     _QUEUE_STATES = {"downloading": "downloading", "fetching": "downloading",
@@ -6775,6 +6796,10 @@ CLIENT_TYPES = {
         "fields": _COMMON + [
             FIELD("api_key", "API Key", "secret"),
             FIELD("category", "Category", default="romarr"),
+            FIELD("remove_completed", "Remove Completed", "bool", False,
+                  help="After a fully successful import, delete the download's "
+                       "own folder and take the job out of SABnzbd's history. "
+                       "ROMarr needs write access to the download folder."),
         ] + _PATH_MAPPING_FIELDS,
     },
     "nzbget": {
@@ -7092,7 +7117,8 @@ def build_client(cfg: dict, *, data_dir: str = ""):
             verify_tls=bool(cfg.get("verify_tls", False))))
     elif kind == "sabnzbd":
         client = SABnzbd(SabConfig(
-            base_url=url, api_key=cfg.get("api_key", ""), category=category))
+            base_url=url, api_key=cfg.get("api_key", ""), category=category,
+            remove_completed=_checkbox(cfg.get("remove_completed"), False)))
     elif kind == "nzbget":
         client = NZBGet(NzbgetConfig(
             base_url=url, username=cfg.get("username", ""),
