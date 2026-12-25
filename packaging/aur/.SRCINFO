@@ -1,6 +1,6 @@
 pkgbase = romarr
 	pkgdesc = Find, verify and file games into your library
-	pkgver = 1.30.10
+	pkgver = 1.31.0
 	pkgrel = 1
 	url = https://romarr.app
 	arch = any
@@ -10,9 +10,9 @@ pkgbase = romarr
 	depends = python-requests
 	depends = libarchive
 	optdepends = 7zip: import 7z and split RAR archives
-	source = romarr-1.30.10.tar.gz::https://github.com/BlizzHacker/romarr/archive/refs/tags/v1.30.10.tar.gz
+	source = romarr-1.31.0.tar.gz::https://github.com/BlizzHacker/romarr/archive/refs/tags/v1.31.0.tar.gz
 	source = romarr
-	sha256sums = 540441753c808ec554f4a2db65e21c5475a50fb158f1bfcc16cd4e0b8ab3be90
+	sha256sums = 6575410e60e662fc4a378bd139fcd54d92c6ecd73e3f696e55806cc9215386d0
 	sha256sums = 7d83a4f7b47cb5064677284563742c73e63cba1097bc774df288b974b5eebd8e
 
 pkgname = romarr
