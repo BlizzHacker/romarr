@@ -1807,6 +1807,29 @@ class Deluge:
                      "queued": "queuedDL", "paused": "pausedDL", "checking": "checkingDL",
                      "moving": "downloaded", "seeding": "downloaded", "error": "error"}
 
+    def active_downloads(self) -> list[dict]:
+        """Every torrent as the stall check reads it, in qBittorrent's words.
+
+        Raises when Deluge does not answer: an empty list would say that none
+        of its torrents exist, and each one past the stall timeout would be
+        blocklisted while it was still downloading.
+        """
+        if not self._ready():
+            raise RuntimeError(self.last_error or "Deluge is not ready")
+        torrents = self._call("core.get_torrents_status", [
+            {}, ["name", "state", "progress", "download_payload_rate", "num_seeds"]]).get("result")
+        if not isinstance(torrents, dict):
+            raise RuntimeError("Deluge did not list its torrents")
+        return [{
+            "id": str(raw_hash).strip().lower(), "hash": str(raw_hash).strip().lower(),
+            "name": str(row.get("name") or ""),
+            "progress": float(row.get("progress") or 0) / 100,
+            "dlspeed": int(row.get("download_payload_rate") or 0),
+            # Connected seeds, and never the -1 Deluge gives for "not known".
+            "num_seeds": max(0, int(row.get("num_seeds") or 0)),
+            "state": self._QUEUE_STATES.get(str(row.get("state") or "").lower(), "unknown"),
+        } for raw_hash, row in torrents.items() if isinstance(row, dict)]
+
     def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
         """Read progress of our torrents within the queue's shared deadline.
 
