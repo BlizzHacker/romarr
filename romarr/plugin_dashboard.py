@@ -523,8 +523,10 @@ def run(slug: str, action: str, *, query: str = "", platform: str = "",
         results = []
         for row in rows[:TRY_LIMIT]:
             result = {key: row.get(key) for key in ("title", "platform", "size_bytes", "url")}
-            if row.get("id") is not None:
-                result["id"] = row.get("id")
+            if row.get("source_id") is not None:
+                result["source_id"] = row.get("source_id")
+            elif row.get("id") is not None:
+                result["source_id"] = row.get("id")
             extra = row.get("extra")
             if isinstance(extra, dict) and extra.get("downloadable") == "browser":
                 result["browser_assisted"] = True
@@ -558,6 +560,34 @@ def run(slug: str, action: str, *, query: str = "", platform: str = "",
     return {"ok": False, "error": f"unknown action {action!r}"}
 
 
+def _find_jdownloader_client(service):
+    """Locate a configured live JDownloader 2 client object on ``service.clients``."""
+    for entry in getattr(service, "clients", ()) or ():
+        # Support production client objects (as stored by reload_clients()).
+        client = entry
+        if isinstance(client, tuple) and len(client) == 2:
+            cfg, cli = client
+            if isinstance(cfg, dict) and str(cfg.get("type") or "").lower() == "jdownloader" and cli is not None:
+                return cli, str(cfg.get("name") or getattr(cli, "romarr_name", "") or "JDownloader 2")
+            continue
+        if client is None:
+            continue
+        kind = str(
+            getattr(client, "romarr_type", "")
+            or getattr(client, "client_type", "")
+            or type(client).__name__
+        ).strip().lower()
+        if "jdownloader" in kind:
+            name = str(
+                getattr(client, "romarr_name", "")
+                or getattr(client, "display_name", "")
+                or getattr(client, "name", "")
+                or "JDownloader 2"
+            )
+            return client, name
+    return None, ""
+
+
 def deliver(service, slug: str, mode: str, item: dict) -> dict:
     """Deliver one plugin search item via safe ROM Hub import, JDownloader 2, or Browser."""
     mode = str(mode or "").strip().lower()
@@ -565,9 +595,10 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
         return {"ok": False, "error": "delivery mode must be import, jdownloader, or browser"}
     if not isinstance(item, dict):
         return {"ok": False, "error": "item payload is required"}
+    source_id = str(item.get("source_id") or item.get("id") or "").strip()
     row = {
         "plugin": slug,
-        "id": str(item.get("id") or item.get("url") or item.get("title") or "").strip(),
+        "source_id": source_id,
         "title": str(item.get("title") or "").strip(),
         "platform": str(item.get("platform") or "").strip(),
         "url": str(item.get("url") or "").strip(),
@@ -575,7 +606,7 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
     }
     if isinstance(item.get("extra"), dict):
         row["extra"] = item["extra"]
-    title = row["title"] or row["id"] or slug
+    title = row["title"] or source_id or slug
     plat = row["platform"]
     allows_inst = payload_guard.allows_installers_for(slug, plat)
 
@@ -614,17 +645,12 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
         urls = resolved.get("urls") or []
         if not urls:
             return {"ok": False, "error": resolved.get("error") or "No downloadable URL found for JDownloader."}
-        jd_entry = next(
-            ((cfg, cli) for cfg, cli in getattr(service, "clients", ())
-             if str(cfg.get("type") or "").lower() == "jdownloader" and cli is not None),
-            None,
-        )
-        if jd_entry is None:
+        jd_client, jd_name = _find_jdownloader_client(service)
+        if jd_client is None:
             return {
                 "ok": False,
                 "error": "No JDownloader 2 client configured. Add JDownloader 2 under Settings -> Download Clients first.",
             }
-        jd_cfg, jd_client = jd_entry
         sent = 0
         for entry in urls[:16]:
             u = str(entry.get("url") or "").strip()
@@ -634,32 +660,38 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
             if err:
                 return {"ok": False, "blocked": True, "error": err}
             if not jd_client.add(u, name=title):
-                return {"ok": False, "error": f"JDownloader ({jd_cfg.get('name') or 'JDownloader 2'}) rejected the link."}
+                return {"ok": False, "error": f"JDownloader ({jd_name}) rejected the link."}
             sent += 1
         return {
             "ok": True,
             "mode": "jdownloader",
-            "client": jd_cfg.get("name") or "JDownloader 2",
+            "client": jd_name,
             "sent": sent,
             "url": urls[0]["url"],
         }
 
-    # mode == "import": hand to ROMarr's grab pipeline when platform is known,
-    # else fetch directly into ROMarr's hub download staging folder with full safety inspection.
-    from .clients import Release
+    # mode == "import": hand to ROMarr's grab pipeline when platform & source_id are present.
+    from .selection import Release
+    if not source_id:
+        return {
+            "ok": False,
+            "mode": "import",
+            "error": "Item is missing plugin source_id and cannot be queued for direct ROM Hub import.",
+        }
     if plat:
         pick = Release(
             title=title,
             protocol="hub",
             download_url=hub.encode_result(row),
             size=int(row["size_bytes"] or 0),
+            seeders=0,
+            categories=[],
             indexer=f"hub:{slug}",
             info_url=row["url"],
         )
         grab_res = service.grab(pick, title, plat, manual=True)
         if grab_res.get("ok"):
             return {"ok": True, "mode": "import", "grab": grab_res}
-        # Fall back cleanly when Hub client isn't configured yet, reporting actionable hint.
         return {"ok": False, "mode": "import", "error": grab_res.get("error") or "Could not queue ROM Hub import."}
     return {
         "ok": False,

@@ -1239,7 +1239,8 @@ def plugin_update_status():
         return pending, _plugin_update_receipts.copy(), plugins, catalogue_check_available
 
 
-def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=None) -> dict:
+def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=None,
+                   only_slug: str | None = None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
     global _plugin_batch_running, _plugin_batch_generation
     with plugin_update_guard() as acquired:
@@ -1253,7 +1254,12 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
             _plugin_batch_generation += 1
             _plugin_batch_running = True
         try:
-            result = _update_plugins() if verified_offers is None else _update_plugins(verified_offers)
+            if verified_offers is not None:
+                result = _update_plugins(verified_offers, only_slug=only_slug)
+            elif only_slug:
+                result = _update_plugins(only_slug=only_slug)
+            else:
+                result = _update_plugins()
             if request_id:
                 with _plugin_batch_state_lock:
                     _plugin_update_receipts.pop(request_id, None)
@@ -1266,7 +1272,7 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
                 _plugin_batch_running = False
 
 
-def _update_plugins(verified_offers=None) -> dict:
+def _update_plugins(verified_offers=None, *, only_slug: str | None = None) -> dict:
     """Update all recorded sources or only explicitly requested verified offers.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
@@ -1279,6 +1285,11 @@ def _update_plugins(verified_offers=None) -> dict:
     plugin failing never stops the rest.
     """
     sources = plugin_sources()
+    if only_slug:
+        if only_slug not in sources:
+            return {"ok": False, "updated": [], "failed": {only_slug: "plugin is not installed"},
+                    "message": f"plugin {only_slug!r} is not installed"}
+        sources = {only_slug: sources[only_slug]}
     offered_revisions = {}
     if verified_offers is not None:
         checks = _plugin_check_results()
@@ -2058,10 +2069,35 @@ def resolve_delivery_urls(row: dict) -> dict:
         host = (urlsplit(raw_url).hostname or "").lower()
         if not allowlist or _host_in_allowlist(host, allowlist):
             browser_url = raw_url
-    try:
-        result = SearchResult(**row)
-    except Exception:
-        result = None
+    source_id = str(row.get("source_id") or row.get("id") or "").strip()
+    if not source_id and not browser_url:
+        return {
+            "ok": False,
+            "error": "Item is missing plugin source_id and has no allowlisted source URL.",
+            "urls": [],
+            "browser_url": "",
+            "allowlist": allowlist,
+        }
+    result = None
+    if source_id:
+        sr_payload = {
+            "source_id": source_id,
+            "title": str(row.get("title") or source_id),
+            "platform": row.get("platform") or None,
+            "size_bytes": row.get("size_bytes"),
+            "url": raw_url or None,
+            "extra": row.get("extra") if isinstance(row.get("extra"), dict) else {},
+        }
+        try:
+            result = SearchResult(**sr_payload)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"Invalid plugin search result payload: {exc}",
+                "urls": [],
+                "browser_url": "",
+                "allowlist": allowlist,
+            }
     if result is not None and ("importer" in caps or "stream" in caps):
         fetcher = _build_fetcher(HttpxFetcher)
         try:

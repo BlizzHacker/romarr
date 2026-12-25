@@ -2983,9 +2983,9 @@ const pluginDashboard=async(slug,onBack)=>{
   const updBtn=$('#pd-update');
   if(updBtn) updBtn.onclick=async()=>{
     updBtn.disabled=true; updBtn.textContent='Updating…';
-    const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-      .then(x=>x.json()).catch(()=>({}));
-    toast(r.ok?'Plugins updated':(r.error||'Update could not complete'));
+    const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({slug})}).then(x=>x.json()).catch(()=>({}));
+    toast(r.ok?(d.name+' updated'):(r.error||'Update could not complete'));
     reopen();
   };
   const remBtn=$('#pd-remove');
@@ -3102,7 +3102,9 @@ const pluginDashboard=async(slug,onBack)=>{
             const btns=[]
               .concat(canImp?['<button class="mini accent" data-deliv="import" data-idx="'+idx+'">Import</button>']:[])
               .concat(canJd?['<button class="mini" data-deliv="jdownloader" data-idx="'+idx+'" title="Send link to JDownloader 2">JDownloader</button>']:[])
-              .concat(canBr?['<button class="mini" data-deliv="browser" data-idx="'+idx+'" title="Open verified source link in browser">Browser ↗</button>']:[])
+              .concat(hasUrl
+                ? ['<a class="mini" href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer" title="Open verified source link in browser">Browser ↗</a>']
+                : (canBr?['<button class="mini" data-deliv="browser" data-idx="'+idx+'" title="Resolve source link for browser">Resolve Link</button>']:[]))
               .concat(hasUrl?['<button class="mini" data-copy-idx="'+idx+'" title="Copy URL">Copy</button>']:[]);
             return '<tr><td>'+esc(x.title||'')+pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
               +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td><td><div class="row" style="gap:4px;flex-wrap:wrap">'
@@ -3117,8 +3119,11 @@ const pluginDashboard=async(slug,onBack)=>{
         db.disabled=false;
         if(!dr.ok){ toast(dr.error||'Delivery failed'); return; }
         if(dr.mode==='browser'&&dr.url){
-          window.open(dr.url,'_blank','noopener,noreferrer');
-          toast('Opened in browser (Payload Guard active)');
+          const a=document.createElement('a');
+          a.className='mini accent'; a.href=dr.url; a.target='_blank'; a.rel='noopener noreferrer';
+          a.textContent='Open Link ↗';
+          db.replaceWith(a);
+          toast('Link resolved — click Open Link ↗');
         }else if(dr.mode==='jdownloader'){
           toast('Sent to '+(dr.client||'JDownloader 2')+' ('+(dr.sent||1)+' link)');
         }else{
@@ -3202,7 +3207,7 @@ RENDER.hub=async()=>{
       ? '<span class="'+(pl.enabled?'dot-ok':'dot-off')+'"></span>'
         +'<span class="help" style="margin:0">'+(pl.enabled?'Enabled':'Disabled')+'</span>'
         +'<button class="mini accent" data-open="'+esc(pl.slug)+'">Open</button>'
-        +(pl.update_available?'<button class="mini accent" data-act="update-all" data-slug="'+esc(pl.slug)+'">Update v'+esc(pl.version)+'</button>':'')
+        +(pl.update_available?'<button class="mini accent" data-act="update-one" data-slug="'+esc(pl.slug)+'">Update v'+esc(pl.version)+'</button>':'')
         +'<button class="mini" data-act="'+(pl.enabled?'disable':'enable')+'" '
         +'data-slug="'+esc(pl.slug)+'">'+(pl.enabled?'Disable':'Enable')+'</button>'
         +'<button class="mini" data-act="uninstall" data-slug="'+esc(pl.slug)+'" title="Uninstall plugin">Remove</button>'
@@ -3420,7 +3425,7 @@ RENDER.hub=async()=>{
     const chips=facets.map(([name,n])=>
       '<span class="chip'+(cap===name?' on':'')+'" data-cap="'+esc(name)+'">'
       +esc(name)+'<span class="n">'+n+'</span></span>').join('');
-    const quickFilters=[['homebrew','Homebrew'],['fantasy','Fantasy Consoles'],['patches','Patches & Hacks'],['guides','Guides & FAQs'],['mods','Mods & Addons'],['downloaders','Downloaders'],['github','Open-Source Repos']].map(([kw,label])=>
+    const quickFilters=[['homebrew','Homebrew'],['fantasy','Fantasy Consoles'],['patches','Patches & Hacks'],['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['downloaders','Downloaders'],['github','Open-Source Repos']].map(([kw,label])=>
       '<button type="button" class="chip'+(q===kw?' on':'')+'" data-quick="'+esc(kw)+'" aria-pressed="'+(q===kw?'true':'false')+'">'+esc(label)+'</button>').join('');
     const starters=[
       ['archive-org','Internet Archive','Classic ROM & disc sets'],
@@ -4058,8 +4063,8 @@ RENDER.hub=async()=>{
       if(action==='uninstall'&&!confirm('Uninstall plugin "'+slug+'"?')) return;
       b.disabled=true; b.textContent='Working…'; actionError='';
       try{
-        const endpoint=action==='update-all'?'/api/v1/hub/plugin/update-all':'/api/v1/hub/plugin';
-        const reqBody=action==='update-all'?{}:{slug,action};
+        const endpoint=(action==='update-all'||action==='update-one')?'/api/v1/hub/plugin/update-all':'/api/v1/hub/plugin';
+        const reqBody=action==='update-all'?{}:(action==='update-one'?{slug}:{slug,action});
         const r=await fetch(endpoint,{method:'POST',
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify(reqBody)});
@@ -4076,6 +4081,7 @@ RENDER.hub=async()=>{
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
+      if(action==='update-one'&&!actionError) toast('Updated '+slug+'.');
       if(action==='update-all'&&!actionError) toast('Plugins updated.');
       if(action==='uninstall'&&!actionError) toast('Uninstalled '+slug+'.');
       if(action==='install'&&!actionError){
@@ -12127,7 +12133,8 @@ RENDER.clients=async()=>{
       ${dlPlugins&&dlPlugins.plugin_only_mode?'<span class="pill" style="color:var(--ok)">Plugin-Only Mode Active</span>':''}
       <a class="btn ghost" href="#hub" style="margin-left:auto">Open Plugin Hub</a>
     </div>
-    <p class="help" style="margin-bottom:10px">All download adapters are available as modular ROM Hub plugins (keeping store builds clean while giving self-hosted users full control). Install any pack, then add clients in one click.</p>
+    <p class="help" style="margin-bottom:10px">Install or update modular downloader packs from ROM Hub, then add any supported client in one click.</p>
+    ${dlPlugins&&dlPlugins.plugin_only_mode?'<p class="help" style="margin:-4px 0 10px">Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.</p>':''}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
       ${dlPacks.map(pk=>{
         const isInstalled=installedDlSet.has(pk.slug);

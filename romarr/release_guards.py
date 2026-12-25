@@ -165,7 +165,7 @@ MEDIA_EXTENSIONS = frozenset({
     ".xcz", ".z64", ".zip", ".3ds",
 })
 
-_LAST_EXTENSIONS = re.compile(r"(\.[a-z0-9_]{1,5})?(\.[a-z0-9]{1,5})$", re.IGNORECASE)
+_LAST_EXTENSIONS = re.compile(r"(\.[a-z0-9_]{1,12})?(\.[a-z0-9]{1,12})$", re.IGNORECASE)
 
 PC_PLATFORM_SLUGS = frozenset({"win", "dos"})
 

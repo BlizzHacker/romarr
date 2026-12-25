@@ -15801,7 +15801,8 @@ class ROMarr:
             raise RetryJobSoon(result["message"])
         return result["message"]
 
-    def update_plugins(self, *, request_id=None, verified_offers=None) -> dict:
+    def update_plugins(self, *, request_id=None, verified_offers=None,
+                       only_slug: str | None = None) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""
         from . import lxc_update, selfupdate
 
@@ -15809,12 +15810,14 @@ class ROMarr:
             return (lxc_update.reserved() if lxc_update.supported(self.store.path)
                     else selfupdate.worker_reserved(selfupdate.detect()))
 
+        kwargs: dict = {"updater_reserved": updater_reserved}
         if verified_offers is not None:
-            return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id,
-                                      verified_offers=verified_offers)
+            kwargs["verified_offers"] = verified_offers
         if request_id:
-            return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id)
-        return hub.update_plugins(updater_reserved=updater_reserved)
+            kwargs["request_id"] = request_id
+        if only_slug:
+            kwargs["only_slug"] = only_slug
+        return hub.update_plugins(**kwargs)
 
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
@@ -20774,12 +20777,7 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "a plugin slug is required"})
                 if route.path == "/api/v1/hub/plugin/sync":
                     return self._json(200, plugin_dashboard.sync_status(slug))
-                jd_name = next(
-                    (str(cfg.get("name") or "JDownloader 2")
-                     for cfg, cli in getattr(service, "clients", ())
-                     if str(cfg.get("type") or "").lower() == "jdownloader" and cli is not None),
-                    "",
-                )
+                _, jd_name = plugin_dashboard._find_jdownloader_client(service)
                 result = plugin_dashboard.detail(
                     slug, settings=service.store.settings, jdownloader_name=jd_name)
                 return self._json(200 if result.get("ok") else 404, result)
@@ -22822,7 +22820,13 @@ def make_handler(service: ROMarr):
                     clear=payload.get("clear", False))
                 return self._json(200 if result.get("ok") else 400, result)
             if route.path == "/api/v1/hub/plugin/update-all":
-                result = service.change_hub_plugin(hub.update_plugins)
+                payload = body if isinstance(body, dict) else {}
+                only_slug = str(payload.get("slug") or "").strip()
+                if only_slug and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", only_slug):
+                    return self._json(400, {"error": "invalid plugin slug"})
+                result = service.change_hub_plugin(
+                    lambda: service.update_plugins(only_slug=only_slug or None)
+                )
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/plugin/delivery":
                 payload = body if isinstance(body, dict) else {}
@@ -22833,13 +22837,18 @@ def make_handler(service: ROMarr):
                 if mode not in plugin_dashboard.DELIVERY_MODES:
                     return self._json(400, {"error": "mode must be auto, direct, jdownloader, or browser"})
                 with service._metadata_lock:
-                    prefs = dict(service.store.settings.get("hub_plugin_delivery") or {})
+                    prev_prefs = dict(service.store.settings.get("hub_plugin_delivery") or {})
+                    prefs = dict(prev_prefs)
                     if mode == "auto":
                         prefs.pop(slug, None)
                     else:
                         prefs[slug] = mode
                     service.store.settings["hub_plugin_delivery"] = prefs
-                    service.store.save()
+                    try:
+                        service.store.save(raise_on_error=True)
+                    except OSError as exc:
+                        service.store.settings["hub_plugin_delivery"] = prev_prefs
+                        return self._json(500, {"ok": False, "error": f"Could not save delivery mode: {exc}"})
                 return self._json(200, {"ok": True, "slug": slug, "mode": mode})
             if route.path == "/api/v1/hub/plugin/deliver":
                 payload = body if isinstance(body, dict) else {}

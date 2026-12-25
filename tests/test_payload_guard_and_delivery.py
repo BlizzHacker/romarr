@@ -157,33 +157,49 @@ def test_hub_safety_delivery_preference_and_jdownloader_browser_handoff(api_serv
     code, _ = _req(base, "/api/v1/hub/plugin/delivery", {"slug": "homebrew", "mode": "bad"})
     assert code == 400
 
-    # Mock URL resolution & JDownloader client for safe delivery tests.
+    # Mock URL resolution & production-shaped JDownloader client object for safe delivery tests.
     monkeypatch.setattr(hub, "resolve_delivery_urls", lambda row: {
         "ok": True,
         "urls": [{"url": "https://hh3.gbdev.io/entries/demo/demo.gb", "filename": "demo.gb"}],
         "browser_url": "https://hh.gbdev.io/game/demo",
     })
     sent_urls = []
-    fake_jd = SimpleNamespace(add=lambda url, **kw: sent_urls.append((url, kw)) or True)
-    service.clients = [({"type": "jdownloader", "name": "My JD2"}, fake_jd)]
+    class _FakeJDownloader:
+        romarr_name = "My JD2"
+        def add(self, url, **kw):
+            sent_urls.append((url, kw))
+            return True
+    service.clients = [_FakeJDownloader()]
 
     code, out = _req(base, "/api/v1/hub/plugin/deliver", {
         "slug": "homebrew", "mode": "jdownloader",
-        "item": {"title": "Demo GB", "platform": "gb", "url": "https://hh.gbdev.io/game/demo"},
+        "item": {"source_id": "demo-1", "title": "Demo GB", "platform": "gb", "url": "https://hh.gbdev.io/game/demo"},
     })
     assert code == 200 and out["ok"] is True and out["client"] == "My JD2"
     assert sent_urls == [("https://hh3.gbdev.io/entries/demo/demo.gb", {"name": "Demo GB"})]
 
+    # Exercise direct import delivery branch (Release from .selection with seeders/categories).
+    grabbed = []
+    monkeypatch.setattr(service, "grab", lambda pick, title, plat, manual=False: (
+        grabbed.append((pick.title, pick.seeders, pick.categories, plat, manual)) or {"ok": True, "id": 1}
+    ))
+    code, out = _req(base, "/api/v1/hub/plugin/deliver", {
+        "slug": "homebrew", "mode": "import",
+        "item": {"source_id": "demo-1", "title": "Demo GB", "platform": "gb", "url": "https://hh.gbdev.io/game/demo"},
+    })
+    assert code == 200 and out["ok"] is True and out["mode"] == "import"
+    assert grabbed == [("Demo GB", 0, [], "gb", True)]
+
     code, out = _req(base, "/api/v1/hub/plugin/deliver", {
         "slug": "homebrew", "mode": "browser",
-        "item": {"title": "Demo GB", "platform": "gb", "url": "https://hh.gbdev.io/game/demo"},
+        "item": {"source_id": "demo-1", "title": "Demo GB", "platform": "gb", "url": "https://hh.gbdev.io/game/demo"},
     })
     assert code == 200 and out["ok"] is True and out["url"] == "https://hh.gbdev.io/game/demo"
 
     # Console executable delivery MUST be blocked before reaching JDownloader!
     code, out = _req(base, "/api/v1/hub/plugin/deliver", {
         "slug": "vimm-net", "mode": "jdownloader",
-        "item": {"title": "Setup.exe", "platform": "gba", "url": "https://vimm.net/Setup.exe"},
+        "item": {"source_id": "bad-1", "title": "Setup.exe", "platform": "gba", "url": "https://vimm.net/Setup.exe"},
     })
     assert code == 400 and out.get("blocked") is True
 
@@ -218,3 +234,39 @@ def test_payload_guard_blocks_tar_gz_executable_magic_and_corrupt_zip(tmp_path):
     with pytest.raises(RuntimeError, match="corrupted ZIP"):
         pg.inspect_downloaded_file(corrupt, "snes", source="smwcentral")
     assert not corrupt.exists()
+
+    # Non-PK invalid bytes in a .zip must also fail closed!
+    plain_corrupt = tmp_path / "plain_broken.zip"
+    plain_corrupt.write_bytes(b"not-even-a-zip-header")
+    with pytest.raises(RuntimeError, match="corrupted ZIP"):
+        pg.inspect_downloaded_file(plain_corrupt, "snes", source="smwcentral")
+    assert not plain_corrupt.exists()
+
+
+def test_native_console_formats_and_long_executable_extensions_and_secret_redaction():
+    from romarr import release_guards
+
+    # Native PS3/Vita .pkg and Virtual Boy .vb are allowed on their matching platforms,
+    # while blocked on unrelated platforms.
+    assert pg.check_filename("Game.pkg", "ps3") == ""
+    assert pg.check_filename("Game.vb", "virtualboy") == ""
+    assert pg.check_filename("Game.pkg", "gba") != ""
+    assert pg.check_filename("Game.vb", "snes") != ""
+
+    # Long executable suffixes (.appxbundle, .application, .gadget) are caught by release_guards.
+    assert release_guards.executable_refusal("Game.gba.appxbundle", "gba") != ""
+    assert release_guards.executable_refusal("Game.gba.application", "gba") != ""
+
+    # CWE-200: secret redaction still masks passwords/API keys even in plugin-only mode
+    # when core clients are hidden from CLIENT_TYPES.
+    try:
+        downloaders.refresh_client_modules(env={"ROMARR_PLUGIN_DOWNLOADERS_ONLY": "1"})
+        redacted = downloaders.redact({"type": "qbittorrent", "password": "super-secret-value"})
+        assert redacted["password"] == downloaders.SECRET_PLACEHOLDER
+        merged = downloaders.merge_secrets(
+            {"type": "qbittorrent", "password": downloaders.SECRET_PLACEHOLDER},
+            {"type": "qbittorrent", "password": "super-secret-value"},
+        )
+        assert merged["password"] == "super-secret-value"
+    finally:
+        downloaders.refresh_client_modules(env={})

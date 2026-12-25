@@ -35,15 +35,21 @@ PLUGIN_CLIENT_KINDS: dict[str, frozenset[str]] = {
     "downloaders": frozenset({
         "qbittorrent", "transmission", "deluge", "rtorrent", "aria2", "flood",
         "synology", "direct", "browser", "hub", "jdownloader", "pyload",
-        "gopeed", "qnap", "rqbit", "tribler",
+        "gopeed", "qnap", "rqbit", "tribler", "vuze", "biglybt", "utorrent",
+        "freebox", "hadouken", "porla", "torrentblackhole",
+        "usenetblackhole", "nzbvortex",
     }),
     "hosters": frozenset({
         "realdebrid", "alldebrid", "torbox", "premiumize", "debridlink",
         "linksnappy", "offcloud", "putio", "easydebrid", "highway", "megadebrid",
     }),
-    "usenet": frozenset({"nzbget", "sabnzbd", "builtin_nzb"}),
+    "usenet": frozenset({"nzbget", "sabnzbd", "builtin_nzb", "usenetblackhole", "nzbvortex"}),
     "mdm": frozenset({"mdm_http", "mdm_torrent"}),
-    "torrents": frozenset({"qbittorrent", "transmission", "deluge", "rtorrent", "aria2", "flood", "rqbit", "tribler"}),
+    "torrents": frozenset({
+        "qbittorrent", "transmission", "deluge", "rtorrent", "aria2", "flood",
+        "rqbit", "tribler", "vuze", "biglybt", "utorrent", "freebox",
+        "hadouken", "porla", "torrentblackhole",
+    }),
 }
 
 #: Rich catalog metadata returned by `/api/v1/downloaders/plugins` for UI cards.

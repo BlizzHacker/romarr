@@ -38,6 +38,13 @@ INSTALLER_CAPABLE_PLATFORMS = frozenset({"win", "windows", "pc", "dos"})
 #: Plugins that explicitly declare repack / PC installer payloads.
 INSTALLER_PLUGINS = frozenset({"repacks", "exo2romm"})
 
+#: Native console ROM/package formats that share an extension with a host executable
+#: format. Allowed ONLY on their matching console platforms (binary magic is still checked).
+NATIVE_CONSOLE_FORMAT_EXEMPTIONS: dict[str, frozenset[str]] = {
+    ".pkg": frozenset({"ps3", "ps4", "ps5", "psvita", "vita"}),
+    ".vb": frozenset({"virtualboy", "vb"}),
+}
+
 #: Extensions capable of running arbitrary code or launching malware on a host OS.
 BLOCKED_EXECUTABLE_EXTENSIONS = frozenset({
     ".exe", ".msi", ".msp", ".msix", ".appx", ".appxbundle",
@@ -210,6 +217,8 @@ def check_filename(filename: str, platform: str = "", *,
         return reason
     if last in BLOCKED_EXECUTABLE_EXTENSIONS:
         plat = normalize_platform(platform)
+        if plat in NATIVE_CONSOLE_FORMAT_EXEMPTIONS.get(last, ()):
+            return ""
         if allows_installers and plat in INSTALLER_CAPABLE_PLATFORMS:
             return ""
         # `.com` in a web hostname (not a file path) is handled by check_delivery_target.
@@ -275,35 +284,82 @@ def _magic_refusal(header: bytes, name: str, platform: str, *, allows_installers
     return ""
 
 
-def _list_archive_members(path: Path) -> list[str]:
-    """List archive member paths safely without executing or extracting anything."""
+def _list_archive_members(path: Path) -> tuple[list[str], str]:
+    """List archive member paths safely without executing or extracting anything.
+
+    Returns ``(members, error)``. Parse/read failures return a non-empty ``error``
+    rather than an empty member list so corrupted archives fail closed.
+    """
     suf = path.suffix.lower()
     name_low = path.name.lower()
     if suf == ".zip":
         try:
             with zipfile.ZipFile(path, "r") as zf:
-                return [m for m in zf.namelist() if not m.endswith("/")]
-        except (zipfile.BadZipFile, OSError):
-            return []
-    if suf in (".tar", ".tgz") or name_low.endswith((".tar.gz", ".tar.bz2", ".tar.xz")):
+                return [m for m in zf.namelist() if not m.endswith("/")], ""
+        except (zipfile.BadZipFile, OSError, RuntimeError, ValueError) as exc:
+            return [], f"unreadable or corrupted ZIP archive {path.name!r}: {exc}"
+    if suf in (".tar", ".tgz", ".tbz2", ".txz") or name_low.endswith((".tar.gz", ".tar.bz2", ".tar.xz")):
         try:
             with tarfile.open(path, "r:*") as tf:
-                return [m.name for m in tf.getmembers() if m.isfile()]
-        except (tarfile.TarError, OSError):
-            return []
+                return [m.name for m in tf.getmembers() if m.isfile()], ""
+        except (tarfile.TarError, OSError, EOFError, ValueError) as exc:
+            return [], f"unreadable or corrupted TAR archive {path.name!r}: {exc}"
     if suf in (".7z", ".rar"):
         bsdtar = shutil.which("bsdtar")
         if bsdtar:
             try:
+                abs_path = str(path.resolve())
                 proc = subprocess.run(
-                    [bsdtar, "-tf", "--", str(path)],
+                    [bsdtar, "-tf", abs_path],
                     capture_output=True, text=True, timeout=20, check=False,
                 )
                 if proc.returncode == 0:
-                    return [line.strip() for line in proc.stdout.splitlines() if line.strip() and not line.endswith("/")]
-            except (OSError, subprocess.SubprocessError):
-                pass
-    return []
+                    return [line.strip() for line in proc.stdout.splitlines()
+                            if line.strip() and not line.endswith("/")], ""
+                err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+                detail = err_tail[-1] if err_tail else f"exit code {proc.returncode}"
+                return [], f"unreadable or corrupted {suf.upper()} archive {path.name!r}: {detail}"
+            except (OSError, subprocess.SubprocessError) as exc:
+                return [], f"failed to inspect {suf.upper()} archive {path.name!r}: {exc}"
+    return [], ""
+
+
+def _inspect_bsdtar_member_magic(path: Path, members: list[str], platform: str, *,
+                                 allows_installers: bool) -> tuple[str, str]:
+    """Inspect magic bytes of members inside 7z/RAR archives via bsdtar -xOf."""
+    bsdtar = shutil.which("bsdtar")
+    if not bsdtar or not members:
+        return "", ""
+    abs_path = str(path.resolve())
+    for member in members[:64]:
+        try:
+            proc = subprocess.Popen(
+                [bsdtar, "-xOf", abs_path, "--", member],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                head = proc.stdout.read(512) if proc.stdout is not None else b""
+            finally:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+            if head:
+                m_magic = _magic_refusal(head, member, platform, allows_installers=allows_installers)
+                if m_magic:
+                    return m_magic, member
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return "", ""
 
 
 def inspect_downloaded_file(path: Path, platform: str = "", *,
@@ -338,7 +394,13 @@ def inspect_downloaded_file(path: Path, platform: str = "", *,
             target.unlink(missing_ok=True)
         raise RuntimeError(magic_reason)
 
-    members = _list_archive_members(target)
+    members, archive_err = _list_archive_members(target)
+    if archive_err:
+        reason = f"Blocked {archive_err}"
+        _record_block(source, platform, f"{target.name}!<corrupt>", reason)
+        if delete_on_block:
+            target.unlink(missing_ok=True)
+        raise RuntimeError(reason)
     if members:
         blocked_members: list[str] = []
         for member in members:
@@ -355,20 +417,13 @@ def inspect_downloaded_file(path: Path, platform: str = "", *,
                 target.unlink(missing_ok=True)
             raise RuntimeError(reason)
 
-    # Inspect magic bytes of archive members (ZIP and TAR/TAR.*) and fail closed
-    # on corrupted archives that carry archive magic bytes.
+    # Inspect magic bytes of archive members (ZIP, TAR/TAR.*, and 7z/RAR via bsdtar)
+    # and fail closed on corrupted archives.
     name_low = target.name.lower()
-    is_zip = target.suffix.lower() == ".zip" and (
-        header[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08") or zipfile.is_zipfile(target)
-    )
+    is_zip = target.suffix.lower() == ".zip"
     is_tar = (
         target.suffix.lower() in (".tar", ".tgz", ".tbz2", ".txz")
         or name_low.endswith((".tar.gz", ".tar.bz2", ".tar.xz"))
-    ) and (
-        header[:2] == b"\x1f\x8b"
-        or header[:3] == b"BZh"
-        or header[:6] == b"\xfd7zXZ\x00"
-        or tarfile.is_tarfile(target)
     )
     if is_zip:
         zip_magic_err = ""
@@ -376,15 +431,19 @@ def inspect_downloaded_file(path: Path, platform: str = "", *,
         try:
             with zipfile.ZipFile(target, "r") as zf:
                 for info in zf.infolist():
-                    if info.is_dir() or info.file_size <= 0:
+                    if info.is_dir():
                         continue
                     with zf.open(info, "r") as mf:
                         m_head = mf.read(512)
-                    m_magic = _magic_refusal(m_head, info.filename, platform, allows_installers=allows_installers)
-                    if m_magic:
-                        zip_magic_err = m_magic
-                        zip_magic_member = info.filename
-                        break
+                        if m_head:
+                            m_magic = _magic_refusal(m_head, info.filename, platform, allows_installers=allows_installers)
+                            if m_magic:
+                                zip_magic_err = m_magic
+                                zip_magic_member = info.filename
+                                break
+                        # Drain member to EOF so zipfile validates CRC-32 across the entire stream.
+                        while mf.read(65536):
+                            pass
         except (zipfile.BadZipFile, OSError, RuntimeError, ValueError) as exc:
             zip_magic_err = f"Blocked unreadable or corrupted ZIP archive {target.name!r}: {exc}"
             zip_magic_member = "<corrupt>"
@@ -421,6 +480,15 @@ def inspect_downloaded_file(path: Path, platform: str = "", *,
             if delete_on_block:
                 target.unlink(missing_ok=True)
             raise RuntimeError(tar_magic_err)
+    elif target.suffix.lower() in (".7z", ".rar") and members:
+        bsdtar_err, bsdtar_member = _inspect_bsdtar_member_magic(
+            target, members, platform, allows_installers=allows_installers,
+        )
+        if bsdtar_err:
+            _record_block(source, platform, f"{target.name}!{bsdtar_member}", bsdtar_err)
+            if delete_on_block:
+                target.unlink(missing_ok=True)
+            raise RuntimeError(bsdtar_err)
 
 
 def plugin_safety_profile(slug: str, capabilities: list[str] | tuple[str, ...],
