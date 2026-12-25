@@ -910,16 +910,24 @@ def test_tracked_ignore_rules_keep_runtime_state_out_of_update_preflight(tmp_pat
         "backlog.db",
         "backlog.db-wal",
         "backlog.db-shm",
+        "romarr-soundtracks.db",
+        "romarr-soundtracks.db-wal",
         "romarr-soundtracks-086898a2.db",
         "romarr-soundtracks-086898a2.db-wal",
         "romarr-hashes.json",
         "netplay_invites.json",
+        "plug-and-play.json",
         "rclone.conf",
+        "cloud-secrets.json",
         "backups/romarr-backup-20261225.json",
         "cache/dats/sample.bin",
         "chat/history.json",
         "dats/nointro.dat",
+        "extension_downloads/sample.zip",
         "metadata-cache/igdb.json",
+        "rclone-cache/vfs.bin",
+        "rom-hub/plugins.json",
+        "save-sync/ledger.json",
         "screenshots/shot.png",
         "storefronts/vault.json",
         "titledb/versions.json",
@@ -932,3 +940,61 @@ def test_tracked_ignore_rules_keep_runtime_state_out_of_update_preflight(tmp_pat
 
     status = git("status", "--porcelain", "--untracked-files=all", cwd=repo)
     assert status == ""
+
+
+def test_rollback_preserves_runtime_files_unignored_at_older_revision(checkout, monkeypatch):
+    """Restoring an older revision lacking newer runtime ignore rules must succeed and keep state."""
+    import threading
+    from romarr import release_controls as controls
+    from romarr.store import Store
+
+    publisher, repo, _origin, env = checkout
+    env.can_apply = True
+    base = git("rev-parse", "HEAD", cwd=publisher)
+    git("checkout", "-qb", "preview-runtime-ignore", cwd=publisher)
+    (publisher / ".gitignore").write_text(
+        ".venv/\nromarr/_version.py\nromarr/_build_info.py\n/backlog.db\n/cloud-secrets.json\n/save-sync/\n"
+    )
+    git("add", ".gitignore", cwd=publisher)
+    git("commit", "-qm", "preview adds runtime ignores", cwd=publisher)
+    head = git("rev-parse", "HEAD", cwd=publisher)
+    git("push", "-q", "origin", "HEAD:refs/pull/202/head", cwd=publisher)
+
+    info = {
+        "number": 202, "head": head, "base": base, "draft": False, "checks_passed": True,
+        "source_ref": "refs/pull/202/head", "build_guidance": "separate preview build",
+    }
+    monkeypatch.setattr(controls, "inspect_pr", lambda number: info)
+    monkeypatch.setattr(controls.selfupdate, "detect", lambda: env)
+    old_run = safety.subprocess.run
+    monkeypatch.setattr(
+        safety.subprocess, "run",
+        lambda args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="") if args[0] == "systemd-run" else old_run(args, **kwargs),
+    )
+    store = Store(repo.parent / "settings.json")
+    store.update_settings({"auto_update": True})
+    service = SimpleNamespace(_lock=threading.RLock(), queue=[], store=store)
+
+    applied = controls.apply_pr(service, {
+        "confirm": True, "number": 202, "head": head, "base": base, "acknowledgement": "APPLY PR #202",
+    })
+    assert applied["ok"]
+    worker = _execute_preview_worker(repo, env)
+    assert worker.returncode == 0, (repo / ".git" / safety.LOG_NAME).read_text()
+    env.commit = head
+
+    # Preview creates runtime files ignored at preview HEAD, but unignored at older `base`.
+    (repo / "backlog.db").write_text("sqlite-state", encoding="utf-8")
+    (repo / "cloud-secrets.json").write_text('{"token":"keep"}', encoding="utf-8")
+    (repo / "save-sync").mkdir()
+    (repo / "save-sync" / "ledger.json").write_text('{"saves":[]}', encoding="utf-8")
+
+    restored = controls.restore_preview(service, {"confirm": True, "backup_id": applied["backup_id"]})
+    assert restored["ok"]
+    worker2 = _execute_preview_worker(repo, env)
+    assert worker2.returncode == 0, (repo / ".git" / safety.LOG_NAME).read_text()
+    assert git("rev-parse", "HEAD", cwd=repo) == base
+    assert not (repo / ".git" / safety.LOCK_NAME).exists()
+    assert (repo / "backlog.db").read_text(encoding="utf-8") == "sqlite-state"
+    assert (repo / "cloud-secrets.json").read_text(encoding="utf-8") == '{"token":"keep"}'
+    assert (repo / "save-sync" / "ledger.json").read_text(encoding="utf-8") == '{"saves":[]}'

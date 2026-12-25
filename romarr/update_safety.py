@@ -308,6 +308,12 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
             'git update-ref "refs/heads/$BRANCH" "$POST" "$PRE" && '
             'git symbolic-ref HEAD "refs/heads/$BRANCH"')
     ancestry = 'git merge-base --is-ancestor "$PRE" "$POST"' if not state.get("rollback") else ":"
+    rollback_excludes_setup = (
+        'if git cat-file -e "$PRE:.gitignore" 2>/dev/null; then\n'
+        '  git show "$PRE:.gitignore" > "$LOCK/pre.gitignore"\n'
+        '  ROLLBACK_EXCLUDES="$LOCK/pre.gitignore"\n'
+        'fi\n'
+    ) if state.get("rollback") else ""
     script = f'''#!/bin/sh
 set -eu
 exec >>{q(log_path)} 2>&1
@@ -320,6 +326,7 @@ TARGET={q(state["target"])}
 SERVICE={q(state["service"])}
 HEALTH={q(state["health_url"])}
 GITDIR={q(state["gitdir"])}
+ROLLBACK_EXCLUDES=""
 cd {q(state["repo"])}
 # Do not inherit caller-selected Git object/index/worktree locations.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
@@ -328,6 +335,7 @@ echo "START: $RUN; target=$TARGET; service=$SERVICE"
 finish_success() {{
   test "$(cat "$LOCK/run_id")" = "$RUN" || exit 1
   echo 'STATUS: APPLIED; two health passes succeeded'
+  rm -f -- "$LOCK/pre.gitignore"
   rm -- "$LOCK/run.sh" "$LOCK/run_id"
   rmdir -- "$LOCK"
 }}
@@ -336,7 +344,11 @@ valid_state() {{
   test "$(git rev-parse --absolute-git-dir)" = "$GITDIR" &&
   test "$(git symbolic-ref --quiet --short HEAD)" = "$BRANCH" &&
   test "$(git remote get-url origin)" = "$REMOTE" &&
-  STATUS=$(git status --porcelain --untracked-files=all) &&
+  if test -n "$ROLLBACK_EXCLUDES"; then
+    STATUS=$(git -c "core.excludesFile=$ROLLBACK_EXCLUDES" status --porcelain --untracked-files=all)
+  else
+    STATUS=$(git status --porcelain --untracked-files=all)
+  fi &&
   test -z "$STATUS"
 }}
 health_two() {{
@@ -379,7 +391,7 @@ if ! ( {ancestry} ); then
   echo 'ERROR: target is not a fast-forward descendant; RECOVERY REQUIRED'
   exit 1
 fi
-if ! ( {move} ); then
+{rollback_excludes_setup}if ! ( {move} ); then
   echo 'ERROR: fast-forward refused; RECOVERY REQUIRED'
   exit 1
 fi
