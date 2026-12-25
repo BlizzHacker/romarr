@@ -4439,10 +4439,10 @@ RENDER.library=async()=>{
         </div>
       </div></div>`;
     if(pi.is_pc){
+      const slot=box.querySelector('#roulette-compat');
       const cq=new URLSearchParams({title:g.title||'',platform:g.platform||'',live:'1'});
       j('/api/v1/pc-intel?'+cq).then(ci=>{
-        const slot=box.querySelector('#roulette-compat');
-        if(!current()||!slot||!ci)return;
+        if(!current()||!slot||!slot.isConnected||!ci)return;
         slot.innerHTML=pcCompatBadgesHtml(ci);
       }).catch(()=>{});
     }
@@ -4457,15 +4457,17 @@ RENDER.library=async()=>{
   };
   const rBtn=p.querySelector('#lib-roulette');
   if(rBtn) rBtn.onclick=spinRoulette;
+  let insightsReqId=0;
   const iBtn=p.querySelector('#lib-insights');
   if(iBtn) iBtn.onclick=async()=>{
     const box=p.querySelector('#lib-insights-box');
     if(!box)return;
-    if(box.dataset.open==='1'){box.innerHTML='';box.dataset.open='0';return;}
+    if(box.dataset.open==='1'){insightsReqId++;box.innerHTML='';box.dataset.open='0';return;}
+    const reqId=++insightsReqId;
     box.dataset.open='1';
     box.innerHTML='<div class="card"><p class="help">Loading backlog insights…</p></div>';
     const r=await j('/api/v1/backlog/insights?limit=6').catch(()=>null);
-    if(!current()||!box.isConnected)return;
+    if(!current()||!box.isConnected||box.dataset.open!=='1'||reqId!==insightsReqId)return;
     if(!r||!r.ok){box.innerHTML='<div class="card"><p class="help">Could not load backlog insights.</p></div>';return;}
     const fmtM=m=>m>=60?`${Math.floor(m/60)}h ${m%60}m`:`${m}m`;
     const bd=Array.isArray(r.monthly_burndown)?r.monthly_burndown:[];
@@ -4484,7 +4486,7 @@ RENDER.library=async()=>{
     const recs=Array.isArray(r.recommended_next)?r.recommended_next:[];
     const recHtml=recs.length
       ?`<div style="margin-top:10px"><div class="help" style="margin-bottom:6px"><b>Recommended next from your unplayed library</b></div>
-        <div class="row" style="gap:6px;flex-wrap:wrap">${recs.map(g=>`<a class="btn ghost" style="padding:4px 10px;font-size:12px" href="${esc(gameHref(g.platform,g.id,g.title))}" title="${esc(g.reason||'')}">
+        <div class="row" style="gap:6px;flex-wrap:wrap">${recs.map(g=>`<a class="btn ghost" style="padding:4px 10px;font-size:12px" href="${esc(gameHref(g.platform,g.id,g.title,g.source||'',g.library_id||''))}" title="${esc(g.reason||'')}">
           ${esc(g.title)} <span class="help" style="margin-left:4px">${esc(g.platform||'')} · ${esc(g.reason||'')}</span></a>`).join('')}</div></div>`
       :'';
     box.innerHTML=`<div class="card" style="border-color:var(--accent)">
@@ -4501,7 +4503,7 @@ RENDER.library=async()=>{
       ${recHtml}
     </div>`;
     const closeBtn=box.querySelector('#lib-insights-close');
-    if(closeBtn) closeBtn.onclick=()=>{box.innerHTML='';box.dataset.open='0';};
+    if(closeBtn) closeBtn.onclick=()=>{insightsReqId++;box.innerHTML='';box.dataset.open='0';};
   };
   document.querySelectorAll('[data-shelf]').forEach(t=>{
     const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};

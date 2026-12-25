@@ -3518,7 +3518,15 @@ class ROMarr:
                 and item["epic_code"] != stored.get("epic_code")
                 and item.get("epic_refresh") == stored.get("epic_refresh")):
             item.pop("epic_refresh", None)
-        same_account = all((item.get(key) or "") == (stored.get(key) or "")
+        def _norm_account_val(rec: dict, key: str) -> str:
+            if key == "gog_source":
+                if str(rec.get("type") or "").lower() != "gog":
+                    return ""
+                src = str(rec.get("gog_source") or rec.get("source") or "owned").strip().lower()
+                return "wishlist" if src == "wishlist" else "owned"
+            return str(rec.get(key) or "")
+
+        same_account = all(_norm_account_val(item, key) == _norm_account_val(stored, key)
                            for key in LIST_ACCOUNT_FIELDS)
         for key in LIST_SYNC_FIELDS:
             item.pop(key, None)
@@ -20314,6 +20322,8 @@ def make_handler(service: ROMarr):
                     shelf_rows = [
                         {
                             "id": getattr(g, "id", ""),
+                            "source": getattr(g, "source", ""),
+                            "library_id": getattr(g, "library_id", ""),
                             "name": getattr(g, "name", ""),
                             "platform": service._slug_of(g),
                             "cover": getattr(g, "cover", ""),
@@ -20325,7 +20335,8 @@ def make_handler(service: ROMarr):
                     lim = int((query.get("limit") or ["6"])[0] or 6)
                     data = service.backlog_store().insights(
                         shelf_rows,
-                        journal_entries=service.play_journal().all_entries(),
+                        journal_daily=service.play_journal().daily_aggregates(),
+                        game_meta=service.store.all_game_meta(),
                         limit_recommended=lim,
                     )
                     return self._json(200, data)
@@ -22537,6 +22548,11 @@ def make_handler(service: ROMarr):
                         "known": sorted(LIST_TYPES)})
                 provider = str(cfg.get("provider") or "")
                 cfg["provider"] = provider if cfg["type"] == "paste" and provider in OWNED_PROVIDERS else ""
+                if cfg["type"] == "gog":
+                    raw_gog_src = str(cfg.get("gog_source") or "owned").strip().lower()
+                    cfg["gog_source"] = "wishlist" if raw_gog_src == "wishlist" else "owned"
+                else:
+                    cfg["gog_source"] = ""
                 # Take the whole document a person pasted, not just the
                 # bare value: every token page is JSON and select-all-copy
                 # is what actually happens.

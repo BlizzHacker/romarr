@@ -103,6 +103,31 @@ def test_csv_wishlist_and_library_exports_parse_cleanly():
 def test_comma_in_plain_title_is_not_treated_as_csv():
     entries = parse_list("Legend of Zelda, The\nChrono Trigger\n")
     assert [e.game for e in entries] == ["Legend of Zelda, The", "Chrono Trigger"]
+    # Even when the first comma segment matches a title-column alias like "Game",
+    # without a recognized second export header column it stays plain text.
+    entries2 = parse_list("Game, Net & Match!\nQuake\n")
+    assert [e.game for e in entries2] == ["Game, Net & Match!", "Quake"]
+
+
+def test_gog_wishlist_is_excluded_from_owned_provider_and_preserves_legacy_sync():
+    from romarr.app import ROMarr
+    from romarr.lists import owned_provider
+
+    assert owned_provider({"type": "gog", "gog_username": "alice"}) == "gog"
+    assert owned_provider({"type": "gog", "gog_username": "alice", "gog_source": "owned"}) == "gog"
+    assert owned_provider({"type": "gog", "gog_username": "alice", "gog_source": "wishlist"}) == ""
+
+    # Editing a legacy GOG list's name (where stored had no gog_source and form submits "owned")
+    # must preserve owned_snapshot / last_sync.
+    stored = {"type": "gog", "gog_username": "alice", "owned_snapshot": [{"name": "Doom"}], "last_sync": "2026-12-01"}
+    edited = {"type": "gog", "gog_username": "alice", "gog_source": "owned", "name": "My GOG"}
+    ROMarr._restore_list_sync_fields(edited, stored)
+    assert edited.get("owned_snapshot") == [{"name": "Doom"}]
+
+    # Switching from owned to wishlist invalidates owned_snapshot.
+    switched = {"type": "gog", "gog_username": "alice", "gog_source": "wishlist", "name": "My GOG"}
+    ROMarr._restore_list_sync_fields(switched, stored)
+    assert "owned_snapshot" not in switched
 
 
 def test_gog_public_wishlist_by_username_and_numeric_id():

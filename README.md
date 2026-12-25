@@ -107,9 +107,9 @@ If you already run Radarr or Sonarr, you know the loop: add what you want, let i
 | Movies / Series | Games across **80+ platforms**, from Atari 2600 to Switch, PS5, Xbox 360 and PC/Steam |
 | Quality profiles | Profiles with preferred regions (or region-strict), NTSC/PAL, size limits, revisions and preferred file formats per platform |
 | Release scoring | A score per release, **with the reasons printed beside it**, so you can see why one outranked another |
-| Import and rename | Import **verified against No-Intro and Redump DATs** + **Strict Payload Guard** (inspects `.zip`/`.7z`/`.rar` for unexpected executables + ClamAV & VirusTotal scanning); renamed cleanly when verified |
+| Import and rename | Import **verified against No-Intro and Redump DATs** + **Strict Payload Guard** (inspects `.zip`/`.7z`/`.rar` for unexpected executables), plus optional ClamAV & VirusTotal scanning when configured; renamed cleanly when verified |
 | Plex / Jellyfin library | A plain folder, or RomM, Gaseous and Retrom; exports for ES-DE, RetroPie, Batocera, Steam Deck and Android handhelds |
-| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same (with auto-cleanup after import), plus Debrid (**TorBox**, **Real-Debrid**, **AllDebrid**), built-in Usenet, [JDownloader 2](docs/clients/jdownloader.md), [pyLoad-ng](docs/clients/pyload.md), [Gopeed](docs/clients/gopeed.md), and **171 live-verified sandboxed ROM Hub plugins** |
+| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same (with auto-cleanup after import), plus Debrid (**TorBox**, **Real-Debrid**, **AllDebrid**), built-in Usenet, [JDownloader 2](docs/clients/jdownloader.md), [pyLoad-ng](docs/clients/pyload.md), [Gopeed](docs/clients/gopeed.md), and **171 live-verified ROM Hub plugins** (subprocess-isolated; OS-confined on Linux unless opted out) |
 | Backlog & discovery | **Backlog Roulette**, **Backlog Insights & 6-month Burn-Down**, **Play Journal & personal screenshots**, **live zero-key ProtonDB + Steam Deck Verified badges**, and 11 storefront import lists (Steam, GOG owned & public wishlist, Epic, PSN, Xbox, itch.io, CSV) |
 | Collections | DAT set comparison with 1G1R: what a set has that your library is missing, with staged downloads from a set torrent |
 
@@ -119,7 +119,7 @@ Every game-*arr shines in its niche — [Questarr](https://github.com/Doezer/Que
 
 - **80+ platforms + DAT integrity:** No-Intro & Redump verification, 1G1R set completion, Switch NSZ/NSP/XCI tools, and multi-disc / DLC / update organization for PS3/PS4/PS5, Switch, 3DS, Wii U, Xbox 360, and PC.
 - **Full PC & Backlog Suite:** Backlog Roulette, Backlog Insights & 6-month Burn-Down, Play Journal + personal screenshots, live zero-key **ProtonDB + Steam Deck Verified** compatibility pills, and 11 storefront + CSV import lists (including Steam & GOG wishlists).
-- **171 Sandboxed ROM Hub Plugins:** Isolated subprocess plugins with per-plugin host allowlists across official homebrew, emulators, chiptunes, mods, guides, compatibility trackers, and operator-configured BYO adapters.
+- **171 Live-Verified ROM Hub Plugins:** Subprocess-isolated plugins with per-plugin host allowlists (OS-confined on Linux unless explicitly opted out; unconfined subprocesses on Windows/macOS) across official homebrew, emulators, chiptunes, mods, guides, compatibility trackers, and operator-configured BYO adapters.
 - **Malware-Hardened Imports:** Built-in **Strict Payload Guard** blocks unexpected executables inside archives before import (paired with optional ClamAV & VirusTotal).
 - **Truly Native Everywhere:** Docker (amd64/arm64/armv7, SQLite or PostgreSQL), Proxmox LXC, Unraid, TrueNAS, Synology/QNAP/Asustor, Helm, **Windows Microsoft Store / Winget**, **iPhone/iPad/Mac TestFlight (standalone embedded Python)**, **Android/Handheld APK & Google Play**, and **ChromeOS / Chrome Web Store**.
 - **AI-Native & Social:** Built-in **MCP server** (Claude, Codex, Gemini, Antigravity), local/cloud Chat Agent, Discord Bot, Friends & Federation netplay hash matching, and global seasonal default themes.
@@ -207,7 +207,7 @@ The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) 
 |---|---|
 | **Library Overview** — 76,056 files on disk, platform pills, genre/region/decade filters, and cover grid | ![ROMarr library view across 73 platforms](docs/img/library.png) |
 | **Discover Shelf** — 42,210 metadata-matched games from your library with top-rated, hidden-gem, and franchise filters | ![ROMarr Discover shelf with 42,210 games](docs/img/discover.png) |
-| **ROM Hub Plugins** — **171 live-verified confined subprocess plugins** across homebrew, emulators, chiptunes, mods (`curseforge`, `moddb`, `nexusmods`, `modrinth`, `thunderstore`, `gamebanana`), guides/tutorials (`gamefaqs`, `strategywiki`, `game-manuals`, `youtube-tutorials`), deals/compatibility (`protondb`, `cheapshark`, `speedrun-com`), and operator-configured BYO adapters | ![ROM Hub showing enabled plugins](docs/img/hub-plugins.png) |
+| **ROM Hub Plugins** — **171 live-verified subprocess plugins** (OS-confined on Linux unless opted out) across homebrew, emulators, chiptunes, mods (`curseforge`, `moddb`, `nexusmods`, `modrinth`, `thunderstore`, `gamebanana`), guides/tutorials (`gamefaqs`, `strategywiki`, `game-manuals`, `youtube-tutorials`), deals/compatibility (`protondb`, `cheapshark`, `speedrun-com`), and operator-configured BYO adapters | ![ROM Hub showing enabled plugins](docs/img/hub-plugins.png) |
 | **Device Fleet & 1G1R Planner** — Non-destructive Igir sync plans and frontend exports for ES-DE, RetroPie, Batocera, Steam Deck, and Argosy | ![Device Fleet non-destructive 1G1R sync planner](docs/img/device-fleet.png) |
 
 <details>

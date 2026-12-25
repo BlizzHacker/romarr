@@ -132,7 +132,6 @@ def _resolve_steam_appid(title: str, http, *, timeout: float = 5.0) -> str:
     wanted = _norm_title(clean)
     if not wanted:
         return ""
-    fallback = ""
     for item in items:
         if not isinstance(item, Mapping):
             continue
@@ -142,9 +141,7 @@ def _resolve_steam_appid(title: str, http, *, timeout: float = 5.0) -> str:
         cand = _norm_title(str(item.get("name") or ""))
         if cand == wanted:
             return appid
-        if not fallback and (cand.startswith(wanted + " ") or wanted.startswith(cand + " ")):
-            fallback = appid
-    return fallback
+    return ""
 
 
 def clear_pc_compat_cache() -> None:
@@ -320,6 +317,11 @@ class BacklogStore:
 
         def save(rows) -> dict:
             old = rows.get(BACKLOG, key) or {"title": key, "platform": "", "rating": 0, "notes": ""}
+            prev_status = str(old.get("status") or "")
+            prev_ts = float(old.get("updated_at") or 0.0)
+            # Keep the original completion timestamp when editing notes/ratings on
+            # an already-completed entry so monthly completion charts stay accurate.
+            effective_ts = prev_ts if (clean_status == "completed" and prev_status == "completed" and prev_ts > 0) else now
             row = {
                 **old,
                 "game_key": key,
@@ -328,7 +330,7 @@ class BacklogStore:
                 "status": clean_status,
                 "rating": clean_rating if has_rating else int(old["rating"]),
                 "notes": clean_notes if has_notes else str(old["notes"]),
-                "updated_at": now,
+                "updated_at": effective_ts,
             }
             rows.put(BACKLOG, row)
             return row
@@ -511,12 +513,68 @@ class BacklogStore:
         library_games: Iterable[Mapping[str, object]] = (),
         *,
         journal_entries: Iterable[Mapping[str, object]] = (),
+        journal_daily: Iterable[Mapping[str, object]] | None = None,
+        game_meta: Iterable[Mapping[str, object]] = (),
         today: dt.date | None = None,
         limit_recommended: int = 6,
     ) -> dict:
         """Backlog burn-down stats, play-time streaks, and explainable next picks."""
         ref_day = today or dt.date.today()
-        statuses = self.status_map()
+        statuses = dict(self.status_map())
+
+        # Reconcile normal Game Editor metadata (`settings.game_meta`) with BACKLOG rows.
+        # Build canonical normalized lookup by (platform, title) to avoid double-counting.
+        by_pt: dict[str, BacklogEntry] = {}
+        for entry in statuses.values():
+            pt = normalize_key(title=entry.title, platform=entry.platform)
+            if pt:
+                by_pt[pt] = entry
+
+        for raw_meta in game_meta:
+            if not isinstance(raw_meta, Mapping):
+                continue
+            m_title = str(raw_meta.get("game") or "").strip()
+            m_plat = str(raw_meta.get("platform") or "").strip().lower()
+            m_status = str(raw_meta.get("status") or "").strip().lower()
+            m_rating_raw = raw_meta.get("rating") or 0
+            try:
+                m_rating = int(m_rating_raw)
+            except (TypeError, ValueError):
+                m_rating = 0
+            if not m_title or (m_status not in VALID_STATUSES and not (1 <= m_rating <= 10)):
+                continue
+            pt = normalize_key(title=m_title, platform=m_plat)
+            if not pt:
+                continue
+            existing = by_pt.get(pt)
+            if existing is not None:
+                merged_status = existing.status if existing.status != "unplayed" else (m_status if m_status in VALID_STATUSES else existing.status)
+                merged_rating = existing.rating if existing.rating > 0 else (m_rating if 1 <= m_rating <= 10 else 0)
+                if merged_status != existing.status or merged_rating != existing.rating:
+                    merged = BacklogEntry(
+                        game_key=existing.game_key,
+                        title=existing.title,
+                        platform=existing.platform,
+                        status=merged_status,
+                        rating=merged_rating,
+                        notes=existing.notes,
+                        updated_at=existing.updated_at,
+                    )
+                    statuses[existing.game_key] = merged
+                    by_pt[pt] = merged
+            else:
+                synth = BacklogEntry(
+                    game_key=pt,
+                    title=m_title,
+                    platform=m_plat,
+                    status=m_status if m_status in VALID_STATUSES else "owned",
+                    rating=m_rating if 1 <= m_rating <= 10 else 0,
+                    notes=str(raw_meta.get("notes") or ""),
+                    updated_at=0.0,
+                )
+                statuses[pt] = synth
+                by_pt[pt] = synth
+
         counts = {s: 0 for s in VALID_STATUSES}
         rated_sum = 0
         rated_count = 0
@@ -531,7 +589,7 @@ class BacklogStore:
                 m = 12
                 y -= 1
         months.reverse()
-        burndown_map = {ym: {"month": ym, "completed": 0, "minutes": 0} for ym in months}
+        burndown_map = {ym: {"month": ym, "completed": 0, "seconds": 0} for ym in months}
 
         fav_platforms: dict[str, float] = {}
         for entry in statuses.values():
@@ -555,36 +613,60 @@ class BacklogStore:
         completion_pct = round((counts["completed"] / tracked_total) * 100.0, 1) if tracked_total else 0.0
         average_rating = round(rated_sum / rated_count, 1) if rated_count else 0.0
 
-        # Journal activity windows, monthly playtime, and consecutive-day streak.
+        # Journal activity windows, monthly playtime (summed in seconds first), and timed-play streak.
         day_7 = ref_day - dt.timedelta(days=6)
         day_30 = ref_day - dt.timedelta(days=29)
         sessions_7d = 0
-        minutes_7d = 0
+        seconds_7d = 0
         sessions_30d = 0
-        minutes_30d = 0
+        seconds_30d = 0
         total_seconds = 0
         active_days: set[dt.date] = set()
-        for row in journal_entries:
-            secs = int(row.get("seconds") or 0)
-            mins = int(row.get("minutes") or 0)
-            dur_s = secs if secs > 0 else max(0, mins) * 60
-            dur_m = dur_s // 60
-            total_seconds += dur_s
-            raw_day = str(row.get("played_on") or "").strip()
-            try:
-                played_day = dt.date.fromisoformat(raw_day)
-            except ValueError:
-                continue
-            active_days.add(played_day)
-            if played_day >= day_7:
-                sessions_7d += 1
-                minutes_7d += dur_m
-            if played_day >= day_30:
-                sessions_30d += 1
-                minutes_30d += dur_m
-            ym = raw_day[:7]
-            if ym in burndown_map:
-                burndown_map[ym]["minutes"] += dur_m
+
+        if journal_daily is not None:
+            for row in journal_daily:
+                dur_s = max(0, int(row.get("seconds") or 0))
+                sess_cnt = max(0, int(row.get("sessions") or 0))
+                timed_cnt = max(0, int(row.get("timed_sessions") or (1 if dur_s > 0 else 0)))
+                total_seconds += dur_s
+                raw_day = str(row.get("played_on") or "").strip()
+                try:
+                    played_day = dt.date.fromisoformat(raw_day)
+                except ValueError:
+                    continue
+                if dur_s > 0 or timed_cnt > 0:
+                    active_days.add(played_day)
+                if day_7 <= played_day <= ref_day:
+                    sessions_7d += sess_cnt
+                    seconds_7d += dur_s
+                if day_30 <= played_day <= ref_day:
+                    sessions_30d += sess_cnt
+                    seconds_30d += dur_s
+                ym = raw_day[:7]
+                if ym in burndown_map:
+                    burndown_map[ym]["seconds"] += dur_s
+        else:
+            for row in journal_entries:
+                secs = int(row.get("seconds") or 0)
+                mins = int(row.get("minutes") or 0)
+                dur_s = secs if secs > 0 else max(0, mins) * 60
+                total_seconds += dur_s
+                raw_day = str(row.get("played_on") or "").strip()
+                try:
+                    played_day = dt.date.fromisoformat(raw_day)
+                except ValueError:
+                    continue
+                if dur_s > 0:
+                    active_days.add(played_day)
+                if day_7 <= played_day <= ref_day:
+                    sessions_7d += 1
+                    seconds_7d += dur_s
+                if day_30 <= played_day <= ref_day:
+                    sessions_30d += 1
+                    seconds_30d += dur_s
+                ym = raw_day[:7]
+                if ym in burndown_map:
+                    burndown_map[ym]["seconds"] += dur_s
 
         streak_days = 0
         cursor = ref_day if ref_day in active_days else (ref_day - dt.timedelta(days=1))
@@ -600,7 +682,8 @@ class BacklogStore:
             plat = str(g.get("platform") or "").strip().lower()
             gid = str(g.get("id") or "")
             key = normalize_key(gid, title=title, platform=plat)
-            entry = statuses.get(key) or statuses.get(normalize_key(title=title, platform=plat))
+            pt = normalize_key(title=title, platform=plat)
+            entry = statuses.get(key) or statuses.get(pt) or by_pt.get(pt)
             if entry is not None and (entry.rating >= 7 or entry.status in ("completed", "playing")):
                 weight = float(entry.rating) / 5.0 if entry.rating >= 7 else 1.0
                 for gx in (g.get("genres") or ()):
@@ -610,16 +693,20 @@ class BacklogStore:
 
         # Score unplayed/owned library titles deterministically with human-readable reasons.
         scored: list[tuple[float, str, dict]] = []
-        seen: set[str] = set()
+        seen: set[tuple[str, str, str]] = set()
         for g in shelf_list:
             title = str(g.get("name") or g.get("title") or "").strip()
             plat = str(g.get("platform") or "").strip().lower()
             gid = str(g.get("id") or "")
+            src = str(g.get("source") or "")
+            lib_id = str(g.get("library_id") or "")
             key = normalize_key(gid, title=title, platform=plat)
-            if not title or not key or key in seen:
+            pt = normalize_key(title=title, platform=plat)
+            dedupe_key = (lib_id or src, plat, gid or pt)
+            if not title or not key or dedupe_key in seen:
                 continue
-            seen.add(key)
-            entry = statuses.get(key) or statuses.get(normalize_key(title=title, platform=plat))
+            seen.add(dedupe_key)
+            entry = statuses.get(key) or statuses.get(pt) or by_pt.get(pt)
             status = entry.status if entry else "unplayed"
             if status in ("completed", "shelved", "playing"):
                 continue
@@ -656,6 +743,8 @@ class BacklogStore:
                 title.lower(),
                 {
                     "id": gid,
+                    "source": src,
+                    "library_id": lib_id,
                     "game_key": key,
                     "title": title,
                     "platform": plat,
@@ -673,6 +762,15 @@ class BacklogStore:
         lim = max(1, min(int(limit_recommended), 24))
         recommended_next = [item[2] for item in scored[:lim]]
 
+        monthly_burndown = [
+            {
+                "month": burndown_map[ym]["month"],
+                "completed": burndown_map[ym]["completed"],
+                "minutes": burndown_map[ym]["seconds"] // 60,
+            }
+            for ym in months
+        ]
+
         return {
             "ok": True,
             "counts": counts,
@@ -682,11 +780,11 @@ class BacklogStore:
             "average_rating": average_rating,
             "rated_count": rated_count,
             "sessions_7d": sessions_7d,
-            "minutes_7d": minutes_7d,
+            "minutes_7d": seconds_7d // 60,
             "sessions_30d": sessions_30d,
-            "minutes_30d": minutes_30d,
+            "minutes_30d": seconds_30d // 60,
             "total_minutes": total_seconds // 60,
             "streak_days": streak_days,
-            "monthly_burndown": [burndown_map[ym] for ym in months],
+            "monthly_burndown": monthly_burndown,
             "recommended_next": recommended_next,
         }

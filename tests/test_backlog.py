@@ -155,6 +155,25 @@ def test_fetch_pc_compatibility_fails_soft_on_upstream_errors():
     assert res["linux_playable"] is False
 
 
+def test_fetch_pc_compatibility_ignores_ambiguous_sequel_prefix():
+    from romarr.backlog import clear_pc_compat_cache, fetch_pc_compatibility
+
+    clear_pc_compat_cache()
+
+    class SequelOnlySession:
+        def get(self, url, **kwargs):
+            class R:
+                status_code = 200
+
+                def json(self):
+                    return {"items": [{"id": 1145360, "name": "Hades"}]}
+            return R()
+
+    res = fetch_pc_compatibility("Hades II", platform="pc", session=SequelOnlySession())
+    assert res["resolved_appid"] == ""
+    assert res["steam_deck_status"] == "unknown"
+
+
 def test_backlog_insights_burndown_streak_and_recommendations(tmp_path):
     import datetime as dt
     from romarr.play_journal import PlayJournal
@@ -162,38 +181,58 @@ def test_backlog_insights_burndown_streak_and_recommendations(tmp_path):
     store = BacklogStore(tmp_path / "backlog.db")
     journal = PlayJournal(tmp_path / "backlog.db", tmp_path / "shots")
     store.upsert(game_key="1", title="Chrono Trigger", platform="snes", status="completed", rating=10)
+    # Updating notes on an already-completed entry preserves its completion timestamp.
+    first_ts = store.status_map()["1"].updated_at
+    store.upsert(game_key="1", title="Chrono Trigger", platform="snes", status="completed", notes="Replayed")
+    assert store.status_map()["1"].updated_at == first_ts
+
     store.upsert(game_key="2", title="Final Fantasy VI", platform="snes", status="owned")
     store.upsert(game_key="3", title="Doom", platform="pc", status="shelved", rating=6)
 
-    today = dt.date(2026, 12, 25)
-    journal.add_entry(title="Chrono Trigger", platform="snes", played_on="2026-12-25", minutes=90, note="Ending")
-    journal.add_entry(title="Chrono Trigger", platform="snes", played_on="2026-12-24", minutes=60, note="Magus")
+    today = dt.date.today()
+    yesterday = today - dt.timedelta(days=1)
+    tomorrow = today + dt.timedelta(days=1)
+    journal.add_entry(title="Chrono Trigger", platform="snes", played_on=today.isoformat(), minutes=90, note="Ending")
+    journal.add_entry(title="Chrono Trigger", platform="snes", played_on=yesterday.isoformat(), minutes=60, note="Magus")
+    # Two sub-minute automatic sessions sum to 1 minute total across periods.
+    journal.add_automatic(title="Chrono Trigger", platform="snes", played_on=today.isoformat(), seconds=30, source="native")
+    journal.add_automatic(title="Chrono Trigger", platform="snes", played_on=today.isoformat(), seconds=35, source="native")
+    # Tomorrow's entry must not inflate 7d/30d windows.
+    journal.add_entry(title="Chrono Trigger", platform="snes", played_on=tomorrow.isoformat(), minutes=45, note="Future")
+    # Note-only entry two days ago must not extend the timed play-time streak.
+    two_days_ago = today - dt.timedelta(days=2)
+    journal.add_entry(title="Chrono Trigger", platform="snes", played_on=two_days_ago.isoformat(), minutes=0, note="Notes only")
 
     library = [
-        {"id": "1", "name": "Chrono Trigger", "platform": "snes", "genres": ("RPG",)},
-        {"id": "2", "name": "Final Fantasy VI", "platform": "snes", "genres": ("RPG",), "cover": "ff6.jpg"},
-        {"id": "3", "name": "Doom", "platform": "pc", "genres": ("Shooter",)},
-        {"id": "4", "name": "Super Mario World", "platform": "snes", "genres": ("Platformer",)},
+        {"id": "1", "source": "romm", "library_id": "lib-a", "name": "Chrono Trigger", "platform": "snes", "genres": ("RPG",)},
+        {"id": "2", "source": "romm", "library_id": "lib-a", "name": "Final Fantasy VI", "platform": "snes", "genres": ("RPG",), "cover": "ff6.jpg"},
+        {"id": "3", "source": "folder", "library_id": "lib-b", "name": "Doom", "platform": "pc", "genres": ("Shooter",)},
+        {"id": "4", "source": "romm", "library_id": "lib-a", "name": "Super Mario World", "platform": "snes", "genres": ("Platformer",)},
+        {"id": "5", "source": "romm", "library_id": "lib-a", "name": "EarthBound", "platform": "snes", "genres": ("RPG",)},
     ]
-    ins = store.insights(library, journal_entries=journal.all_entries(), today=today)
+    # Normal game_meta completed status excludes EarthBound from recommendations and counts toward totals.
+    game_meta = [{"game": "EarthBound", "platform": "snes", "status": "completed", "rating": 9}]
+
+    ins = store.insights(library, journal_daily=journal.daily_aggregates(), game_meta=game_meta, today=today)
     assert ins["ok"] is True
-    assert ins["tracked_total"] == 3
-    assert ins["completed_total"] == 1
-    assert ins["completion_pct"] == 33.3
-    assert ins["average_rating"] == 8.0
-    assert ins["sessions_7d"] == 2
-    assert ins["minutes_7d"] == 150
-    assert ins["streak_days"] == 2
+    assert ins["tracked_total"] == 4
+    assert ins["completed_total"] == 2
+    assert ins["completion_pct"] == 50.0
+    assert ins["average_rating"] == 8.3
+    assert ins["sessions_7d"] == 5
+    assert ins["minutes_7d"] == 151  # 90 + 60 + (30+35)//60, excludes tomorrow's 45m
+    assert ins["streak_days"] == 2   # ignores note-only entry two days ago
     assert len(ins["monthly_burndown"]) == 6
-    assert ins["monthly_burndown"][-1]["month"] == "2026-12"
-    assert ins["monthly_burndown"][-1]["minutes"] == 150
-    # Final Fantasy VI matches both favorite RPG genre and SNES platform -> ranked #1
+    assert ins["monthly_burndown"][-1]["month"] == today.strftime("%Y-%m")
+    # Final Fantasy VI matches favorite RPG genre and SNES platform -> ranked #1 with library identity preserved
     assert ins["recommended_next"][0]["title"] == "Final Fantasy VI"
+    assert ins["recommended_next"][0]["source"] == "romm"
+    assert ins["recommended_next"][0]["library_id"] == "lib-a"
     assert "RPG" in ins["recommended_next"][0]["reason"]
-    # Completed/shelved titles are excluded
     rec_titles = [x["title"] for x in ins["recommended_next"]]
     assert "Chrono Trigger" not in rec_titles
     assert "Doom" not in rec_titles
+    assert "EarthBound" not in rec_titles
 
 
 def test_backlog_insights_http_endpoint(tmp_path):

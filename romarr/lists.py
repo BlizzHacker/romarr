@@ -82,13 +82,20 @@ _COMMENT = re.compile(r"(?:^#(?!\d)|\s#).*$")
 _CSV_TITLE_COLS = frozenset({"title", "name", "game", "game title", "game_title", "game name", "game_name"})
 _CSV_PLATFORM_COLS = frozenset({"platform", "system", "console", "platform_name", "platform slug"})
 _CSV_ID_COLS = frozenset({"appid", "steam_appid", "steam_id", "store_id", "gog_id"})
+_CSV_SECONDARY_COLS = _CSV_PLATFORM_COLS | _CSV_ID_COLS | frozenset({
+    "status", "rating", "score", "year", "release", "release_date", "release date",
+    "genre", "genres", "store", "storefront", "source", "notes", "tags",
+    "playtime", "hours", "date_added", "date added", "added", "developer",
+    "publisher", "region", "price", "url", "link", "slug", "id",
+})
 
 
 def parse_csv_list(text: str) -> list[ListEntry] | None:
     """Parse a CSV wishlist/library export when the first content line is a header.
 
     Returns ``None`` if *text* does not start with a recognized multi-column
-    CSV header (so ordinary pasted titles containing commas such as
+    export header (requiring both a title column and at least one other known
+    game-export column so ordinary comma titles like ``Game, Net & Match!`` or
     ``Legend of Zelda, The`` fall through to the line-based parser untouched).
     """
     lines = [ln for ln in (text or "").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
@@ -103,6 +110,12 @@ def parse_csv_list(text: str) -> list[ListEntry] | None:
     norm_cols = [col.strip().lstrip("\ufeff").lower() for col in header_row]
     title_idx = next((i for i, col in enumerate(norm_cols) if col in _CSV_TITLE_COLS), None)
     if title_idx is None:
+        return None
+    has_secondary = any(
+        i != title_idx and col in _CSV_SECONDARY_COLS
+        for i, col in enumerate(norm_cols)
+    )
+    if not has_secondary:
         return None
     plat_idx = next((i for i, col in enumerate(norm_cols) if col in _CSV_PLATFORM_COLS), None)
     id_idx = next((i for i, col in enumerate(norm_cols) if col in _CSV_ID_COLS), None)
@@ -1033,6 +1046,8 @@ def owned_provider(cfg: dict) -> str:
     """Identify a storefront collection, including an explicit manual import."""
     kind = str(cfg.get("type") or "").lower()
     if kind == "steam" and str(cfg.get("source") or "").lower() == "wishlist":
+        return ""
+    if kind == "gog" and str(cfg.get("gog_source") or cfg.get("source") or "owned").strip().lower() == "wishlist":
         return ""
     provider = cfg.get("provider") if kind == "paste" else kind
     return provider if isinstance(provider, str) and provider in OWNED_PROVIDERS else ""
