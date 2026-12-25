@@ -58,6 +58,11 @@ def job_folder(reported: str, local: Path, job: str, *, keep: Iterable = (),
         return None, "it is not in a folder of its own"
     if folder.is_symlink() or os.path.ismount(folder):
         return None, "its folder is a link or a mount"
+    for dirpath, dirnames, _ in os.walk(folder, followlinks=False):
+        for dname in dirnames:
+            sub = Path(dirpath) / dname
+            if not sub.is_symlink() and os.path.ismount(sub):
+                return None, "its folder contains a mounted directory"
     if any(_parts(other)[:len(own)] == own for other in others):
         return None, "another job uses the same folder"
     real = folder.resolve()

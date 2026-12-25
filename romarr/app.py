@@ -17477,9 +17477,14 @@ class ROMarr:
         client = job.get("_romarr_client")
         name, job_id = str(job.get("name") or ""), str(job.get("id") or "")
         with self._lock:
-            waiting = any(q is not row and q.download_client == row.download_client
-                          and str(q.download_id or "") == job_id and q.state != "imported"
-                          for q in self.queue)
+            waiting = any(
+                q is not row
+                and (not q.download_client or not row.download_client
+                     or q.download_client == row.download_client)
+                and str(q.download_id or "") == job_id
+                and q.state != "imported"
+                for q in self.queue
+            )
         if not job_id or job_id != str(row.download_id or ""):
             folder, why = None, "it was not matched by its id"
         elif waiting:
@@ -18040,9 +18045,16 @@ class ROMarr:
             if (all_ok and queue_item is not None and queue_item.state == "imported"
                     and getattr(source_client, "remove_completed", False) is True
                     and not queue_item.import_intent):
-                imported_jobs.append((queue_item, torrent, download_path,
-                                      [self.library_root(target_cfg),
-                                       *(o.destination for o in outcomes)]))
+                keep_roots = [self.library_root(target_cfg), self.library]
+                for lib_cfg in (self.store.list_items("libraries") or []):
+                    try:
+                        root_p = self.library_root(lib_cfg)
+                        if root_p:
+                            keep_roots.append(root_p)
+                    except Exception:
+                        pass
+                keep_roots.extend(o.destination for o in outcomes if getattr(o, "destination", None))
+                imported_jobs.append((queue_item, torrent, download_path, keep_roots))
             if all_ok:
                 kind = "romm_import" if isinstance(target_lib, Romm) else "import"
                 self.discord_bot.publish(kind, game_title, platform.slug)

@@ -252,3 +252,37 @@ def test_only_a_single_job_id_is_ever_sent(job_id):
     sab = FakeSab()
     assert not SABnzbd(SabConfig("http://sab", "k"), session=sab).forget_completed(job_id)
     assert not sab.deletes
+
+
+def test_mounted_descendant_directory_refuses_cleanup(tmp_path, monkeypatch):
+    from pathlib import Path
+    where = download(tmp_path)
+    mounted_sub = where / "mounted_sub"
+    mounted_sub.mkdir()
+    real_ismount = os.path.ismount
+    monkeypatch.setattr(os.path, "ismount", lambda p: Path(p) == mounted_sub or real_ismount(p))
+    folder, why = job_folder(str(where), where, NAME)
+    assert folder is None and "mounted" in why
+
+
+def test_legacy_unassigned_queue_row_and_secondary_library_keep_download(tmp_path):
+    # Legacy pending row with empty download_client prevents deletion of shared job_id.
+    where = download(tmp_path)
+    app, sab, row, _root = service(tmp_path, slot(where))
+    from romarr.store import QueueItem
+    app.queue.append(QueueItem(
+        id="legacy-pending", game=row.game, platform=row.platform,
+        release=row.release, release_id="legacy-rel", indexer="nzb",
+        seeders=0, state="grabbed", download_client="", download_id=JOB,
+    ))
+    assert app.import_finished()[0]["ok"]
+    assert where.exists() and not sab.deletes
+
+    # Another configured library inside the job folder must also be protected.
+    where2 = download(tmp_path / "run2")
+    other_lib = where2 / "other-library"
+    other_lib.mkdir()
+    app2, sab2, _row2, _root2 = service(tmp_path / "run2", slot(where2))
+    app2.store.put_item("libraries", {"id": "lib-extra", "type": "folder", "name": "Extra", "path": str(other_lib), "enable": True})
+    assert app2.import_finished()[0]["ok"]
+    assert where2.exists() and other_lib.exists() and not sab2.deletes
