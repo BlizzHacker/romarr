@@ -47,6 +47,7 @@ INSTALLER_PLUGINS = frozenset({"repacks", "exo2romm"})
 DOS_PLATFORMS = frozenset({"dos", "msdos", "ms-dos"})
 DOS_NATIVE_ARCHIVE_EXTENSIONS = frozenset({".exe", ".com", ".bat"})
 DOS_NATIVE_BINARY_EXTENSIONS = frozenset({".exe", ".com"})
+_DOS_BAT_TEXT_BYTES = frozenset({0x09, 0x0A, 0x0C, 0x0D, 0x1A, 0x1B, *range(0x20, 0x7F)})
 
 #: Native console ROM/package formats that share an extension with a host executable
 #: format. Allowed ONLY on their matching console platforms (binary magic is still checked).
@@ -293,10 +294,10 @@ def _magic_refusal(header: bytes, name: str, platform: str, *,
             continue
         if sig == b"MZ":
             if inside_archive and plat in DOS_PLATFORMS and last_ext == ".bat":
-                # Batch scripts are text; reject any binary MZ payload (even short
-                # or stubless headers) while still allowing ASCII commands like `MZRUN.EXE`.
-                has_binary = any(b < 0x09 or (0x0E <= b < 0x20) or b >= 0x7F for b in header[:64])
-                if not has_binary:
+                # Batch scripts are text (including DOS ANSI ESC 0x1B and EOF 0x1A);
+                # reject any binary MZ payload (even short or stubless headers) while
+                # still allowing text commands like `MZGAME.EXE`.
+                if all(b in _DOS_BAT_TEXT_BYTES for b in header[:64]):
                     continue
             else:
                 # Confirm PE/NE/LE/DOS executable rather than accidental 2-byte ROM header

@@ -367,7 +367,7 @@ def test_dos_archives_allow_native_dos_executables_while_keeping_guard_strict(tm
     with zipfile.ZipFile(chex_zip, "w") as zf:
         zf.writestr("CHEX.EXE", dos_mz)
         zf.writestr("CHEX1.BAT", b"@echo off\r\nchex.exe\r\n")
-        zf.writestr("MZRUN.BAT", b"MZGAME.EXE\r\n")
+        zf.writestr("MZRUN.BAT", b"MZGAME.EXE\r\nECHO \x1b[0m\r\n\x1a")
         zf.writestr("SETUP.EXE", dos_mz)
         zf.writestr("TETRIS.COM", dos_mz)
         zf.writestr("README.TXT", b"Chex Quest")
