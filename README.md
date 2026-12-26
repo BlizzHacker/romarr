@@ -170,7 +170,7 @@ Imports can be checked against DAT checksums. The result is **verified**, **bad 
 
 ## Editions & Screenshots
 
-ROMarr shares one unified interface across browser deployments, Windows standalone, iOS/macOS, Android phones/handhelds, and [`ROMarr.app`](https://romarr.app). Captures below come from a live 76,064-game library (latest release: `v1.31.0`).
+ROMarr shares one unified interface across browser deployments, Windows standalone, iOS/macOS, Android phones/handhelds, and [`ROMarr.app`](https://romarr.app). Captures below come from a live 76,064-game library (latest release: `v1.31.1`).
 
 ### Platform Editions & Authentication
 
