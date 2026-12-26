@@ -1005,3 +1005,5 @@ def test_rollback_preserves_runtime_files_unignored_at_older_revision(checkout, 
     assert (repo / "cloud-secrets.json").read_text(encoding="utf-8") == '{"token":"keep"}'
     assert (repo / "save-sync" / "ledger.json").read_text(encoding="utf-8") == '{"saves":[]}'
     assert (repo / "editor-local.txt").read_text(encoding="utf-8") == "local-note"
+    # Ordinary Git status after rollback and cleanup must stay clean for future preflights.
+    assert git("status", "--porcelain", "--untracked-files=all", cwd=repo) == ""

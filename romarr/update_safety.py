@@ -85,6 +85,36 @@ for path,content in outputs.items():
         temporary.unlink(missing_ok=True)
 """
 
+
+_ROLLBACK_PRESERVE_IGNORES = r"""import os,subprocess,sys
+from pathlib import Path
+pre,gitdir,scratch=sys.argv[1:]
+show=subprocess.run(['git','show',pre+':.gitignore'],capture_output=True)
+if show.returncode!=0 or not show.stdout:
+    sys.exit(0)
+Path(scratch).write_bytes(show.stdout)
+raw=subprocess.check_output(['git','status','--porcelain','--untracked-files=all','-z'])
+untracked=[item[3:].decode('utf-8','surrogateescape') for item in raw.split(b'\0') if item.startswith(b'?? ')]
+if not untracked:
+    sys.exit(0)
+chk=subprocess.run(
+    ['git','-c','core.excludesFile='+scratch,'check-ignore','--stdin','-z'],
+    input=b'\0'.join(p.encode('utf-8','surrogateescape') for p in untracked)+b'\0',
+    capture_output=True,
+)
+matched=[p.decode('utf-8','surrogateescape') for p in chk.stdout.split(b'\0') if p]
+if not matched:
+    sys.exit(0)
+excl=Path(gitdir)/'info'/'exclude'
+excl.parent.mkdir(parents=True,exist_ok=True)
+existing=excl.read_text(encoding='utf-8',errors='surrogateescape').splitlines() if excl.exists() else []
+seen=set(existing)
+add=['/'+p.lstrip('/') for p in matched if '/'+p.lstrip('/') not in seen]
+if add:
+    body='\n'.join(existing+add)+'\n'
+    excl.write_text(body,encoding='utf-8',errors='surrogateescape')
+"""
+
 _GIT_LOCATION_OVERRIDES = frozenset({
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
@@ -308,19 +338,12 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
             'git update-ref "refs/heads/$BRANCH" "$POST" "$PRE" && '
             'git symbolic-ref HEAD "refs/heads/$BRANCH"')
     ancestry = 'git merge-base --is-ancestor "$PRE" "$POST"' if not state.get("rollback") else ":"
-    rollback_excludes_setup = (
-        'EXISTING_EXCLUDES=$(git config --path --get core.excludesFile 2>/dev/null || true)\n'
-        ': > "$LOCK/pre.gitignore"\n'
-        'if test -n "$EXISTING_EXCLUDES" && test -r "$EXISTING_EXCLUDES"; then\n'
-        '  cat -- "$EXISTING_EXCLUDES" >> "$LOCK/pre.gitignore"\n'
-        '  printf "\\n" >> "$LOCK/pre.gitignore"\n'
-        'fi\n'
-        'if git cat-file -e "$PRE:.gitignore" 2>/dev/null; then\n'
-        '  git show "$PRE:.gitignore" >> "$LOCK/pre.gitignore"\n'
-        'fi\n'
-        'if test -s "$LOCK/pre.gitignore"; then\n'
-        '  ROLLBACK_EXCLUDES="$LOCK/pre.gitignore"\n'
-        'fi\n'
+    rollback_excludes_after_move = (
+        f'if ! {py} -c {q(_ROLLBACK_PRESERVE_IGNORES)} "$PRE" "$GITDIR" "$LOCK/pre.gitignore"; then\n'
+        "  echo 'ERROR: rollback runtime exclusion persistence failed; RECOVERY REQUIRED'\n"
+        "  exit 1\n"
+        "fi\n"
+        'rm -f -- "$LOCK/pre.gitignore"\n'
     ) if state.get("rollback") else ""
     script = f'''#!/bin/sh
 set -eu
@@ -334,7 +357,6 @@ TARGET={q(state["target"])}
 SERVICE={q(state["service"])}
 HEALTH={q(state["health_url"])}
 GITDIR={q(state["gitdir"])}
-ROLLBACK_EXCLUDES=""
 cd {q(state["repo"])}
 # Do not inherit caller-selected Git object/index/worktree locations.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
@@ -352,11 +374,7 @@ valid_state() {{
   test "$(git rev-parse --absolute-git-dir)" = "$GITDIR" &&
   test "$(git symbolic-ref --quiet --short HEAD)" = "$BRANCH" &&
   test "$(git remote get-url origin)" = "$REMOTE" &&
-  if test -n "$ROLLBACK_EXCLUDES"; then
-    STATUS=$(git -c "core.excludesFile=$ROLLBACK_EXCLUDES" status --porcelain --untracked-files=all)
-  else
-    STATUS=$(git status --porcelain --untracked-files=all)
-  fi &&
+  STATUS=$(git status --porcelain --untracked-files=all) &&
   test -z "$STATUS"
 }}
 health_two() {{
@@ -399,10 +417,11 @@ if ! ( {ancestry} ); then
   echo 'ERROR: target is not a fast-forward descendant; RECOVERY REQUIRED'
   exit 1
 fi
-{rollback_excludes_setup}if ! ( {move} ); then
+if ! ( {move} ); then
   echo 'ERROR: fast-forward refused; RECOVERY REQUIRED'
   exit 1
 fi
+{rollback_excludes_after_move}
 if ! valid_state || test "$(git rev-parse HEAD)" != "$POST"; then
   echo 'ERROR: post-merge Git state invalid; RECOVERY REQUIRED'
   exit 1
