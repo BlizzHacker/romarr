@@ -129,6 +129,7 @@ from .indexers import (
     ProwlarrConfig,
     ProwlarrDownloadError,
     parse_prowlarr_indexer_ids,
+    parse_prowlarr_search_other,
 )
 from .library import ALREADY_THERE, _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
 from .selective_import import remote_member_path, selected_import_path
@@ -3389,9 +3390,14 @@ class ROMarr:
                     except ValueError:
                         log.warning("Ignoring invalid stored Prowlarr indexer_ids; searching all indexers")
                         indexer_ids = ()
+                    try:
+                        search_other = parse_prowlarr_search_other(cfg.get("search_other", True))
+                    except ValueError:
+                        search_other = True
                     active_prowlarr = Prowlarr(ProwlarrConfig(
                         base_url=cfg.get("url", ""), api_key=cfg.get("api_key", ""),
-                        timeout=timeout, indexer_ids=indexer_ids))
+                        timeout=timeout, indexer_ids=indexer_ids,
+                        search_other=search_other))
                     active_prowlarr_url = cfg.get("url", "")
                     break
             if active_prowlarr is not None:
@@ -3931,7 +3937,8 @@ class ROMarr:
                 selected_ids = parse_prowlarr_indexer_ids(cfg.get("indexer_ids"))
                 probe = Prowlarr(ProwlarrConfig(
                     base_url=url, api_key=key, timeout=indexer_timeout(cfg),
-                    indexer_ids=selected_ids))
+                    indexer_ids=selected_ids,
+                    search_other=parse_prowlarr_search_other(cfg.get("search_other", True))))
                 indexers = probe.indexers()
                 private = sum(1 for i in indexers if i.get("privacy") == "private")
                 msg = f"Connected, {len(indexers)} indexer(s), {private} private"
@@ -4467,50 +4474,48 @@ class ROMarr:
                 entry["ms"] = max(entry["ms"], elapsed_ms)
                 entry["found"] += count
 
-        def search_term(term):
-            """Query all captured indexer sources for one search string."""
-            releases = []
+        def search_one(term, label, source):
+            """Query a single indexer source for one search string."""
+            if source is not prowlarr:
+                with timing_lock:
+                    held = label in failed
+                if held:
+                    return []
+                waiting = self.indexer_status.blocked_for(label)
+                if waiting:
+                    note_left_out({label: waiting})
+                    return []
             with ExitStack() as sessions:
-                for label, source in sources:
-                    if source is not prowlarr:
-                        with timing_lock:
-                            held = label in failed
-                        if held:
-                            continue
-                        waiting = self.indexer_status.blocked_for(label)
-                        if waiting:
-                            note_left_out({label: waiting})
-                            continue
-                    client = source
-                    t0 = time.monotonic()
-                    since = self.indexer_status.now()
+                client = source
+                t0 = time.monotonic()
+                since = self.indexer_status.now()
+                try:
+                    if isinstance(source, Prowlarr) or getattr(source, "_owns_session", False):
+                        client = copy(source)
+                    if getattr(source, "_owns_session", False):
+                        client._session = sessions.enter_context(requests.Session())
+                    if isinstance(client, Prowlarr) and source is prowlarr:
+                        client._privacy = privacy
                     try:
-                        if isinstance(source, Prowlarr) or getattr(source, "_owns_session", False):
-                            client = copy(source)
-                        if getattr(source, "_owns_session", False):
-                            client._session = sessions.enter_context(requests.Session())
-                        if isinstance(client, Prowlarr) and source is prowlarr:
-                            client._privacy = privacy
-                        try:
-                            found = list(client.search(term) or [])
-                        finally:
-                            if isinstance(client, Prowlarr):
-                                note_left_out(getattr(client, "left_out", None) or {})
-                        releases.extend(found)
-                        record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
-                        if source is not prowlarr:
-                            self._note_indexer_search(label, since)
-                    except Exception as err:
-                        record_timing(label, int((time.monotonic() - t0) * 1000), 0)
-                        log.warning("%s search failed for %r: %s", label, term,
-                                    loggable_search_error(err))
-                        if source is not prowlarr and isinstance(err, requests.RequestException):
-                            with timing_lock:
-                                first = label not in failed
-                                failed.add(label)
-                            if first:
-                                self._note_indexer_search(label, since, err)
-            return releases
+                        found = list(client.search(term) or [])
+                    finally:
+                        if isinstance(client, Prowlarr):
+                            note_left_out(getattr(client, "left_out", None) or {})
+                    record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
+                    if source is not prowlarr:
+                        self._note_indexer_search(label, since)
+                    return found
+                except Exception as err:
+                    record_timing(label, int((time.monotonic() - t0) * 1000), 0)
+                    log.warning("%s search failed for %r: %s", label, term,
+                                loggable_search_error(err))
+                    if source is not prowlarr and isinstance(err, requests.RequestException):
+                        with timing_lock:
+                            first = label not in failed
+                            failed.add(label)
+                        if first:
+                            self._note_indexer_search(label, since, err)
+                    return []
 
         include_browser = bool(getattr(_SEARCH_REPORT, "include_browser", False))
 
@@ -4529,11 +4534,22 @@ class ROMarr:
             record_timing("rom-hub", int((time.monotonic() - t0) * 1000), len(found))
             return found
 
-        # Enabled ROM Hub plugins are searched alongside the indexers: the
-        # same titles, scored by the same rules, grabbable from the same
-        # Interactive Search page. One query, not per-term: the Hub's own
-        # fan-out already merges every plugin's answer for it.
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        # Enabled ROM Hub plugins and every distinct indexer source are queried
+        # concurrently so fast sources (Hydra, Redump, fast Torznab/Newznab)
+        # never sit blocked behind a slow Prowlarr fan-out. Merge order stays
+        # deterministic: bare title -> platform-qualified -> aliases -> ROM Hub.
+        terms = [game]
+        if platform is not None:
+            terms.append(f"{game} {platform.name}")
+        extra = 0
+        for alias in clean_aliases(game, self._title_aliases(game, platform)):
+            if extra >= ALIAS_SEARCH_TERMS:
+                break
+            extra += 1
+            terms.append(alias)
+
+        pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1))
+        with ThreadPoolExecutor(max_workers=pool_size) as pool:
             hub_search = pool.submit(timed_hub)
             privacy = {}
             if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
@@ -4541,19 +4557,12 @@ class ROMarr:
                     privacy = prowlarr._private_ids()
                 except Exception as err:
                     log.warning("prowlarr privacy lookup failed: %r", err)
-            searches = [pool.submit(search_term, game), hub_search]
-            if platform is not None:
-                searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))
-            # The game's other titles (#744): a German-only dump is named
-            # "Pokemon - Schwarze Edition", which no query for "Pokemon Black
-            # Version" finds. Bare titles only, at most ALIAS_SEARCH_TERMS, so
-            # one game never multiplies into a dozen queries per indexer.
-            extra = 0
-            for alias in clean_aliases(game, self._title_aliases(game, platform)):
-                if extra >= ALIAS_SEARCH_TERMS:
-                    break
-                extra += 1
-                searches.insert(-1, pool.submit(search_term, alias))
+            searches = [
+                pool.submit(search_one, term, label, source)
+                for term in terms
+                for label, source in sources
+            ]
+            searches.append(hub_search)
         seen: set[tuple[str, str, str]] = set()
         merged = []
         for search in searches:
@@ -23243,6 +23252,9 @@ def make_handler(service: ROMarr):
                             merged["timeout"] = indexer_timeout(merged)
                             if str(merged.get("type") or "").lower() == "prowlarr":
                                 parse_prowlarr_indexer_ids(merged.get("indexer_ids"))
+                                merged["search_other"] = parse_prowlarr_search_other(
+                                    merged.get("search_other", True)
+                                )
                         except ValueError as err:
                             return self._json(400, {"error": str(err)})
                     else:

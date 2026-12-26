@@ -295,3 +295,181 @@ def test_mid_search_prowlarr_reload_uses_captured_client_privacy(tmp_path):
     assert new_session.urls == []
     assert old_prowlarr._privacy == {7: True}
     assert new_prowlarr._privacy is None
+
+
+def test_direct_indexers_run_concurrently_with_prowlarr(tmp_path):
+    """Fast direct indexers must not wait sequentially behind a slow Prowlarr call."""
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    barrier = Barrier(2, timeout=5)
+    p_rel = release("Prowlarr Hit", "https://example.invalid/p")
+    d_rel = release("Direct Hit", "https://example.invalid/d")
+
+    def prowlarr_search(term):
+        barrier.wait()
+        return [p_rel]
+
+    def direct_search(term):
+        barrier.wait()
+        return [d_rel]
+
+    service.prowlarr = SimpleNamespace(search=prowlarr_search)
+    service.indexers = [SimpleNamespace(name="Fast Direct", search=direct_search)]
+    service._hub_releases = lambda *args: []
+
+    results = service._search_releases("Game", None)
+    # Deterministic precedence: prowlarr first, direct second, both ran concurrently.
+    assert results == [p_rel, d_rel]
+
+
+def test_prowlarr_search_other_false_skips_other_categories():
+    """Disabling search_other halves Prowlarr fan-out by skipping OTHER_SEARCH_CATEGORIES."""
+    from romarr.indexers import parse_prowlarr_search_other
+
+    assert parse_prowlarr_search_other(None) is True
+    assert parse_prowlarr_search_other(False) is False
+    assert parse_prowlarr_search_other("false") is False
+    assert parse_prowlarr_search_other("true") is True
+    with pytest.raises(ValueError):
+        parse_prowlarr_search_other("maybe")
+
+    seen_urls = []
+
+    class FakeResp:
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._body
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            seen_urls.append(url)
+            if url.endswith("/api/v1/indexer"):
+                return FakeResp([])
+            return FakeResp([{"title": "Game (USA)", "indexerId": 1, "seeders": 5,
+                              "magnetUrl": "magnet:?xt=urn:btih:" + "b" * 40}])
+
+    fast = Prowlarr(ProwlarrConfig(base_url="http://prowlarr:9696", api_key="k", search_other=False), FakeSession())
+    hits = fast.search("Game")
+    assert len(hits) == 1
+    assert not any("categories=8000" in u for u in seen_urls)
+
+    seen_urls.clear()
+    full = Prowlarr(ProwlarrConfig(base_url="http://prowlarr:9696", api_key="k", search_other=True), FakeSession())
+    full.search("Game")
+    assert any("categories=8000" in u for u in seen_urls)
+
+
+def test_hub_search_runs_archive_org_and_other_batches_concurrently(monkeypatch):
+    """When IA auth is configured, non-archive and archive-org batches must overlap."""
+    from romarr import hub
+
+    barrier = Barrier(2, timeout=5)
+    p_vimm = SimpleNamespace(slug="vimm-net", enabled=True, manifest=SimpleNamespace(capabilities=("search",), platforms=()))
+    p_ia = SimpleNamespace(slug="archive-org", enabled=True, manifest=SimpleNamespace(capabilities=("search",), platforms=()))
+
+    monkeypatch.setattr(hub, "_inspect_registry", lambda _reg: ({"vimm-net": p_vimm, "archive-org": p_ia}, {}))
+    monkeypatch.setattr(hub, "_plugin_supports_platform", lambda *_a, **_k: True)
+    monkeypatch.setattr(hub, "_plugin_secrets", lambda *_a, **_k: {})
+    monkeypatch.setattr(hub, "_unsandboxed", lambda: True)
+    monkeypatch.setattr("romarr.ia_auth.status", lambda _home: {"configured": True, "external": False, "error": ""})
+
+    seen_transports = {}
+
+    def fake_transport(slug, _home):
+        return f"transport:{slug}"
+
+    monkeypatch.setattr("romarr.ia_session.archive_transport", fake_transport)
+
+    class FakeFetcher:
+        def __init__(self, timeout=None, transport=None):
+            self.transport = transport
+
+        def close(self):
+            pass
+
+    def fake_search_all(group, *, fetcher, **kwargs):
+        slugs = tuple(p.slug for p in group)
+        seen_transports[slugs] = fetcher.transport
+        barrier.wait()
+        rows = [{"plugin": s, "title": f"{s} hit", "url": f"https://example.invalid/{s}", "source_id": s} for s in slugs]
+        return SimpleNamespace(results=rows, statuses=[SimpleNamespace(slug=s, ok=True, error="") for s in slugs])
+
+    import sys
+    fake_rom_hub = SimpleNamespace(
+        registry=SimpleNamespace(),
+        broker=SimpleNamespace(fetcher=SimpleNamespace(HttpxFetcher=FakeFetcher)),
+        dispatcher=SimpleNamespace(search_all=fake_search_all),
+    )
+    monkeypatch.setitem(sys.modules, "rom_hub", fake_rom_hub)
+    monkeypatch.setitem(sys.modules, "rom_hub.registry", fake_rom_hub.registry)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker", fake_rom_hub.broker)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker.fetcher", fake_rom_hub.broker.fetcher)
+    monkeypatch.setitem(sys.modules, "rom_hub.dispatcher", fake_rom_hub.dispatcher)
+
+    rows, err = hub.search("Chrono Trigger")
+    assert err == ""
+    assert {r["plugin"] for r in rows} == {"vimm-net", "archive-org"}
+    assert seen_transports[("vimm-net",)] is None
+    assert seen_transports[("archive-org",)] == "transport:archive-org"
+
+
+def test_hub_search_runs_batches_sequentially_on_inprocess_runtime(monkeypatch):
+    """On in-process runtimes (Android), batches run sequentially to avoid lock-queue timeout burn."""
+    import sys
+    from romarr import hub
+
+    p_vimm = SimpleNamespace(slug="vimm-net", enabled=True, manifest=SimpleNamespace(capabilities=("search",), platforms=()))
+    p_ia = SimpleNamespace(slug="archive-org", enabled=True, manifest=SimpleNamespace(capabilities=("search",), platforms=()))
+
+    monkeypatch.setattr(hub, "_inspect_registry", lambda _reg: ({"vimm-net": p_vimm, "archive-org": p_ia}, {}))
+    monkeypatch.setattr(hub, "_plugin_supports_platform", lambda *_a, **_k: True)
+    monkeypatch.setattr(hub, "_plugin_secrets", lambda *_a, **_k: {})
+    monkeypatch.setattr(hub, "_unsandboxed", lambda: True)
+    monkeypatch.setattr("romarr.ia_auth.status", lambda _home: {"configured": True, "external": False, "error": ""})
+    monkeypatch.setattr("romarr.ia_session.archive_transport", lambda slug, _home: f"transport:{slug}")
+
+    class FakeFetcher:
+        def __init__(self, timeout=None, transport=None):
+            self.transport = transport
+
+        def close(self):
+            pass
+
+    active = 0
+    max_active = 0
+
+    def fake_search_all(group, *, fetcher, **kwargs):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            slugs = tuple(p.slug for p in group)
+            rows = [{"plugin": s, "title": f"{s} hit", "url": f"https://example.invalid/{s}", "source_id": s} for s in slugs]
+            return SimpleNamespace(results=rows, statuses=[SimpleNamespace(slug=s, ok=True, error="") for s in slugs])
+        finally:
+            active -= 1
+
+    fake_inprocess = SimpleNamespace(required=lambda: True)
+    fake_rom_hub = SimpleNamespace(
+        registry=SimpleNamespace(),
+        broker=SimpleNamespace(
+            fetcher=SimpleNamespace(HttpxFetcher=FakeFetcher),
+            inprocess=fake_inprocess,
+        ),
+        dispatcher=SimpleNamespace(search_all=fake_search_all),
+    )
+    monkeypatch.setitem(sys.modules, "rom_hub", fake_rom_hub)
+    monkeypatch.setitem(sys.modules, "rom_hub.registry", fake_rom_hub.registry)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker", fake_rom_hub.broker)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker.fetcher", fake_rom_hub.broker.fetcher)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker.inprocess", fake_inprocess)
+    monkeypatch.setitem(sys.modules, "rom_hub.dispatcher", fake_rom_hub.dispatcher)
+
+    rows, err = hub.search("Chrono Trigger")
+    assert err == ""
+    assert max_active == 1
+    assert {r["plugin"] for r in rows} == {"vimm-net", "archive-org"}

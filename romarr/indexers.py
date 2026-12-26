@@ -403,12 +403,30 @@ def parse_prowlarr_indexer_ids(raw) -> tuple[int, ...]:
     return tuple(ids)
 
 
+def parse_prowlarr_search_other(raw) -> bool:
+    """Parse Prowlarr's optional search_other flag (defaults to True when omitted)."""
+    if raw is None or raw == "":
+        return True
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+    raise ValueError("search_other must be a boolean")
+
+
 @dataclass(frozen=True)
 class ProwlarrConfig:
     base_url: str
     api_key: str
     timeout: int = 60
     indexer_ids: tuple[int, ...] = ()
+    search_other: bool = True
 
 
 class Prowlarr:
@@ -496,11 +514,13 @@ class Prowlarr:
         # timeout and its results were lost, for little time saved (82s
         # against 93s on a 54-indexer install). In sequence each takes ~30s.
         rows = self._search_rows(term, SEARCH_CATEGORIES, limit)
-        try:
-            other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit)
-        except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
-            log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
-            other = []
+        other: list[dict] = []
+        if self._config.search_other:
+            try:
+                other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit)
+            except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
+                log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
+                other = []
         seen = {str(r.get("guid") or r.get("downloadUrl") or r.get("title")) for r in rows}
         rows += [r for r in other
                  if str(r.get("guid") or r.get("downloadUrl") or r.get("title")) not in seen]
@@ -1329,6 +1349,14 @@ INDEXER_TYPES = {
                 default="",
                 help="Comma-separated Prowlarr indexer IDs to search (e.g. 3, 7). "
                      "Leave empty to search all Prowlarr indexers. Click Test to list available IDs.",
+            ),
+            INDEXER_FIELD(
+                "search_other",
+                'Include "Other" category',
+                "bool",
+                True,
+                help='Also query Prowlarr Other/PC categories (8000, 4000) for untagged ROMs. '
+                     'Turn off to roughly double Prowlarr search speed when your trackers categorize games cleanly.',
             ),
         ],
     },
