@@ -292,14 +292,21 @@ def _magic_refusal(header: bytes, name: str, platform: str, *,
         ):
             continue
         if sig == b"MZ":
-            # Confirm PE/NE/LE/DOS executable rather than accidental 2-byte ROM header
-            # by checking reasonable length & non-text or PE offset / DOS stub clues.
-            if len(header) < 64:
-                continue
-            pe_off = int.from_bytes(header[60:64], "little")
-            is_dos_stub = b"DOS" in header[:64] or b"This program" in header or (0x40 <= pe_off <= 0x400)
-            if not is_dos_stub and Path(name).suffix.lower() not in (".exe", ".dll", ".scr", ".com", ".bin", ".rom"):
-                continue
+            if inside_archive and plat in DOS_PLATFORMS and last_ext == ".bat":
+                # Batch scripts are text; reject any binary MZ payload (even short
+                # or stubless headers) while still allowing ASCII commands like `MZRUN.EXE`.
+                has_binary = any(b < 0x09 or (0x0E <= b < 0x20) or b >= 0x7F for b in header[:64])
+                if not has_binary:
+                    continue
+            else:
+                # Confirm PE/NE/LE/DOS executable rather than accidental 2-byte ROM header
+                # by checking reasonable length & non-text or PE offset / DOS stub clues.
+                if len(header) < 64:
+                    continue
+                pe_off = int.from_bytes(header[60:64], "little")
+                is_dos_stub = b"DOS" in header[:64] or b"This program" in header or (0x40 <= pe_off <= 0x400)
+                if not is_dos_stub and Path(name).suffix.lower() not in (".exe", ".dll", ".scr", ".com", ".bin", ".rom"):
+                    continue
         if sig == b"\xca\xfe\xba\xbe" and Path(name).suffix.lower() not in (".jar", ".class", ".macho", ".bin", ""):
             continue
         return (

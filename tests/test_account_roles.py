@@ -369,9 +369,11 @@ def test_oidc_role_admin_cross_site_steam_and_cloud_callbacks_succeed(server, mo
     assert call("GET", "/api/v1/cloud/oauth/callback?state=cloud-valid-state&code=oauth-code", headers=member_cookie)[0] == 403
     assert cloud_calls == []
 
-    # Cross-site OAuth return with NO session cookie succeeds (302 to /#cloud).
-    code, _ = call("GET", "/api/v1/cloud/oauth/callback?state=cloud-valid-state&code=oauth-code")
-    assert code == 302
+    # Cross-site OAuth return with NO session cookie succeeds with a same-origin hop to /#cloud
+    # so the SameSite=Strict session cookie rides the navigation back into the UI.
+    code, body = call("GET", "/api/v1/cloud/oauth/callback?state=cloud-valid-state&code=oauth-code")
+    assert code == 200
+    assert b"url=/#cloud" in body
     assert len(cloud_calls) == 1
 
     # Invalid/expired state returns 400.

@@ -367,6 +367,7 @@ def test_dos_archives_allow_native_dos_executables_while_keeping_guard_strict(tm
     with zipfile.ZipFile(chex_zip, "w") as zf:
         zf.writestr("CHEX.EXE", dos_mz)
         zf.writestr("CHEX1.BAT", b"@echo off\r\nchex.exe\r\n")
+        zf.writestr("MZRUN.BAT", b"MZGAME.EXE\r\n")
         zf.writestr("SETUP.EXE", dos_mz)
         zf.writestr("TETRIS.COM", dos_mz)
         zf.writestr("README.TXT", b"Chex Quest")
@@ -412,9 +413,12 @@ def test_dos_archives_allow_native_dos_executables_while_keeping_guard_strict(tm
         ("setup.sh", b"#!/bin/sh\nrm -rf /"),
         ("dropper.vbs", b"CreateObject(\"WScript.Shell\")"),
         ("game.bin", b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 32),
-        # MZ binary disguised as a non-binary file (.txt / .bat) inside a DOS archive is still blocked.
+        # MZ binary disguised as a non-binary file (.txt / .bat) inside a DOS archive is still blocked,
+        # including short (<64-byte) and stubless MZ headers inside .bat members.
         ("README.TXT", dos_mz),
         ("PLAY.BAT", dos_mz),
+        ("SHORT.BAT", b"MZ\x90\x00" + b"\x00" * 16),
+        ("STUBLESS.BAT", b"MZ" + b"\x00" * 126),
     ):
         bad_dos = tmp_path / f"bad_{bad_name}.zip"
         with zipfile.ZipFile(bad_dos, "w") as zf:

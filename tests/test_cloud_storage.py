@@ -509,6 +509,14 @@ def test_native_callback_rejects_unknown_state(cloud):
         cloud.native_callback({"state": "nope", "code": "c"})
 
 
+def test_native_callback_preserves_pending_rclone_signin(cloud):
+    rclone_pending = {"engine": "rclone", "name": "gd", "type": "drive", "at": 1e12}
+    cloud._pending["rclone"] = rclone_pending
+    with pytest.raises(CloudError, match="unknown or expired"):
+        cloud.native_callback({"state": "rclone", "code": "c"})
+    assert cloud._pending.get("rclone") is rclone_pending
+
+
 def test_native_callback_exchanges_and_stores_token_out_of_settings(cloud, svc, monkeypatch):
     cloud.set_app("gdrive", "client-123456", "sec")
     start = cloud.signin_start({"engine": "native", "type": "gdrive", "label": "GD"})

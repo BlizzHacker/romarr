@@ -342,9 +342,13 @@ class CloudStorage:
     def native_callback(self, query: dict) -> dict:
         state = str(query.get("state") or "")
         with self._lock:
-            pending = self._pending.pop(state, None)
-        if (pending is None or pending.get("engine") != "native"
-                or time.monotonic() - pending["at"] > PENDING_SECONDS):
+            candidate = self._pending.get(state)
+            pending = (
+                self._pending.pop(state, None)
+                if candidate is not None and candidate.get("engine") == "native"
+                else None
+            )
+        if pending is None or time.monotonic() - pending["at"] > PENDING_SECONDS:
             raise CloudError("That sign-in is unknown or expired; start again")
         if query.get("error"):
             raise CloudError(f"The provider refused: {str(query['error'])[:100]}")
