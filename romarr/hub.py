@@ -1680,38 +1680,55 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     else:
         batches = [(plugins, None)]
     call_limit = 100 if platform else limit
-    rows = []
-    for group, auth_slug in batches:
-        if not group:
-            continue
+    active_batches = [(group, auth_slug) for group, auth_slug in batches if group]
+
+    def _run_batch(group, auth_slug) -> tuple[list[dict], str]:
+        batch_rows: list[dict] = []
+        batch_err = ""
         try:
             transport = archive_transport(auth_slug, HOME) if auth_slug else None
             fetcher = _build_fetcher(HttpxFetcher, timeout=max(60.0, timeout), transport=transport)
         except Exception as exc:
-            auth_error = f"Archive.org authentication setup failed: {type(exc).__name__}: {exc}"
-            continue
+            return [], f"Archive.org authentication setup failed: {type(exc).__name__}: {exc}"
         try:
             outcome = search_all(group, fetcher=fetcher, query=query,
                                  secrets_for=_plugin_secrets,
                                  platform=_search_platform(platform), limit=call_limit, timeout=timeout,
                                  allow_unsandboxed=_unsandboxed())
         except Exception as exc:
-            auth_error = f"ROM Hub search failed: {type(exc).__name__}: {exc}"
-            continue
+            return [], f"ROM Hub search failed: {type(exc).__name__}: {exc}"
         finally:
             fetcher.close()
         for source in getattr(outcome, "statuses", []):
             if source.slug == "archive-org" and not source.ok:
-                auth_error = f"Archive.org search failed: {source.error}"
+                batch_err = f"Archive.org search failed: {source.error}"
             elif only is not None and source.slug == only and not source.ok:
                 # Asked about one plugin, its failure is the answer -- not
                 # an empty result list that reads as "the site has nothing".
-                auth_error = f"{only} search failed: {source.error}"
+                batch_err = f"{only} search failed: {source.error}"
         for r in outcome.results:
             try:
-                rows.append(r.model_dump())
+                batch_rows.append(r.model_dump())
             except Exception:  # pragma: no cover -- pydantic model, always dumps
-                rows.append(dict(r))
+                batch_rows.append(dict(r))
+        return batch_rows, batch_err
+
+    rows: list[dict] = []
+    if len(active_batches) > 1:
+        # Run Archive.org authenticated batch concurrently with non-Archive plugins
+        # while keeping each batch's fetcher and transport strictly isolated.
+        with ThreadPoolExecutor(max_workers=len(active_batches)) as pool:
+            futs = [pool.submit(_run_batch, group, auth_slug) for group, auth_slug in active_batches]
+            for fut in futs:
+                b_rows, b_err = fut.result()
+                rows.extend(b_rows)
+                if b_err:
+                    auth_error = b_err
+    elif active_batches:
+        b_rows, b_err = _run_batch(*active_batches[0])
+        rows.extend(b_rows)
+        if b_err:
+            auth_error = b_err
     resolved_plat = resolve(platform) if platform else None
 
     # Group by plugin to cap at limit and filter collection paths (#118)
