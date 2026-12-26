@@ -451,4 +451,3 @@ def test_dos_archives_allow_native_dos_executables_while_keeping_guard_strict(tm
     with pytest.raises(RuntimeError, match="unexpected executable"):
         pg.inspect_downloaded_file(win_bad, "win", allows_installers=False, source="hub:vimm-net")
     assert not win_bad.exists()
-
