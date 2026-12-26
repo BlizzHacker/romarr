@@ -19385,6 +19385,10 @@ def make_handler(service: ROMarr):
                 pair = (self.command, path)
                 if service.oidc_roles is not None and self.command == "GET" and path in {"/oidc/login", "/oidc/callback"}:
                     return self._guard(handler)
+                if not role and pair in account_roles.STATE_CALLBACKS:
+                    states = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("state") or []
+                    if len(states) == 1 and states[0].strip():
+                        return self._guard(handler)
                 if path in (account_roles.ACCOUNT, account_roles.INBOX, account_roles.LIBRARY,
                             account_roles.DOWNLOAD, account_roles.KEYS, "/api/v1/account-platforms"):
                     if role == "admin" or pair in account_roles.SCOPED.get(role, ()):
@@ -19449,11 +19453,16 @@ def make_handler(service: ROMarr):
                 from .cloud_routes import oauth_callback
                 ok, message = oauth_callback(service, {k: v[0] for k, v in query.items()})
                 if ok:
-                    self.send_response(302)
-                    self.send_header("Location", "/#cloud")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return None
+                    # Same-origin hop rather than a cross-site 302: the
+                    # provider started this navigation, so a direct redirect
+                    # withholds the SameSite=Strict session cookie (#235/#828).
+                    body = (b"<!doctype html><meta charset='utf-8'>"
+                            b"<meta http-equiv='refresh' content='0;url=/#cloud'>"
+                            b"<title>Cloud storage connected</title>"
+                            b"<p>Cloud storage connected. "
+                            b"<a href='/#cloud'>Back to Cloud storage</a></p>")
+                    return self._send(200, body, "text/html; charset=utf-8",
+                                      [("Cache-Control", "no-store")])
                 return self._json(400, {"error": message})
             if route.path == "/api/v1/cloud" or route.path.startswith("/api/v1/cloud/"):
                 from .cloud_routes import get as cloud_get

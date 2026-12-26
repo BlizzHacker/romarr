@@ -4,14 +4,17 @@ Every console, handheld, arcade, fantasy-console and retro-computer download
 must contain actual ROM/disc/patch/manual files for its platform -- never an
 unexpected Windows/macOS/Linux executable or script.
 
-Executables (``.exe``, ``.msi``, etc.) are permitted **only** when BOTH:
+Executables (``.exe``, ``.msi``, etc.) are permitted when EITHER:
   1. the target platform is an explicit installer-capable PC platform
-     (``win``, ``windows``, ``pc``, ``dos``), AND
-  2. the source or release explicitly declares that installers/repacks are
-     expected (``allows_installers=True``).
+     (``win``, ``windows``, ``pc``, ``dos``) AND the source or release
+     explicitly declares that installers/repacks are expected
+     (``allows_installers=True``), OR
+  2. the file is a native classic MS-DOS archive member (``.exe``, ``.com``,
+     ``.bat`` inside an archive on ``dos``/``msdos``; ``MZ`` binary magic
+     allowed only on ``.exe``/``.com`` members).
 
 Disguised double extensions (e.g. ``Game.gba.exe``, ``Rom.zip.scr``) are
-refused unconditionally on every platform, including PC repacks.
+refused unconditionally on every platform, including PC repacks and DOS.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ import subprocess
 import tarfile
 import threading
 import time
-import threading
 from typing import Any
 from urllib.parse import unquote, urlsplit
 import zipfile
@@ -39,6 +41,13 @@ INSTALLER_CAPABLE_PLATFORMS = frozenset({"win", "windows", "pc", "dos"})
 
 #: Plugins that explicitly declare repack / PC installer payloads.
 INSTALLER_PLUGINS = frozenset({"repacks", "exo2romm"})
+
+#: Classic MS-DOS platforms whose legitimate game archives contain native DOS
+#: executables (``.exe``, ``.com``) and batch launchers (``.bat``).
+DOS_PLATFORMS = frozenset({"dos", "msdos", "ms-dos"})
+DOS_NATIVE_ARCHIVE_EXTENSIONS = frozenset({".exe", ".com", ".bat"})
+DOS_NATIVE_BINARY_EXTENSIONS = frozenset({".exe", ".com"})
+_DOS_BAT_TEXT_BYTES = frozenset({0x09, 0x0A, 0x0C, 0x0D, 0x1A, 0x1B, *range(0x20, 0x7F)})
 
 #: Native console ROM/package formats that share an extension with a host executable
 #: format. Allowed ONLY on their matching console platforms (binary magic is still checked).
@@ -137,6 +146,8 @@ PLATFORM_EXPECTED_EXTENSIONS: dict[str, frozenset[str]] = {
     "ngp": frozenset({".ngp", ".ngc"}),
     "colecovision": frozenset({".col", ".rom", ".bin"}),
     "intellivision": frozenset({".int", ".bin", ".rom"}),
+    "dos": frozenset({".zip", ".7z", ".dosz", ".exe", ".com", ".bat", ".img", ".ima", ".iso", ".cue", ".bin", ".conf"}),
+    "msdos": frozenset({".zip", ".7z", ".dosz", ".exe", ".com", ".bat", ".img", ".ima", ".iso", ".cue", ".bin", ".conf"}),
 }
 
 #: Binary headers identifying executable payloads regardless of filename extension.
@@ -202,6 +213,7 @@ def split_suffixes(filename: str) -> tuple[str, str]:
 
 def check_filename(filename: str, platform: str = "", *,
                    allows_installers: bool = False,
+                   inside_archive: bool = False,
                    source: str = "") -> str:
     """Return a refusal reason for ``filename``, or ``""`` when allowed."""
     clean = str(filename or "").strip()
@@ -220,6 +232,8 @@ def check_filename(filename: str, platform: str = "", *,
     if last in BLOCKED_EXECUTABLE_EXTENSIONS:
         plat = normalize_platform(platform)
         if plat in NATIVE_CONSOLE_FORMAT_EXEMPTIONS.get(last, ()):
+            return ""
+        if inside_archive and plat in DOS_PLATFORMS and last in DOS_NATIVE_ARCHIVE_EXTENSIONS:
             return ""
         if allows_installers and plat in INSTALLER_CAPABLE_PLATFORMS:
             return ""
@@ -259,24 +273,41 @@ def check_delivery_target(url: str, filename: str = "", platform: str = "", *,
     return ""
 
 
-def _magic_refusal(header: bytes, name: str, platform: str, *, allows_installers: bool) -> str:
+def _magic_refusal(header: bytes, name: str, platform: str, *,
+                   allows_installers: bool,
+                   inside_archive: bool = False) -> str:
     plat = normalize_platform(platform)
     if allows_installers and plat in INSTALLER_CAPABLE_PLATFORMS:
         return ""
+    _, last_ext = split_suffixes(name)
     for sig, label in _MAGIC_SIGNATURES:
         if not header.startswith(sig):
             continue
         if sig == b"\x7fELF" and plat in _ELF_ALLOWED_PLATFORMS:
             continue
+        if (
+            sig == b"MZ"
+            and inside_archive
+            and plat in DOS_PLATFORMS
+            and last_ext in DOS_NATIVE_BINARY_EXTENSIONS
+        ):
+            continue
         if sig == b"MZ":
-            # Confirm PE/NE/LE/DOS executable rather than accidental 2-byte ROM header
-            # by checking reasonable length & non-text or PE offset / DOS stub clues.
-            if len(header) < 64:
-                continue
-            pe_off = int.from_bytes(header[60:64], "little")
-            is_dos_stub = b"DOS" in header[:64] or b"This program" in header or (0x40 <= pe_off <= 0x400)
-            if not is_dos_stub and Path(name).suffix.lower() not in (".exe", ".dll", ".scr", ".com", ".bin", ".rom"):
-                continue
+            if inside_archive and plat in DOS_PLATFORMS and last_ext == ".bat":
+                # Batch scripts are text (including DOS ANSI ESC 0x1B and EOF 0x1A);
+                # reject any binary MZ payload (even short or stubless headers) while
+                # still allowing text commands like `MZGAME.EXE`.
+                if all(b in _DOS_BAT_TEXT_BYTES for b in header[:64]):
+                    continue
+            else:
+                # Confirm PE/NE/LE/DOS executable rather than accidental 2-byte ROM header
+                # by checking reasonable length & non-text or PE offset / DOS stub clues.
+                if len(header) < 64:
+                    continue
+                pe_off = int.from_bytes(header[60:64], "little")
+                is_dos_stub = b"DOS" in header[:64] or b"This program" in header or (0x40 <= pe_off <= 0x400)
+                if not is_dos_stub and Path(name).suffix.lower() not in (".exe", ".dll", ".scr", ".com", ".bin", ".rom"):
+                    continue
         if sig == b"\xca\xfe\xba\xbe" and Path(name).suffix.lower() not in (".jar", ".class", ".macho", ".bin", ""):
             continue
         return (
@@ -429,7 +460,11 @@ def _inspect_bsdtar_member_magic(path: Path, members: list[str], platform: str, 
             )
         head = read_box[0] if read_box else b""
         if head:
-            m_magic = _magic_refusal(head, member, platform, allows_installers=allows_installers)
+            m_magic = _magic_refusal(
+                head, member, platform,
+                allows_installers=allows_installers,
+                inside_archive=True,
+            )
             if m_magic:
                 return m_magic, member
     return "", ""
@@ -477,7 +512,12 @@ def inspect_downloaded_file(path: Path, platform: str = "", *,
     if members:
         blocked_members: list[str] = []
         for member in members:
-            m_reason = check_filename(member, platform, allows_installers=allows_installers, source=source)
+            m_reason = check_filename(
+                member, platform,
+                allows_installers=allows_installers,
+                inside_archive=True,
+                source=source,
+            )
             if m_reason:
                 blocked_members.append(member)
         if blocked_members:
@@ -509,7 +549,11 @@ def inspect_downloaded_file(path: Path, platform: str = "", *,
                     with zf.open(info, "r") as mf:
                         m_head = mf.read(512)
                         if m_head:
-                            m_magic = _magic_refusal(m_head, info.filename, platform, allows_installers=allows_installers)
+                            m_magic = _magic_refusal(
+                                m_head, info.filename, platform,
+                                allows_installers=allows_installers,
+                                inside_archive=True,
+                            )
                             if m_magic:
                                 zip_magic_err = m_magic
                                 zip_magic_member = info.filename
@@ -540,7 +584,11 @@ def inspect_downloaded_file(path: Path, platform: str = "", *,
                         m_head = extracted.read(512)
                     finally:
                         extracted.close()
-                    m_magic = _magic_refusal(m_head, member.name, platform, allows_installers=allows_installers)
+                    m_magic = _magic_refusal(
+                        m_head, member.name, platform,
+                        allows_installers=allows_installers,
+                        inside_archive=True,
+                    )
                     if m_magic:
                         tar_magic_err = m_magic
                         tar_magic_member = member.name

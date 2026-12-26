@@ -295,3 +295,92 @@ def test_personal_key_issuance_uses_the_policy_from_the_admitted_session(server,
     assert status == 403
     updated = account_roles.oidc_policy(new, service.oidc_roles)
     assert not service.account_inbox.keys(None, account_roles.key_policy(updated, service.auth.api_key))
+
+
+def test_oidc_role_admin_cross_site_steam_and_cloud_callbacks_succeed(server, monkeypatch):
+    """Issue #828: Steam OpenID and Cloud OAuth returns arrive without the SameSite=Strict cookie."""
+    from types import SimpleNamespace
+    import urllib.parse
+
+    from romarr import account_roles, cloud_routes, connect
+
+    svc, call = server
+    svc.sso = None
+    svc.forward_roles = None
+    svc.oidc_roles = {"admins": "admin", "family": "request-only", "players": "member"}
+    svc.oidc = SimpleNamespace(verify_signature=True, issuer="https://idp.example", client_id="test")
+    policy = account_roles.oidc_policy(svc.oidc, svc.oidc_roles)
+    admin_cookie = {"Cookie": f"{SESSION_COOKIE}={svc.auth.issue_session(subject='oidc:admin', role='admin', policy=policy)}"}
+    family_cookie = {"Cookie": f"{SESSION_COOKIE}={svc.auth.issue_session(subject='oidc:family', role='request-only', policy=policy)}"}
+    member_cookie = {"Cookie": f"{SESSION_COOKIE}={svc.auth.issue_session(subject='oidc:member', role='member', policy=policy)}"}
+
+    # --- Steam OpenID return ---
+    # 1. Scoped users cannot start Steam connect.
+    assert call("GET", "/api/v1/connect/steam", headers=family_cookie)[0] == 403
+    assert call("GET", "/api/v1/connect/steam", headers=member_cookie)[0] == 403
+
+    # 2. Admin starts Steam connect and gets a single-use state token.
+    state = svc.connect_states.issue()
+    connected_ids = []
+    monkeypatch.setattr(connect, "steam_verify", lambda q: "76561198000000001")
+    monkeypatch.setattr(svc, "connect_steam", lambda sid: connected_ids.append(sid) or {"message": f"Connected {sid}"})
+
+    # 3. Bare anonymous callback without state is still denied (401).
+    assert call("GET", "/api/v1/connect/steam/return")[0] == 401
+    assert call("GET", "/api/v1/connect/steam/return?state=")[0] == 401
+    assert call("POST", f"/api/v1/connect/steam/return?state={state}")[0] == 401
+
+    # 4. Scoped users presenting their own credentials get 403 and do NOT spend the admin's state.
+    assert call("GET", f"/api/v1/connect/steam/return?state={state}", headers=family_cookie)[0] == 403
+    assert call("GET", f"/api/v1/connect/steam/return?state={state}", headers=member_cookie)[0] == 403
+    assert connected_ids == []
+
+    # 5. Cross-site return from Steam with NO session cookie succeeds via single-use state.
+    qs = urllib.parse.urlencode({"state": state, "openid.mode": "id_res"})
+    code, body = call("GET", f"/api/v1/connect/steam/return?{qs}")
+    assert code == 200
+    assert b"Steam connected" in body
+    assert connected_ids == ["76561198000000001"]
+
+    # 6. Replaying the spent state without a cookie fails cleanly (400 expired) without re-connecting.
+    code, body = call("GET", f"/api/v1/connect/steam/return?{qs}")
+    assert code == 400
+    assert b"expired" in body
+    assert connected_ids == ["76561198000000001"]
+
+    # --- Cloud OAuth direct callback ---
+    cloud_calls = []
+
+    def fake_oauth_callback(_service, query):
+        cloud_calls.append(query)
+        if query.get("state") == "cloud-valid-state" and query.get("code") == "oauth-code":
+            return True, ""
+        return False, "That sign-in is unknown or expired; start again"
+
+    monkeypatch.setattr(cloud_routes, "oauth_callback", fake_oauth_callback)
+
+    # Bare anonymous callback without state is denied (401); non-GET is denied (401).
+    assert call("GET", "/api/v1/cloud/oauth/callback")[0] == 401
+    assert call("GET", "/api/v1/cloud/oauth/callback?state=")[0] == 401
+    assert call("POST", "/api/v1/cloud/oauth/callback?state=cloud-valid-state&code=oauth-code")[0] == 401
+
+    # Scoped users presenting their own credentials get 403 and never reach oauth_callback.
+    assert call("GET", "/api/v1/cloud/oauth/callback?state=cloud-valid-state&code=oauth-code", headers=family_cookie)[0] == 403
+    assert call("GET", "/api/v1/cloud/oauth/callback?state=cloud-valid-state&code=oauth-code", headers=member_cookie)[0] == 403
+    assert cloud_calls == []
+
+    # Cross-site OAuth return with NO session cookie succeeds with a same-origin hop to /#cloud
+    # so the SameSite=Strict session cookie rides the navigation back into the UI.
+    code, body = call("GET", "/api/v1/cloud/oauth/callback?state=cloud-valid-state&code=oauth-code")
+    assert code == 200
+    assert b"url=/#cloud" in body
+    assert len(cloud_calls) == 1
+
+    # Invalid/expired state returns 400.
+    code, payload = call("GET", "/api/v1/cloud/oauth/callback?state=bad-state&code=oauth-code")
+    assert code == 400
+    assert "expired" in payload["error"].lower()
+
+    # Admin presenting admin cookie can still reach /api/v1/connect/steam.
+    assert call("GET", "/api/v1/connect/steam", headers=admin_cookie)[0] == 303
+
