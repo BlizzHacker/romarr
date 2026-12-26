@@ -85,6 +85,36 @@ for path,content in outputs.items():
         temporary.unlink(missing_ok=True)
 """
 
+
+_ROLLBACK_PRESERVE_IGNORES = r"""import os,subprocess,sys
+from pathlib import Path
+pre,gitdir,scratch=sys.argv[1:]
+show=subprocess.run(['git','show',pre+':.gitignore'],capture_output=True)
+if show.returncode!=0 or not show.stdout:
+    sys.exit(0)
+Path(scratch).write_bytes(show.stdout)
+raw=subprocess.check_output(['git','status','--porcelain','--untracked-files=all','-z'])
+untracked=[item[3:].decode('utf-8','surrogateescape') for item in raw.split(b'\0') if item.startswith(b'?? ')]
+if not untracked:
+    sys.exit(0)
+chk=subprocess.run(
+    ['git','-c','core.excludesFile='+scratch,'check-ignore','--stdin','-z'],
+    input=b'\0'.join(p.encode('utf-8','surrogateescape') for p in untracked)+b'\0',
+    capture_output=True,
+)
+matched=[p.decode('utf-8','surrogateescape') for p in chk.stdout.split(b'\0') if p]
+if not matched:
+    sys.exit(0)
+excl=Path(gitdir)/'info'/'exclude'
+excl.parent.mkdir(parents=True,exist_ok=True)
+existing=excl.read_text(encoding='utf-8',errors='surrogateescape').splitlines() if excl.exists() else []
+seen=set(existing)
+add=['/'+p.lstrip('/') for p in matched if '/'+p.lstrip('/') not in seen]
+if add:
+    body='\n'.join(existing+add)+'\n'
+    excl.write_text(body,encoding='utf-8',errors='surrogateescape')
+"""
+
 _GIT_LOCATION_OVERRIDES = frozenset({
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
@@ -308,6 +338,13 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
             'git update-ref "refs/heads/$BRANCH" "$POST" "$PRE" && '
             'git symbolic-ref HEAD "refs/heads/$BRANCH"')
     ancestry = 'git merge-base --is-ancestor "$PRE" "$POST"' if not state.get("rollback") else ":"
+    rollback_excludes_after_move = (
+        f'if ! {py} -c {q(_ROLLBACK_PRESERVE_IGNORES)} "$PRE" "$GITDIR" "$LOCK/pre.gitignore"; then\n'
+        "  echo 'ERROR: rollback runtime exclusion persistence failed; RECOVERY REQUIRED'\n"
+        "  exit 1\n"
+        "fi\n"
+        'rm -f -- "$LOCK/pre.gitignore"\n'
+    ) if state.get("rollback") else ""
     script = f'''#!/bin/sh
 set -eu
 exec >>{q(log_path)} 2>&1
@@ -328,6 +365,7 @@ echo "START: $RUN; target=$TARGET; service=$SERVICE"
 finish_success() {{
   test "$(cat "$LOCK/run_id")" = "$RUN" || exit 1
   echo 'STATUS: APPLIED; two health passes succeeded'
+  rm -f -- "$LOCK/pre.gitignore"
   rm -- "$LOCK/run.sh" "$LOCK/run_id"
   rmdir -- "$LOCK"
 }}
@@ -383,6 +421,7 @@ if ! ( {move} ); then
   echo 'ERROR: fast-forward refused; RECOVERY REQUIRED'
   exit 1
 fi
+{rollback_excludes_after_move}
 if ! valid_state || test "$(git rev-parse HEAD)" != "$POST"; then
   echo 'ERROR: post-merge Git state invalid; RECOVERY REQUIRED'
   exit 1
