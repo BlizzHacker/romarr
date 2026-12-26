@@ -87,6 +87,16 @@
   </keywords>
 
   <releases>
+    <release version="1.31.1" date="2026-12-26">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.31.1</url>
+      <description>
+        <ul>
+          <li>Parallel per-indexer fan-out (#824): distinct indexer sources (Prowlarr, Torznab/Newznab, Hydra, Redump) now run concurrently alongside ROM Hub instead of waiting sequentially behind Prowlarr, while preserving exact duplicate-precedence ordering and backoff tracking.</li>
+          <li>Parallel Archive.org &amp; non-Archive Hub batches (#824): when Archive.org authentication is enabled, non-Archive plugins and archive-org search concurrently using isolated fetchers on subprocess runtimes (staying sequential on Android's in-process runtime).</li>
+          <li>Optional Prowlarr Include "Other" category toggle (#824): default ON for full backwards compatibility; disable under Settings → Indexers → Prowlarr to skip the second sequential OTHER_SEARCH_CATEGORIES fan-out and cut Prowlarr search time roughly in half.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.31.0" date="2026-12-25">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.31.0</url>
       <description>
