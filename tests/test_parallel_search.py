@@ -415,3 +415,61 @@ def test_hub_search_runs_archive_org_and_other_batches_concurrently(monkeypatch)
     assert {r["plugin"] for r in rows} == {"vimm-net", "archive-org"}
     assert seen_transports[("vimm-net",)] is None
     assert seen_transports[("archive-org",)] == "transport:archive-org"
+
+
+def test_hub_search_runs_batches_sequentially_on_inprocess_runtime(monkeypatch):
+    """On in-process runtimes (Android), batches run sequentially to avoid lock-queue timeout burn."""
+    import sys
+    from romarr import hub
+
+    p_vimm = SimpleNamespace(slug="vimm-net", enabled=True, manifest=SimpleNamespace(capabilities=("search",), platforms=()))
+    p_ia = SimpleNamespace(slug="archive-org", enabled=True, manifest=SimpleNamespace(capabilities=("search",), platforms=()))
+
+    monkeypatch.setattr(hub, "_inspect_registry", lambda _reg: ({"vimm-net": p_vimm, "archive-org": p_ia}, {}))
+    monkeypatch.setattr(hub, "_plugin_supports_platform", lambda *_a, **_k: True)
+    monkeypatch.setattr(hub, "_plugin_secrets", lambda *_a, **_k: {})
+    monkeypatch.setattr(hub, "_unsandboxed", lambda: True)
+    monkeypatch.setattr("romarr.ia_auth.status", lambda _home: {"configured": True, "external": False, "error": ""})
+    monkeypatch.setattr("romarr.ia_session.archive_transport", lambda slug, _home: f"transport:{slug}")
+
+    class FakeFetcher:
+        def __init__(self, timeout=None, transport=None):
+            self.transport = transport
+
+        def close(self):
+            pass
+
+    active = 0
+    max_active = 0
+
+    def fake_search_all(group, *, fetcher, **kwargs):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            slugs = tuple(p.slug for p in group)
+            rows = [{"plugin": s, "title": f"{s} hit", "url": f"https://example.invalid/{s}", "source_id": s} for s in slugs]
+            return SimpleNamespace(results=rows, statuses=[SimpleNamespace(slug=s, ok=True, error="") for s in slugs])
+        finally:
+            active -= 1
+
+    fake_inprocess = SimpleNamespace(required=lambda: True)
+    fake_rom_hub = SimpleNamespace(
+        registry=SimpleNamespace(),
+        broker=SimpleNamespace(
+            fetcher=SimpleNamespace(HttpxFetcher=FakeFetcher),
+            inprocess=fake_inprocess,
+        ),
+        dispatcher=SimpleNamespace(search_all=fake_search_all),
+    )
+    monkeypatch.setitem(sys.modules, "rom_hub", fake_rom_hub)
+    monkeypatch.setitem(sys.modules, "rom_hub.registry", fake_rom_hub.registry)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker", fake_rom_hub.broker)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker.fetcher", fake_rom_hub.broker.fetcher)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker.inprocess", fake_inprocess)
+    monkeypatch.setitem(sys.modules, "rom_hub.dispatcher", fake_rom_hub.dispatcher)
+
+    rows, err = hub.search("Chrono Trigger")
+    assert err == ""
+    assert max_active == 1
+    assert {r["plugin"] for r in rows} == {"vimm-net", "archive-org"}

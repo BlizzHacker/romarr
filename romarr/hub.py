@@ -1713,10 +1713,19 @@ def search(query: str, platform: str | None = None, limit: int = 25,
                 batch_rows.append(dict(r))
         return batch_rows, batch_err
 
+    inprocess_only = False
+    try:
+        from rom_hub.broker import inprocess as _inprocess
+        inprocess_only = bool(_inprocess.required())
+    except Exception:
+        inprocess_only = False
+
     rows: list[dict] = []
-    if len(active_batches) > 1:
+    if len(active_batches) > 1 and not inprocess_only:
         # Run Archive.org authenticated batch concurrently with non-Archive plugins
-        # while keeping each batch's fetcher and transport strictly isolated.
+        # on subprocess runtimes while keeping each batch's fetcher and transport
+        # strictly isolated. In-process runtimes serialize app-wide on one lock,
+        # so running sequentially avoids wasting watchdog budget in the queue.
         with ThreadPoolExecutor(max_workers=len(active_batches)) as pool:
             futs = [pool.submit(_run_batch, group, auth_slug) for group, auth_slug in active_batches]
             for fut in futs:
@@ -1724,11 +1733,12 @@ def search(query: str, platform: str | None = None, limit: int = 25,
                 rows.extend(b_rows)
                 if b_err:
                     auth_error = b_err
-    elif active_batches:
-        b_rows, b_err = _run_batch(*active_batches[0])
-        rows.extend(b_rows)
-        if b_err:
-            auth_error = b_err
+    else:
+        for group, auth_slug in active_batches:
+            b_rows, b_err = _run_batch(group, auth_slug)
+            rows.extend(b_rows)
+            if b_err:
+                auth_error = b_err
     resolved_plat = resolve(platform) if platform else None
 
     # Group by plugin to cap at limit and filter collection paths (#118)
