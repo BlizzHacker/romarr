@@ -23,6 +23,13 @@ PUBLIC = frozenset({
     ("GET", "/api/health"),
     ("GET", "/apple-touch-icon.png"), ("GET", "/apple-touch-icon-precomposed.png"),
 })
+#: Cross-site OAuth/OpenID return endpoints that cannot carry the SameSite=Strict
+#: session cookie; each handler authorizes solely via a single-use state token
+#: minted by an authenticated admin.
+STATE_CALLBACKS = frozenset({
+    ("GET", "/api/v1/connect/steam/return"),
+    ("GET", "/api/v1/cloud/oauth/callback"),
+})
 INBOX = "/api/v1/account-requests"
 ACCOUNT = "/api/v1/account"
 LIBRARY = "/api/v1/account-library"

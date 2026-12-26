@@ -354,3 +354,97 @@ def test_review_hardening_slug_validation_batch_delivery_and_bsdtar_fail_closed(
     monkeypatch.setattr(pg.subprocess, "Popen", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("boom")))
     err, _ = pg._inspect_bsdtar_member_magic(dummy_7z, ["game.gba"], "gba", allows_installers=False)
     assert "failed to inspect member" in err
+
+
+def test_dos_archives_allow_native_dos_executables_while_keeping_guard_strict(tmp_path):
+    """Issue #826: DOS games from dosgames / freedos-games contain .EXE/.COM/.BAT inside archives."""
+    import io
+
+    dos_mz = b"MZ\x90\x00" + b"\x00" * 56 + (0x40).to_bytes(4, "little") + b"This program runs in DOS mode."
+
+    # 1. Classic DOSGame zip (dosgames: Chex Quest) with .EXE, .BAT, and SETUP.EXE passes on platform 'dos'.
+    chex_zip = tmp_path / "DOSBOX_CHEX.ZIP"
+    with zipfile.ZipFile(chex_zip, "w") as zf:
+        zf.writestr("CHEX.EXE", dos_mz)
+        zf.writestr("CHEX1.BAT", b"@echo off\r\nchex.exe\r\n")
+        zf.writestr("SETUP.EXE", dos_mz)
+        zf.writestr("TETRIS.COM", dos_mz)
+        zf.writestr("README.TXT", b"Chex Quest")
+    pg.inspect_downloaded_file(chex_zip, "dos", allows_installers=False, source="hub:dosgames")
+    assert chex_zip.exists()
+
+    # 2. FreeDOS games zip with nested paths (freedos-games: vitetris) passes on 'dos' and 'msdos'.
+    vitetris_zip = tmp_path / "vitetris.zip"
+    with zipfile.ZipFile(vitetris_zip, "w") as zf:
+        zf.writestr("GAMES/VITETRIS/CWSDPMI.EXE", dos_mz)
+        zf.writestr("GAMES/VITETRIS/TETRIS.EXE", dos_mz)
+        zf.writestr("GAMES/VITETRIS/PLAY.BAT", b"tetris.exe\r\n")
+    pg.inspect_downloaded_file(vitetris_zip, "dos", allows_installers=False, source="hub:freedos-games")
+    pg.inspect_downloaded_file(vitetris_zip, "msdos", allows_installers=False, source="hub:freedos-games")
+    assert vitetris_zip.exists()
+
+    # 3. DOS TAR.GZ archive also passes with native DOS .EXE/.BAT members.
+    dos_tar = tmp_path / "classic.tar.gz"
+    with tarfile.open(dos_tar, "w:gz") as tf:
+        info = tarfile.TarInfo("GAME.EXE")
+        info.size = len(dos_mz)
+        tf.addfile(info, io.BytesIO(dos_mz))
+    pg.inspect_downloaded_file(dos_tar, "dos", allows_installers=False, source="hub:dosgames")
+    assert dos_tar.exists()
+
+    # 4. Security invariants that MUST remain blocked even on platform 'dos':
+    # 4a. allows_installers_for stays False for dosgames/freedos-games (no full Windows installer bypass).
+    assert pg.allows_installers_for("dosgames", "dos") is False
+    assert pg.allows_installers_for("freedos-games", "dos") is False
+
+    # 4b. Disguised double-extensions inside a DOS archive are still blocked and deleted.
+    disguised_dos = tmp_path / "disguised.zip"
+    with zipfile.ZipFile(disguised_dos, "w") as zf:
+        zf.writestr("Chex.zip.exe", dos_mz)
+    with pytest.raises(RuntimeError, match="unexpected executable|disguised"):
+        pg.inspect_downloaded_file(disguised_dos, "dos", allows_installers=False, source="hub:dosgames")
+    assert not disguised_dos.exists()
+
+    # 4c. Non-DOS scripts/installers/ELF binaries inside a DOS archive are still blocked and deleted.
+    for bad_name, payload in (
+        ("payload.ps1", b"Invoke-WebRequest evil"),
+        ("installer.msi", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 32),
+        ("setup.sh", b"#!/bin/sh\nrm -rf /"),
+        ("dropper.vbs", b"CreateObject(\"WScript.Shell\")"),
+        ("game.bin", b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 32),
+        # MZ binary disguised as a non-binary file (.txt / .bat) inside a DOS archive is still blocked.
+        ("README.TXT", dos_mz),
+        ("PLAY.BAT", dos_mz),
+    ):
+        bad_dos = tmp_path / f"bad_{bad_name}.zip"
+        with zipfile.ZipFile(bad_dos, "w") as zf:
+            zf.writestr(bad_name, payload)
+        with pytest.raises(RuntimeError):
+            pg.inspect_downloaded_file(bad_dos, "dos", allows_installers=False, source="hub:dosgames")
+        assert not bad_dos.exists(), f"{bad_name} should have been blocked and deleted"
+
+    # 4d. Outer MZ executable disguised as doom.zip (not an actual archive) is still blocked on 'dos'.
+    fake_dos_zip = tmp_path / "doom.zip"
+    fake_dos_zip.write_bytes(dos_mz)
+    with pytest.raises(RuntimeError, match="MZ header"):
+        pg.inspect_downloaded_file(fake_dos_zip, "dos", allows_installers=False, source="hub:dosgames")
+    assert not fake_dos_zip.exists()
+
+    # 4e. Outer bare Setup.exe without allows_installers is still blocked on 'dos'.
+    assert "unexpected executable" in pg.check_filename("Setup.exe", "dos", allows_installers=False).lower()
+
+    # 4f. Console and non-installer Windows archives containing .EXE remain blocked.
+    gba_bad = tmp_path / "gba_bad.zip"
+    with zipfile.ZipFile(gba_bad, "w") as zf:
+        zf.writestr("CHEX.EXE", dos_mz)
+    with pytest.raises(RuntimeError, match="unexpected executable"):
+        pg.inspect_downloaded_file(gba_bad, "gba", allows_installers=False, source="hub:vimm-net")
+    assert not gba_bad.exists()
+
+    win_bad = tmp_path / "win_bad.zip"
+    with zipfile.ZipFile(win_bad, "w") as zf:
+        zf.writestr("SETUP.EXE", dos_mz)
+    with pytest.raises(RuntimeError, match="unexpected executable"):
+        pg.inspect_downloaded_file(win_bad, "win", allows_installers=False, source="hub:vimm-net")
+    assert not win_bad.exists()
+

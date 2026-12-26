@@ -19385,6 +19385,10 @@ def make_handler(service: ROMarr):
                 pair = (self.command, path)
                 if service.oidc_roles is not None and self.command == "GET" and path in {"/oidc/login", "/oidc/callback"}:
                     return self._guard(handler)
+                if not role and pair in account_roles.STATE_CALLBACKS:
+                    states = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("state") or []
+                    if len(states) == 1 and states[0].strip():
+                        return self._guard(handler)
                 if path in (account_roles.ACCOUNT, account_roles.INBOX, account_roles.LIBRARY,
                             account_roles.DOWNLOAD, account_roles.KEYS, "/api/v1/account-platforms"):
                     if role == "admin" or pair in account_roles.SCOPED.get(role, ()):
