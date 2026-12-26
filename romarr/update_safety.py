@@ -309,8 +309,16 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
             'git symbolic-ref HEAD "refs/heads/$BRANCH"')
     ancestry = 'git merge-base --is-ancestor "$PRE" "$POST"' if not state.get("rollback") else ":"
     rollback_excludes_setup = (
+        'EXISTING_EXCLUDES=$(git config --path --get core.excludesFile 2>/dev/null || true)\n'
+        ': > "$LOCK/pre.gitignore"\n'
+        'if test -n "$EXISTING_EXCLUDES" && test -r "$EXISTING_EXCLUDES"; then\n'
+        '  cat -- "$EXISTING_EXCLUDES" >> "$LOCK/pre.gitignore"\n'
+        '  printf "\\n" >> "$LOCK/pre.gitignore"\n'
+        'fi\n'
         'if git cat-file -e "$PRE:.gitignore" 2>/dev/null; then\n'
-        '  git show "$PRE:.gitignore" > "$LOCK/pre.gitignore"\n'
+        '  git show "$PRE:.gitignore" >> "$LOCK/pre.gitignore"\n'
+        'fi\n'
+        'if test -s "$LOCK/pre.gitignore"; then\n'
         '  ROLLBACK_EXCLUDES="$LOCK/pre.gitignore"\n'
         'fi\n'
     ) if state.get("rollback") else ""

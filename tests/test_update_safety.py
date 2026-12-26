@@ -983,6 +983,12 @@ def test_rollback_preserves_runtime_files_unignored_at_older_revision(checkout, 
     assert worker.returncode == 0, (repo / ".git" / safety.LOG_NAME).read_text()
     env.commit = head
 
+    # Also configure a checkout-local core.excludesFile to ensure rollback preserves it.
+    local_excl = repo.parent / "local.excludes"
+    local_excl.write_text("editor-local.txt\n", encoding="utf-8")
+    git("config", "core.excludesFile", str(local_excl), cwd=repo)
+    (repo / "editor-local.txt").write_text("local-note", encoding="utf-8")
+
     # Preview creates runtime files ignored at preview HEAD, but unignored at older `base`.
     (repo / "backlog.db").write_text("sqlite-state", encoding="utf-8")
     (repo / "cloud-secrets.json").write_text('{"token":"keep"}', encoding="utf-8")
@@ -998,3 +1004,4 @@ def test_rollback_preserves_runtime_files_unignored_at_older_revision(checkout, 
     assert (repo / "backlog.db").read_text(encoding="utf-8") == "sqlite-state"
     assert (repo / "cloud-secrets.json").read_text(encoding="utf-8") == '{"token":"keep"}'
     assert (repo / "save-sync" / "ledger.json").read_text(encoding="utf-8") == '{"saves":[]}'
+    assert (repo / "editor-local.txt").read_text(encoding="utf-8") == "local-note"
