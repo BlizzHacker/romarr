@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.32.0" date="2026-12-27">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.0</url>
+      <description>
+        <ul>
+          <li>Dashboard Monitor (System -&gt; Status): Real-time multi-downloader progress monitor polling all configured download clients in parallel inside a bounded 2.5s deadline, showing combined transfer speed, overall progress bar, online client counts, per-downloader filter pills, Pause/Resume Live controls, stale-state indicator, and per-transfer progress cards.</li>
+          <li>Queue &amp; Top Bar: Compact live multi-downloader summary strip and inline visual progress bars in Activity -&gt; Queue, plus a clickable top-bar live transfer pill showing active count, speed, and percentage from any page.</li>
+          <li>All Supported Downloaders: Adds live progress adapters across rTorrent, Synology Download Station, Aria2, Flood, Freebox Download, Hadouken, uTorrent, Porla, NZBVortex, Debrid services, TorBox, MDM Torrent/Direct, and built-in NNTP Usenet, plus rich monitor_jobs() telemetry for qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, JDownloader 2, Gopeed, and pyLoad.</li>
+          <li>API: New authenticated GET /api/v1/downloads/monitor endpoint (with ?refresh=1, ?client=&lt;id&gt;, dedicated rate-limit bucket, URL-secret redaction, and downloads_allowed() enforcement).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.31.1" date="2026-12-26">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.31.1</url>
       <description>
