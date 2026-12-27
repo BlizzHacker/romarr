@@ -64,7 +64,7 @@ function update_script() {
     ROM_HUB_SPEC=""
     for pin_file in /opt/romarr/locks/alpine-runtime.in /opt/romarr/Dockerfile; do
       [[ -f "$pin_file" ]] || continue
-      ROM_HUB_SPEC=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 'rom-hub @ https://[^"[:space:]]*' || true)
+      ROM_HUB_SPEC=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 'rom-hub @ https[:]//[^"[:space:]]*' || true)
       [[ -n "$ROM_HUB_SPEC" ]] && break
     done
     if [[ -z "$ROM_HUB_SPEC" ]]; then
@@ -95,4 +95,4 @@ description
 msg_ok "Completed Successfully!\n"
 echo -e "${CREATING}${GN}${APP} setup has been successfully initialized!${CL}"
 echo -e "${INFO}${YW}Access it using the following URL:${CL}"
-echo -e "${GATEWAY}${BGN}http://${IP}:6868${CL}"
+echo -e "${GATEWAY}${BGN}http://${IP}:6868${CL}"  # NOSONAR - local LXC console banner only

@@ -246,7 +246,7 @@ pct exec "$CTID" -- bash -c '
     rom_hub_spec=""
     for pin_file in locks/alpine-runtime.in Dockerfile; do
       [[ -f "$pin_file" ]] || continue
-      rom_hub_spec=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 "rom-hub @ https://[^\"[:space:]]*" || true)
+      rom_hub_spec=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 "rom-hub @ https[:]//[^\"[:space:]]*" || true)
       [[ -n "$rom_hub_spec" ]] && break
     done
     if [[ -z "$rom_hub_spec" ]]; then

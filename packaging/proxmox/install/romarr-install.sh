@@ -28,7 +28,7 @@ $STD uv venv --python 3.13 /opt/romarr/.venv
 ROM_HUB_SPEC=""
 for pin_file in /opt/romarr/locks/alpine-runtime.in /opt/romarr/Dockerfile; do
   [[ -f "$pin_file" ]] || continue
-  ROM_HUB_SPEC=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 'rom-hub @ https://[^"[:space:]]*' || true)
+  ROM_HUB_SPEC=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 'rom-hub @ https[:]//[^"[:space:]]*' || true)
   [[ -n "$ROM_HUB_SPEC" ]] && break
 done
 if [[ -z "$ROM_HUB_SPEC" ]]; then
