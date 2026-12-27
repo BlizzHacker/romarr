@@ -8,11 +8,13 @@ so rapid dashboard refreshes never overload external daemons.
 from __future__ import annotations
 
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
 from dataclasses import asdict
 from datetime import datetime, timezone
+import atexit
 import logging
 import math
+import threading
 import time
 from typing import Any
 
@@ -28,7 +30,25 @@ _CACHE_TTL_S = 3.0
 _POLL_BUDGET_S = 2.5
 _MAX_WORKERS = 8
 _MAX_ITEMS_PER_CLIENT = 500
+_MAX_RAW_ITEMS = 10_000
 _MAX_ETA_S = 8_640_000
+
+_POLL_LOCK = threading.RLock()
+_POLL_POOL: ThreadPoolExecutor | None = None
+_POLL_IN_FLIGHT: dict[int, Future] = {}
+
+
+def _shutdown_poll_pool() -> None:
+    global _POLL_POOL
+    with _POLL_LOCK:
+        pool = _POLL_POOL
+        _POLL_POOL = None
+        _POLL_IN_FLIGHT.clear()
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+atexit.register(_shutdown_poll_pool)
 
 _IN_FLIGHT_QUEUE_STATES = frozenset({"grabbed", "downloading", "queued", "importing"})
 
@@ -74,6 +94,7 @@ _STATE_MAP: dict[str, str] = {
     "stalledup": "completed",
     "queuedup": "completed",
     "pausedup": "completed",
+    "stoppedup": "completed",
     "seeding": "completed",
     "error": "error",
     "failed": "error",
@@ -173,9 +194,18 @@ def _client_meta(client: Any) -> dict[str, Any]:
     }
 
 
+def _cap_client_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prioritize live/non-completed transfers before applying the per-client cap."""
+    if len(items) <= _MAX_ITEMS_PER_CLIENT:
+        return items
+    live = [item for item in items if item["state"] != "completed"]
+    done = [item for item in items if item["state"] == "completed"]
+    return (live + done)[:_MAX_ITEMS_PER_CLIENT]
+
+
 def _normalize_progress_map(raw: dict[str, Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for raw_key, entry in list(raw.items())[:_MAX_ITEMS_PER_CLIENT]:
+    for raw_key, entry in list(raw.items())[:_MAX_RAW_ITEMS]:
         if not isinstance(entry, dict):
             continue
         key = str(raw_key or "").strip()
@@ -214,12 +244,12 @@ def _normalize_progress_map(raw: dict[str, Any]) -> list[dict[str, Any]]:
             "_romarr_exact_title": bool(entry.get("_romarr_exact_title")),
             "_romarr_exact_torrent_owner": bool(entry.get("_romarr_exact_torrent_owner")),
         })
-    return items
+    return _cap_client_items(items)
 
 
 def _normalize_active_list(raw: list[Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for idx, entry in enumerate(raw[:_MAX_ITEMS_PER_CLIENT]):
+    for idx, entry in enumerate(raw[:_MAX_RAW_ITEMS]):
         if not isinstance(entry, dict):
             continue
         key = str(entry.get("id") or entry.get("hash") or entry.get("name") or f"job-{idx}").strip()
@@ -236,7 +266,10 @@ def _normalize_active_list(raw: list[Any]) -> list[dict[str, Any]]:
                 eta = est
         raw_state = entry.get("state") or entry.get("dl_state") or ""
         if not raw_state:
-            raw_state = "downloading" if entry.get("worker_active") else ("completed" if pct == 100.0 else "queued")
+            raw_state = (
+                "downloading" if entry.get("worker_active")
+                else ("completed" if (pct is not None and pct >= 100.0) else "queued")
+            )
         state = normalize_state(raw_state, progress=pct, speed=speed)
         tags_raw = entry.get("tags")
         if isinstance(tags_raw, str):
@@ -261,7 +294,7 @@ def _normalize_active_list(raw: list[Any]) -> list[dict[str, Any]]:
             "_romarr_exact_title": bool(not entry.get("id") and not entry.get("hash") and entry.get("name")),
             "_romarr_exact_torrent_owner": False,
         })
-    return items
+    return _cap_client_items(items)
 
 
 def _poll_one_client(client: Any, deadline: float) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -321,7 +354,10 @@ def _match_queue_row(client_id: str, entry: dict[str, Any],
         matched = False
         if did.startswith("qbit-tag:") or did.startswith("mdm-tag:"):
             tag_val = did.split(":", 1)[1]
-            matched = bool(tag_val and tag_val in tags)
+            matched = bool(
+                (tag_val and tag_val in tags)
+                or (did.startswith("mdm-tag:") and key == did)
+            )
         elif not did and entry["_romarr_exact_title"]:
             sole = titles[(row_client, rel)] == 1
             matched = bool(sole and rel and (key == rel or entry["name"] == rel))
@@ -387,25 +423,52 @@ def _empty_snapshot(enabled: bool) -> dict[str, Any]:
     }
 
 
+def _get_poll_pool() -> ThreadPoolExecutor:
+    global _POLL_POOL
+    if _POLL_POOL is None:
+        _POLL_POOL = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="dl-monitor")
+    return _POLL_POOL
+
+
 def _poll_all_clients(clients: list[Any], deadline: float) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     if not clients:
         return []
-    if len(clients) == 1:
-        return [_poll_one_client(clients[0], deadline)]
-    workers = min(_MAX_WORKERS, len(clients))
+    futures: dict[Future, int] = {}
+    with _POLL_LOCK:
+        pool = _get_poll_pool()
+        for idx, client in enumerate(clients):
+            cid_key = id(client)
+            existing = _POLL_IN_FLIGHT.get(cid_key)
+            if existing is not None and not existing.done():
+                futures[existing] = idx
+                continue
+            fut = pool.submit(_poll_one_client, client, deadline)
+            _POLL_IN_FLIGHT[cid_key] = fut
+
+            def _clear_slot(done_fut: Future, key: int = cid_key) -> None:
+                with _POLL_LOCK:
+                    if _POLL_IN_FLIGHT.get(key) is done_fut:
+                        _POLL_IN_FLIGHT.pop(key, None)
+
+            fut.add_done_callback(_clear_slot)
+            futures[fut] = idx
+
+    remaining = max(0.0, deadline - time.monotonic())
+    done, not_done = wait_futures(list(futures.keys()), timeout=remaining)
     results: list[tuple[dict[str, Any], list[dict[str, Any]]] | None] = [None] * len(clients)
-    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dl-monitor")
-    try:
-        futures = {pool.submit(_poll_one_client, client, deadline): idx for idx, client in enumerate(clients)}
-        for fut, idx in futures.items():
-            remaining = max(0.05, deadline - time.monotonic())
-            try:
-                results[idx] = fut.result(timeout=remaining)
-            except Exception:
-                meta = _client_meta(clients[idx])
-                results[idx] = ({**meta, "ok": False, "error": "timed out"}, [])
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    for fut in done:
+        idx = futures[fut]
+        try:
+            results[idx] = fut.result(timeout=0)
+        except Exception as exc:
+            meta = _client_meta(clients[idx])
+            err = _without_url_secrets(str(exc) or exc.__class__.__name__)[:200]
+            results[idx] = ({**meta, "ok": False, "error": err}, [])
+    for fut in not_done:
+        idx = futures[fut]
+        fut.cancel()
+        meta = _client_meta(clients[idx])
+        results[idx] = ({**meta, "ok": False, "error": "timed out"}, [])
     return [r for r in results if r is not None]
 
 

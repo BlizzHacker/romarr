@@ -128,13 +128,14 @@ class _UsenetJobs:
                 for job_id, job in jobs.items()}
 
     def monitor_jobs(self, *, deadline: float | None = None) -> dict[str, dict]:
-        """Read job progress with display names for the dashboard monitor."""
+        """Read job progress with display names for the dashboard monitor.
+
+        Unlike `progress()`, leaves `RuntimeError` uncaught so the monitor marks
+        unreachable clients offline instead of reporting them healthy and idle.
+        """
         if not self.configured:
             return {}
-        try:
-            return self._jobs(time.monotonic() + 2 if deadline is None else deadline)
-        except RuntimeError:
-            return {}
+        return self._jobs(time.monotonic() + 2 if deadline is None else deadline)
 
     def active_downloads(self) -> list[dict]:
         """Every job as the stall check reads it; raises when there is no answer.
@@ -1142,6 +1143,11 @@ class NZBVortex:
         self._sid = ""
         self._added = threading.local()
 
+    #: The id returned by the last `add` on this thread, or "".
+    @property
+    def last_job_id(self) -> str:
+        return getattr(self._added, "job_id", "")
+
     #: The GrabRefusal from the last `add` on this thread, or None.
     @property
     def last_refusal(self) -> GrabRefusal | None:
@@ -1250,6 +1256,7 @@ class NZBVortex:
         """
         self._added.refusal = None
         self._added.fetched = False
+        self._added.job_id = ""
         if not self.configured:
             return False
         try:
@@ -1271,6 +1278,7 @@ class NZBVortex:
         if not body or not body.get("add_uuid"):
             log.warning("nzbvortex rejected the nzb")
             return False
+        self._added.job_id = str(body.get("id") or body.get("add_uuid") or "").strip()
         return True
 
     def completed(self, timeout: float | None = None) -> list[dict]:
@@ -1310,7 +1318,9 @@ class NZBVortex:
         state_map = {
             0: "queuedDL", 1: "downloading", 2: "downloading", 3: "pausedDL",
             4: "checkingDL", 5: "unpacking", 6: "unpacking",
+            7: "queuedDL", 8: "checkingDL", 9: "unpacking", 10: "unpacking", 11: "queuedDL",
             self.DONE_STATE: "downloaded", 20: "downloaded",
+            21: "error", 22: "error", 23: "error", 24: "error",
         }
         out: dict[str, dict] = {}
         for item in (body or {}).get("nzbs") or []:
@@ -1329,14 +1339,16 @@ class NZBVortex:
                 pct = round(max(0.0, min(100.0, (done / total) * 100.0)), 1)
             else:
                 pct = 100.0 if code in (self.DONE_STATE, 20) else 0.0
+            title = str(item.get("uiTitle") or ident)[:240]
             out[ident] = {
-                "name": str(item.get("uiTitle") or ident)[:240],
+                "name": title,
                 "progress": pct,
                 "eta": None,
                 "speed": 0,
                 "size": total if total > 0 else None,
                 "downloaded": done if total > 0 else None,
-                "dl_state": state_map.get(code, "error" if code in (7, 8, 9, 10, 11) else "downloading"),
+                "dl_state": state_map.get(code, "downloading"),
+                "_romarr_exact_title": True,
             }
         return out
 
@@ -1801,14 +1813,16 @@ class Transmission:
                 completed[-1]["_romarr_exact_torrent_owner"] = True
         return completed
 
-    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
-        """Read category-scoped progress within the queue's shared deadline."""
+    def _read_progress(self, *, deadline: float | None = None, rich: bool = False) -> dict[str, dict]:
         import math
 
         if deadline is None:
             deadline = time.monotonic() + 2
-        body = self._call("torrent-get", {"fields": ["hashString", "labels", "percentDone",
-                          "eta", "rateDownload", "status"]}, _deadline=deadline)
+        fields = ["hashString", "labels", "percentDone", "eta", "rateDownload", "status"]
+        if rich:
+            fields = ["hashString", "name", "labels", "percentDone", "eta",
+                      "rateDownload", "status", "totalSize", "haveValid"]
+        body = self._call("torrent-get", {"fields": fields}, _deadline=deadline)
         if body.get("result") != "success":
             return {}
         states = {0: "pausedDL", 1: "queuedDL", 2: "checkingDL", 3: "queuedDL",
@@ -1834,59 +1848,31 @@ class Transmission:
                     continue
             except (ValueError, TypeError, OverflowError):
                 continue
-            out[identity] = {"progress": round(max(0, min(1, percent)) * 100, 1),
-                             "eta": int(eta) if 0 <= eta < 8640000 else None,
-                             "speed": max(0, int(speed)), "dl_state": states.get(row.get("status"), "unknown")}
+            item = {
+                "progress": round(max(0, min(1, percent)) * 100, 1),
+                "eta": int(eta) if 0 <= eta < 8640000 else None,
+                "speed": max(0, int(speed)),
+                "dl_state": states.get(row.get("status"), "unknown"),
+            }
+            if rich:
+                total = int(row.get("totalSize") or 0)
+                done = int(row.get("haveValid") or 0)
+                item["name"] = str(row.get("name") or "")[:240]
+                item["hash"] = identity
+                item["size"] = total if total > 0 else None
+                item["downloaded"] = done if total > 0 else None
             if not labels:
-                out[identity]["_romarr_exact_torrent_owner"] = True
+                item["_romarr_exact_torrent_owner"] = True
+            out[identity] = item
         return out
+
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Read category-scoped progress within the queue's shared deadline."""
+        return self._read_progress(deadline=deadline, rich=False)
 
     def monitor_jobs(self, *, deadline: float | None = None) -> dict[str, dict]:
         """Rich Transmission torrent progress with names and sizes for the dashboard monitor."""
-        if deadline is None:
-            deadline = time.monotonic() + 2
-        body = self._call("torrent-get", {"fields": [
-            "hashString", "name", "labels", "percentDone", "eta",
-            "rateDownload", "status", "totalSize", "haveValid",
-        ]}, _deadline=deadline)
-        if body.get("result") != "success":
-            return {}
-        states = {0: "pausedDL", 1: "queuedDL", 2: "checkingDL", 3: "queuedDL",
-                  4: "downloading", 5: "queuedUP", 6: "uploading"}
-        queued = self.queued_torrents_provider()
-        out = {}
-        for row in ((body.get("arguments") or {}).get("torrents") or [])[:10000]:
-            if not isinstance(row, dict):
-                continue
-            identity = str(row.get("hashString") or "").lower()
-            if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", identity):
-                continue
-            labels = row.get("labels") or []
-            if labels and ("romarr-soundtracks" in labels or
-                           (self._config.category and self._config.category not in labels)):
-                continue
-            if not labels and queued.get(identity) != 1:
-                continue
-            percent = _finite(row.get("percentDone", 0))
-            eta = _finite(row.get("eta", -1))
-            speed = _finite(row.get("rateDownload", 0))
-            if percent is None or eta is None or speed is None:
-                continue
-            total = int(row.get("totalSize") or 0)
-            done = int(row.get("haveValid") or 0)
-            out[identity] = {
-                "name": str(row.get("name") or "")[:240],
-                "hash": identity,
-                "progress": round(max(0.0, min(1.0, percent)) * 100.0, 1),
-                "eta": int(eta) if 0 <= eta < 8640000 else None,
-                "speed": max(0, int(speed)),
-                "size": total if total > 0 else None,
-                "downloaded": done if total > 0 else None,
-                "dl_state": states.get(row.get("status"), "unknown"),
-            }
-            if not labels:
-                out[identity]["_romarr_exact_torrent_owner"] = True
-        return out
+        return self._read_progress(deadline=deadline, rich=True)
 
 class Vuze(Transmission):
     """Vuze, which is Transmission's RPC wearing a different badge.
@@ -2120,23 +2106,23 @@ class Deluge:
             "state": self._QUEUE_STATES.get(str(row.get("state") or "").lower(), "unknown"),
         } for raw_hash, row in torrents.items() if isinstance(row, dict)]
 
-    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
-        """Read progress of our torrents within the queue's shared deadline.
-
-        Raises `requests.Timeout` when the time runs out between two calls.
-        """
+    def _read_progress(self, *, deadline: float | None = None, rich: bool = False) -> dict[str, dict]:
         import math
 
         if not self.configured:
             return {}
         if deadline is None:
             deadline = time.monotonic() + 2
+        fields = ["state", "progress", "eta", "download_payload_rate", "label", "message"]
+        if rich:
+            fields = ["name", "state", "progress", "eta", "download_payload_rate",
+                      "total_size", "total_done", "label", "message"]
 
         def read() -> dict | None:
             """Every torrent's status, or None when Deluge did not give it."""
             result = self._call(
                 "core.get_torrents_status",
-                [{}, ["state", "progress", "eta", "download_payload_rate", "label", "message"]],
+                [{}, fields],
                 _deadline=deadline).get("result")
             return result if isinstance(result, dict) else None
 
@@ -2164,67 +2150,36 @@ class Deluge:
             state = self._QUEUE_STATES.get(str(row.get("state") or "").lower(), "unknown")
             if percent >= 100 and state in ("queuedDL", "pausedDL"):
                 state = "downloaded"
-            out[str(raw_hash).strip().lower()] = {
+            h = str(raw_hash).strip().lower()
+            item = {
                 "progress": round(max(0, min(100, percent)), 1),
                 # Deluge answers 0 for "no idea".
                 "eta": int(eta) if 0 < eta < 8640000 else None,
-                "speed": max(0, int(speed)), "dl_state": state,
-                "dl_detail": _without_url_secrets(str(row.get("message") or ""))[:300]
-                if state == "error" else ""}
-        return out
-
-    def monitor_jobs(self, *, deadline: float | None = None) -> dict[str, dict]:
-        """Rich Deluge progress with names and sizes for the dashboard monitor."""
-        if not self.configured:
-            return {}
-        if deadline is None:
-            deadline = time.monotonic() + 2
-
-        def read() -> dict | None:
-            result = self._call(
-                "core.get_torrents_status",
-                [{}, ["name", "state", "progress", "eta", "download_payload_rate",
-                      "total_size", "total_done", "label", "message"]],
-                _deadline=deadline).get("result")
-            return result if isinstance(result, dict) else None
-
-        torrents = read()
-        if torrents is None:
-            if not self._ready(_deadline=deadline):
-                return {}
-            torrents = read() or {}
-        category = (self._config.category or "").strip()
-        out = {}
-        for raw_hash, row in list(torrents.items())[:10000]:
-            if not isinstance(row, dict):
-                continue
-            label = str(row.get("label") or "").strip()
-            if label == "romarr-soundtracks" or (label and category and label != category):
-                continue
-            percent = _finite(row.get("progress") or 0)
-            eta = _finite(row.get("eta") or 0)
-            speed = _finite(row.get("download_payload_rate") or 0)
-            if percent is None or eta is None or speed is None:
-                continue
-            state = self._QUEUE_STATES.get(str(row.get("state") or "").lower(), "unknown")
-            if percent >= 100 and state in ("queuedDL", "pausedDL"):
-                state = "downloaded"
-            total = int(row.get("total_size") or 0)
-            done = int(row.get("total_done") or 0)
-            h = str(raw_hash).strip().lower()
-            out[h] = {
-                "name": str(row.get("name") or "")[:240],
-                "hash": h,
-                "progress": round(max(0.0, min(100.0, percent)), 1),
-                "eta": int(eta) if 0 < eta < 8640000 else None,
                 "speed": max(0, int(speed)),
-                "size": total if total > 0 else None,
-                "downloaded": done if total > 0 else None,
                 "dl_state": state,
                 "dl_detail": _without_url_secrets(str(row.get("message") or ""))[:300]
                 if state == "error" else "",
             }
+            if rich:
+                total = int(row.get("total_size") or 0)
+                done = int(row.get("total_done") or 0)
+                item["name"] = str(row.get("name") or "")[:240]
+                item["hash"] = h
+                item["size"] = total if total > 0 else None
+                item["downloaded"] = done if total > 0 else None
+            out[h] = item
         return out
+
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Read progress of our torrents within the queue's shared deadline.
+
+        Raises `requests.Timeout` when the time runs out between two calls.
+        """
+        return self._read_progress(deadline=deadline, rich=False)
+
+    def monitor_jobs(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Rich Deluge progress with names and sizes for the dashboard monitor."""
+        return self._read_progress(deadline=deadline, rich=True)
 
     def completed(self, timeout: float | None = None) -> list[dict]:
         """Finished torrents from Deluge, filtered by label when the Label plugin is active."""
@@ -2471,6 +2426,7 @@ class SynologyDownloadStation:
         self._config = config
         self._session = session or requests.Session()
         self._sid = ""
+        self.last_job_id = ""
 
     @property
     def configured(self) -> bool:
@@ -2529,6 +2485,7 @@ class SynologyDownloadStation:
         return bool(self.configured and (self._sid or self._login()))
 
     def add(self, magnet_or_url: str, *, save_path: str | None = None) -> bool:
+        self.last_job_id = ""
         if not self.configured:
             return False
         extra = {"uri": magnet_or_url}
@@ -2539,6 +2496,10 @@ class SynologyDownloadStation:
             log.warning("Download Station rejected the task (code %s)",
                         (body.get("error") or {}).get("code"))
             return False
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        task_id = data.get("id") or data.get("task_id")
+        if task_id:
+            self.last_job_id = str(task_id).strip()
         return True
 
     def completed(self, timeout: float | None = None) -> list[dict]:
@@ -2595,6 +2556,7 @@ class SynologyDownloadStation:
                 "size": total if total > 0 else None,
                 "downloaded": done if total > 0 else None,
                 "dl_state": state_map.get(raw_status, "unknown"),
+                "_romarr_exact_title": True,
             }
         return out
 
@@ -2972,6 +2934,7 @@ class FreeboxDownload:
         self._config = config
         self._session = session or requests.Session()
         self._token = ""
+        self.last_job_id = ""
 
     @property
     def configured(self) -> bool:
@@ -3043,6 +3006,7 @@ class FreeboxDownload:
         return bool(self.configured and (self._token or self._open_session()))
 
     def add(self, magnet_or_url: str, *, save_path: str | None = None) -> bool:
+        self.last_job_id = ""
         if not self.configured:
             return False
         form = {"download_url": magnet_or_url}
@@ -3057,6 +3021,9 @@ class FreeboxDownload:
             log.warning("freebox refused the download (%s)",
                         body.get("error_code"))
             return False
+        res = body.get("result") if isinstance(body.get("result"), dict) else {}
+        if res.get("id") is not None:
+            self.last_job_id = str(res["id"]).strip()
         return True
 
     def completed(self, timeout: float | None = None) -> list[dict]:
@@ -3113,6 +3080,7 @@ class FreeboxDownload:
                 "downloaded": done if total > 0 else None,
                 "dl_state": state_map.get(str(task.get("status") or "").lower(), "unknown"),
                 "dl_detail": _without_url_secrets(str(task.get("error") or ""))[:300],
+                "_romarr_exact_title": True,
             }
         return out
 
@@ -5334,7 +5302,7 @@ class TorBox(DebridClient):
         if deadline is not None:
             self._set_probe_deadline(deadline)
         try:
-            owned = self._owned_torrents()
+            owned = list(self._owned_torrents())
         finally:
             self._set_probe_deadline(prev)
         for ident, row, _ in owned:

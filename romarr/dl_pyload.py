@@ -535,7 +535,7 @@ class PyLoad:
         """Rich per-package progress for the dashboard monitor, inside `deadline`."""
         if deadline is None:
             deadline = time.monotonic() + 2
-        return self._unfinished(deadline)
+        return self._unfinished(deadline, strict=True)
 
     def failed_jobs(self) -> list[dict]:
         """ROMarr packages pyLoad gave up on.

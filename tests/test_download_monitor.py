@@ -421,3 +421,117 @@ def test_dashboard_and_queue_ui_include_download_monitor_hooks():
     assert "dlmProgressBar" in ui.JS
     assert "/api/v1/downloads/monitor" in ui.JS
     assert "RENDER._dlMonitorTimer" in ui.JS
+    assert "Stale \\u00b7 Reconnecting" in ui.JS
+    assert "restoreFocus" in ui.JS
+
+
+def test_monitor_hardening_rate_limit_stoppedup_cap_states_and_timeouts(tmp_path, monkeypatch):
+    import threading as _th
+    import time as _time
+    from romarr.ops import DEFAULT_LIMITS, RateLimiter
+    from romarr.downloaders import SABnzbd, SabConfig
+
+    # 1. Monitor polling uses its own bucket, separate from the 60/min download mutation bucket.
+    assert RateLimiter.category_for("/api/v1/downloads/monitor") == "monitor"
+    assert DEFAULT_LIMITS["monitor"][0] > DEFAULT_LIMITS["download"][0]
+    assert RateLimiter.category_for("/api/v1/queue") == "download"
+
+    # 2. stoppedUP maps to completed (excluded when unmanaged) while stoppedDL stays paused.
+    assert dm.normalize_state("stoppedUP") == "completed"
+    assert dm.normalize_state("stoppedDL") == "paused"
+
+    # 3. 500-item per-client cap prioritizes live transfers over retained completed seeds.
+    raw_map = {f"{i:040x}": {"name": f"Seed {i}", "progress": 100.0, "dl_state": "stoppedUP"}
+               for i in range(520)}
+    raw_map["f" * 40] = {"name": "Live Active Transfer", "progress": 12.5, "speed": 500_000, "dl_state": "downloading"}
+    normalized = dm._normalize_progress_map(raw_map)
+    assert len(normalized) == dm._MAX_ITEMS_PER_CLIENT
+    assert any(item["name"] == "Live Active Transfer" for item in normalized)
+
+    # 4. NZBVortex state mapping: 8 -> checkingDL, 21 -> error; Freebox add captures last_job_id.
+    nv = NZBVortex(NzbVortexConfig(base_url="https://nv.local:4321", api_key="k"))
+    monkeypatch.setattr(nv, "_call", lambda path, params=None, _deadline=None: {
+        "nzbs": [
+            {"id": 10, "uiTitle": "Checking.nzb", "state": 8, "totalFileSize": 100, "downloadedSize": 100},
+            {"id": 11, "uiTitle": "Broken.nzb", "state": 21, "totalFileSize": 100, "downloadedSize": 50},
+        ]
+    })
+    nv_prog = nv.progress()
+    assert nv_prog["10"]["dl_state"] == "checkingDL"
+    assert nv_prog["11"]["dl_state"] == "error"
+
+    fb = FreeboxDownload(FreeboxConfig(base_url="http://mafreebox.freebox.fr", app_id="romarr", app_token="tok"))
+    monkeypatch.setattr(fb, "_call", lambda method, path, data=None, _deadline=None: {
+        "success": True, "result": {"id": 99}
+    })
+    assert fb.add("magnet:?xt=urn:btih:" + "a" * 40) is True
+    assert fb.last_job_id == "99"
+
+    # 5. TorBox consumes _owned_torrents() generator while probe deadline is active.
+    tb = TorBox(TorBoxConfig(api_token="tok", save_path=str(tmp_path)))
+    seen_deadlines = []
+
+    def _gen_torrents():
+        seen_deadlines.append(tb._get_probe_deadline())
+        yield ("88", {"name": "Chrono.chd", "hash": "7" * 40, "download_state": "downloading",
+                      "download_finished": False, "download_present": False, "progress": 0.5,
+                      "download_speed": 1000, "size": 2000, "eta": 1}, {})
+
+    monkeypatch.setattr(tb, "_owned_torrents", _gen_torrents)
+    dl = _time.monotonic() + 1.5
+    assert "torbox:88" in tb.progress(deadline=dl)
+    assert seen_deadlines == [dl]
+
+    # 6. MDM CLI preserves tag and speed, and correlates mdm-tag:<tag> queue rows.
+    mdm = MdmTorrentClient(MdmTorrentConfig(mode="cli", save_path=str(tmp_path), data_dir=str(tmp_path)))
+    mdm._ledger.upsert("mdm-tag:abc123", {
+        "id": "mdm-tag:abc123", "tag": "abc123", "name": "Metroid Zero Mission.gba",
+        "status": "downloading", "size": 10_000_000, "downloaded": 5_000_000, "speed": 1_234_567,
+    })
+    mdm_prog = mdm.progress()
+    assert mdm_prog["mdm-tag:abc123"]["tags"] == ["abc123"]
+    assert mdm_prog["mdm-tag:abc123"]["speed"] == 1_234_567
+
+    # 7. BuiltinNzbClient reads worker status="error" and error message with secret redaction.
+    nzb = nntp.BuiltinNzbClient(nntp.BuiltinNzbConfig(host="news.example", save_path=str(tmp_path)))
+    nzb._ledger.upsert("nntp-err", {
+        "id": "nntp-err", "name": "F-Zero.sfc", "status": "error",
+        "error": "GET https://u:TOPSECRET@news.example/nzb?apikey=SECRET failed",
+        "size": 1000, "downloaded": 100,
+    })
+    nzb_prog = nzb.progress()
+    assert nzb_prog["nntp-err"]["dl_state"] == "error"
+    assert "SECRET" not in nzb_prog["nntp-err"]["dl_detail"]
+
+    # 8. _UsenetJobs.monitor_jobs propagates RuntimeError so offline clients show ok=False.
+    sab = SABnzbd(SabConfig(base_url="http://sab.local", api_key="k"))
+    monkeypatch.setattr(sab, "_jobs", lambda deadline: (_ for _ in ()).throw(RuntimeError("sab offline")))
+    with pytest.raises(RuntimeError):
+        sab.monitor_jobs()
+
+    # 9. Single-client poll enforces outer deadline even if active_downloads() ignores deadline.
+    release = _th.Event()
+
+    class _SlowSingleClient:
+        romarr_id = "qnap-1"
+        romarr_name = "QNAP"
+        romarr_type = "qnap"
+        protocol = "torrent"
+        configured = True
+
+        def active_downloads(self):
+            release.wait(timeout=5.0)
+            return []
+
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "slow.json"), "ROMARR_API_KEY": "k"})
+    svc.clients = [_SlowSingleClient()]
+    monkeypatch.setattr(dm, "_POLL_BUDGET_S", 0.15)
+    t0 = _time.monotonic()
+    try:
+        snap = dm.monitor_snapshot(svc, force=True)
+        elapsed = _time.monotonic() - t0
+        assert elapsed < 1.0
+        assert snap["clients"][0]["ok"] is False
+        assert snap["clients"][0]["error"] == "timed out"
+    finally:
+        release.set()

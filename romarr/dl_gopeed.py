@@ -331,7 +331,7 @@ class Gopeed:
         """Rich per-task progress for the dashboard monitor, inside `deadline`."""
         if deadline is None:
             deadline = time.monotonic() + 2
-        return self._unfinished(deadline)
+        return self._unfinished(deadline, strict=True)
 
     def failed_jobs(self) -> list[dict]:
         """Tasks Gopeed stopped with an error.

@@ -11187,11 +11187,27 @@ function mountDownloadMonitor(hostEl,{current,compact=false}={}){
   if(RENDER._dlMonitorTimer){clearInterval(RENDER._dlMonitorTimer);RENDER._dlMonitorTimer=null;}
   let selectedClient='';
   let paused=false;
+  let stale=false;
   let inFlight=false;
   let lastSnap=null;
 
   const paint=snap=>{
     if(!hostEl.isConnected||(current&&!current())) return;
+    const prevFocus=document.activeElement;
+    let focusKey=null;
+    if(prevFocus&&hostEl.contains(prevFocus)){
+      if(prevFocus.id) focusKey={id:prevFocus.id};
+      else if(prevFocus.dataset&&prevFocus.dataset.dlmClient!==undefined) focusKey={client:prevFocus.dataset.dlmClient};
+    }
+    const restoreFocus=()=>{
+      if(!focusKey||!hostEl.isConnected) return;
+      let target=null;
+      if(focusKey.id) target=hostEl.querySelector('#'+focusKey.id);
+      else if(focusKey.client!==undefined){
+        target=Array.from(hostEl.querySelectorAll('[data-dlm-client]')).find(b=>b.dataset.dlmClient===focusKey.client)||null;
+      }
+      if(target&&typeof target.focus==='function') target.focus({preventScroll:true});
+    };
     lastSnap=snap;
     updateTopDlPill(snap);
     if(!snap||snap.enabled===false){hostEl.hidden=true;return;}
@@ -11214,6 +11230,7 @@ function mountDownloadMonitor(hostEl,{current,compact=false}={}){
       hostEl.innerHTML=`<div class="dlm-head" style="margin-bottom:${clientPills?'6px':'0'}">
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
           <strong>Live Downloaders</strong>
+          ${stale?'<span class="pill" role="status"><span class="dot warn"></span>Stale \u00b7 Reconnecting</span>':''}
           <span class="pill">${s.active_count||0} active</span>
           ${s.total_speed>0?`<span class="pill">${esc(dlmFmtSpeed(s.total_speed))}</span>`:''}
           ${Number.isFinite(s.overall_progress)?`<span class="pill">${s.overall_progress.toFixed(1)}% overall</span>`:''}
@@ -11221,6 +11238,7 @@ function mountDownloadMonitor(hostEl,{current,compact=false}={}){
         </div>
         <a class="btn ghost" href="#status">Open Dashboard Monitor</a>
       </div>${clientPills?`<div class="dlm-clients" style="margin:0">${clientPills}</div>`:''}`;
+      restoreFocus();
       return;
     }
 
@@ -11268,10 +11286,12 @@ function mountDownloadMonitor(hostEl,{current,compact=false}={}){
       ?'All configured downloaders are idle. Active transfers from qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, JDownloader, Aria2, TorBox, ROM Hub, Direct HTTP, and other configured clients will appear here live.'
       :'No download clients configured yet. Add one under <a href="#clients">Settings \u2192 Download Clients</a>.'}</p>`;
 
+    const statusDot=stale?'warn':(paused?'':'up');
+    const statusLabel=stale?'Stale \u00b7 Reconnecting':(paused?'Paused':'Live');
     hostEl.innerHTML=`<div class="dlm-head">
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
         <h2>Download Monitor</h2>
-        <span class="pill" role="status"><span class="dot ${paused?'':'up'}"></span>${paused?'Paused':'Live'}</span>
+        <span class="pill" role="status"><span class="dot ${statusDot}"></span>${statusLabel}</span>
       </div>
       <div class="dlm-head-actions">
         <button type="button" class="btn ghost" id="dlm-toggle">${paused?'Resume Live':'Pause Live'}</button>
@@ -11296,6 +11316,7 @@ function mountDownloadMonitor(hostEl,{current,compact=false}={}){
     hostEl.querySelectorAll('[data-dlm-client]').forEach(btn=>{
       btn.onclick=()=>{selectedClient=btn.dataset.dlmClient||''; paint(lastSnap);};
     });
+    restoreFocus();
   };
 
   const fetchSnap=async(force=false)=>{
@@ -11303,25 +11324,29 @@ function mountDownloadMonitor(hostEl,{current,compact=false}={}){
     inFlight=true;
     try{
       const snap=await j('/api/v1/downloads/monitor'+(force?'?refresh=1':''),undefined,true);
+      stale=false;
       paint(snap);
     }catch(_){
-      if(!lastSnap&&hostEl.isConnected&&(!current||current())){
-        hostEl.innerHTML='<div class="dlm-head"><h2>Download Monitor</h2><button type="button" class="btn ghost" id="dlm-retry">Try Again</button></div><p class="help">Could not read live download progress.</p>';
-        const rt=hostEl.querySelector('#dlm-retry');
-        if(rt) rt.onclick=()=>fetchSnap(true);
+      if(hostEl.isConnected&&(!current||current())){
+        if(lastSnap){
+          stale=true;
+          paint(lastSnap);
+        }else{
+          hostEl.innerHTML='<div class="dlm-head"><h2>Download Monitor</h2><button type="button" class="btn ghost" id="dlm-retry">Try Again</button></div><p class="help">Could not read live download progress.</p>';
+          const rt=hostEl.querySelector('#dlm-retry');
+          if(rt) rt.onclick=()=>fetchSnap(true);
+        }
       }
     }finally{inFlight=false;}
   };
 
   fetchSnap(false);
-  if(!compact){
-    RENDER._dlMonitorTimer=setInterval(()=>{
-      if(!hostEl.isConnected||(current&&!current())){
-        clearInterval(RENDER._dlMonitorTimer); RENDER._dlMonitorTimer=null; return;
-      }
-      if(!paused) fetchSnap(false);
-    },4000);
-  }
+  RENDER._dlMonitorTimer=setInterval(()=>{
+    if(!hostEl.isConnected||(current&&!current())){
+      clearInterval(RENDER._dlMonitorTimer); RENDER._dlMonitorTimer=null; return;
+    }
+    if(!paused) fetchSnap(false);
+  },4000);
 }
 
 // What a download client says about a row, where its state alone would not.

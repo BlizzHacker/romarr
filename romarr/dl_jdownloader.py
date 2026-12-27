@@ -483,7 +483,7 @@ class JDownloader:
         """Rich per-job progress for the dashboard monitor, inside `deadline`."""
         if deadline is None:
             deadline = time.monotonic() + 2
-        return self._ours_unfinished(deadline)
+        return self._ours_unfinished(deadline, strict=True)
 
     def failed_jobs(self) -> list[dict]:
         """Jobs whose every link JDownloader checked and found offline.

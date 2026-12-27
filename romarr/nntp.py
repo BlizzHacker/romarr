@@ -1501,15 +1501,19 @@ class BuiltinNzbClient:
 
     def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
         """Per-job progress from the NNTP ledger for the queue and dashboard monitor."""
+        from .downloaders import _without_url_secrets
+
         out: dict[str, dict] = {}
+        state_map = {"queued": "queuedDL", "downloading": "downloading", "error": "error", "failed": "error"}
         for row in self._ledger.rows():
             status = str(row.get("status") or "")
-            if status not in ("queued", "downloading", "failed"):
+            dl_state = state_map.get(status)
+            if not dl_state:
                 continue
             size = int(row.get("size") or 0)
             done = int(row.get("downloaded") or 0)
             pct = round(max(0.0, min(100.0, (done / size) * 100.0)), 1) if size > 0 else 0.0
-            dl_state = {"queued": "queuedDL", "downloading": "downloading", "failed": "error"}[status]
+            raw_err = str(row.get("error") or row.get("detail") or "") if dl_state == "error" else ""
             out[str(row["id"])] = {
                 "name": str(row.get("name") or "")[:240],
                 "progress": pct,
@@ -1518,7 +1522,7 @@ class BuiltinNzbClient:
                 "size": size if size > 0 else None,
                 "downloaded": done if size > 0 else None,
                 "dl_state": dl_state,
-                "dl_detail": str(row.get("detail") or "")[:300] if status == "failed" else "",
+                "dl_detail": _without_url_secrets(raw_err)[:300] if raw_err else "",
             }
         return out
 
