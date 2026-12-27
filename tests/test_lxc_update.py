@@ -391,7 +391,8 @@ def test_lxc_prepare_reads_rom_hub_pin_from_locks_and_falls_back_to_dockerfile(t
     (empty / "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
     assert lxc_update._rom_hub_pin(empty) is None
 
-    # 4. _prepare checks out locks/alpine-runtime.in when present and passes its pin to pip.
+    # 4. _prepare checks out locks/alpine-runtime.in when present and passes its pin to pip on Python 3.12+.
+    monkeypatch.setattr(lxc_update.sys, "version_info", (3, 12, 0))
     rev = "a" * 40
     for case_name, has_lock in (("modern", True), ("legacy", False)):
         txn = tmp_path / f"txn-{case_name}"
@@ -436,6 +437,41 @@ def test_lxc_prepare_reads_rom_hub_pin_from_locks_and_falls_back_to_dockerfile(t
             assert pin in pip_cmd
         else:
             assert f"rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/{legacy_sha}.tar.gz" in pip_cmd
+
+
+def test_lxc_prepare_omits_rom_hub_on_python_311(tmp_path, monkeypatch):
+    """On supported Python 3.11, _prepare skips ROM Hub without requiring a pin."""
+    monkeypatch.setattr(lxc_update.sys, "version_info", (3, 11, 9))
+    rev = "b" * 40
+    txn = tmp_path / "txn-py311"
+    txn.mkdir()
+    commands = []
+
+    def fake_run(*args, cwd=None, timeout=None):
+        commands.append(args)
+        if args[:2] == ("git", "rev-parse"):
+            return rev
+        if args[:2] == ("git", "ls-tree"):
+            return "\n".join([
+                "100644 blob 111\tromarr/auth.py",
+                "100644 blob 222\trequirements.txt",
+                "100644 blob 333\tDockerfile",
+            ])
+        if args[:2] == ("git", "checkout"):
+            src = Path(cwd)
+            (src / "romarr").mkdir(parents=True, exist_ok=True)
+            (src / "romarr" / "auth.py").write_text("# auth\n", encoding="utf-8")
+            (src / "requirements.txt").write_text("requests\n", encoding="utf-8")
+            (src / "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
+            return ""
+        if args[:2] == ("git", "show"):
+            return "2026-12-26T00:00:00Z"
+        return ""
+
+    monkeypatch.setattr(lxc_update, "_run", fake_run)
+    lxc_update._prepare(txn, lxc_update.Target("stable", "v1.31.2", rev))
+    pip_cmd = next(c for c in commands if len(c) > 4 and c[2] == "pip")
+    assert not any("rom-hub" in arg for arg in pip_cmd)
 
 
 def test_proxmox_scripts_read_rom_hub_pin_from_locks_alpine_runtime():

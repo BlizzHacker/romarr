@@ -33,15 +33,34 @@ function update_script() {
   fi
 
   if check_for_gh_release "romarr" "BlizzHacker/romarr"; then
+    local backup_dir=""
+    backup_dir=$(mktemp -d)
+    restore_romarr() {
+      local reason="$1"
+      if [[ -n "$backup_dir" && -d "${backup_dir}/romarr" ]]; then
+        rm -rf /opt/romarr
+        mv "${backup_dir}/romarr" /opt/romarr
+        if [[ -f "${backup_dir}/.romarr" ]]; then
+          mv "${backup_dir}/.romarr" ~/.romarr
+        fi
+      fi
+      rm -rf "$backup_dir"
+      systemctl start romarr 2>/dev/null || true
+      msg_error "$reason"
+      exit 1
+    }
+
     msg_info "Stopping Service"
     systemctl stop romarr
     msg_ok "Stopped Service"
+
+    cp -a /opt/romarr "${backup_dir}/romarr"
+    [[ -f ~/.romarr ]] && cp -a ~/.romarr "${backup_dir}/.romarr"
 
     CLEAN_INSTALL=1 fetch_and_deploy_gh_release "romarr" "BlizzHacker/romarr" "tarball"
     PYTHON_VERSION="3.13" setup_uv
 
     msg_info "Updating ROMarr"
-    $STD uv venv --python 3.13 /opt/romarr/.venv
     ROM_HUB_SPEC=""
     for pin_file in /opt/romarr/locks/alpine-runtime.in /opt/romarr/Dockerfile; do
       [[ -f "$pin_file" ]] || continue
@@ -49,13 +68,16 @@ function update_script() {
       [[ -n "$ROM_HUB_SPEC" ]] && break
     done
     if [[ -z "$ROM_HUB_SPEC" ]]; then
-      msg_error "Could not find a supported ROM Hub pin in locks/alpine-runtime.in or Dockerfile."
-      exit 1
+      restore_romarr "Could not find a supported ROM Hub pin in locks/alpine-runtime.in or Dockerfile; restored previous ROMarr build."
     fi
-    $STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt "$ROM_HUB_SPEC"
+    if ! $STD uv venv --python 3.13 /opt/romarr/.venv \
+      || ! $STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt "$ROM_HUB_SPEC"; then
+      restore_romarr "Dependency update failed; restored previous ROMarr build."
+    fi
     cat <<EOF >/opt/romarr/romarr/_version.py
 __version__ = "$(cat ~/.romarr)"
 EOF
+    rm -rf "$backup_dir"
     msg_ok "Updated ROMarr"
 
     msg_info "Starting Service"
