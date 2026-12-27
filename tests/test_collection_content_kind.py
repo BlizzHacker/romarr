@@ -96,3 +96,15 @@ def test_catalog_folder_platform_evidence(folder, slug):
 def test_unknown_folder_is_not_evidence(folder):
     item = release(f"./No-Intro/{folder}/Fixture Game.zip")
     assert "no platform evidence" in judge(item, "Fixture Game", resolve("gb")).verdict
+
+
+def test_no_intro_darkwing_duck_ranking():
+    folders = ["Nintendo - Game Boy Advance", "Nintendo - Game Boy", "Nintendo - Mystery"]
+    title = "Darkwing Duck (USA).zip"
+    ranked = []
+    for folder in folders:
+        item = release(f"./No-Intro/{folder}/{title}", title)
+        result = judge(item, "Darkwing Duck", resolve("gb"))
+        if result.accepted:
+            ranked.append((result.points, folder))
+    assert [name for _, name in sorted(ranked, reverse=True)] == ["Nintendo - Game Boy"]

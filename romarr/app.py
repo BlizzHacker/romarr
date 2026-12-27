@@ -19459,7 +19459,9 @@ def make_handler(service: ROMarr):
             return self._gate(self._get)
 
         def do_POST(self):
-            if urlparse(self.path).path == "/api/v1/mcp" and not getattr(service, "ios_local", False):
+            if urlparse(self.path).path == "/api/v1/mcp":
+                if getattr(service, "ios_local", False):
+                    return self._gate(self._post)
                 from . import mcp
                 # MCP always checks an explicit API header, even with REST auth disabled.
                 if service.account_inbox is not None:
