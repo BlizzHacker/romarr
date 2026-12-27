@@ -1467,9 +1467,10 @@ def judge(release: Release, wanted: str,
     content_refusal = collection_content_refusal(release)
     if content_refusal:
         return Judgement(-1200, verdict=content_refusal)
-    if blocklist is not None and release in blocklist:
+    blocked_for = platform.slug if platform else ""
+    if blocklist is not None and blocklist.refuses(release, blocked_for):
         return Judgement(-2000,
-                         verdict=f"blocklisted: {blocklist.reason_for(release)}")
+                         verdict=f"blocklisted: {blocklist.reason_for(release, blocked_for)}")
     executable = executable_refusal(release.title, platform.slug if platform else "")
     if executable:
         return Judgement(-1500, verdict=executable)

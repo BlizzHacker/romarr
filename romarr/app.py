@@ -153,7 +153,8 @@ from .notify import (ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
                      failed, grabbed, import_digest, imported,
                      FIELD_HELP, FIELD_LABELS, send_test,
                      update_available)
-from .profiles import Blocklist, ReleaseProfile, release_id, scoped_path
+from .profiles import (Blocklist, ReleaseProfile, platform_block_id, release_id,
+                       scoped_path)
 from .upgrade import MANUAL_EXTENSIONS, is_upgrade, normalise_tag, scan as scan_directory
 from .metadata import (Metadata, calendar as metadata_calendar,
                        igdb_alternative_titles_for, igdb_catalog_config,
@@ -6150,7 +6151,7 @@ class ROMarr:
                         return {"error": "this download was imported or removed; "
                                          "refresh the queue"}
                     item.import_intent = intent
-                    item.state = "grabbed"
+                    item.import_again()
                     item.detail = "Import selection saved; source download will be retained"
                     item.import_preview = preview
                 self.store.save()
@@ -6194,7 +6195,7 @@ class ROMarr:
                 item = self.store.queue_row(item.id)
                 if item is None:
                     return {"ok": False, "error": "no such queue item"}
-                item.state = "grabbed"
+                item.import_again()
                 self.store.save()
             return {"ok": True, "import_retry": True}
         if action == "retry":
@@ -6343,7 +6344,7 @@ class ROMarr:
         with self.store._lock:
             rows = [row for row in self.queue if self._is_failed_import(row)]
             for row in rows:
-                row.state = "grabbed"
+                row.import_again()
             if rows:
                 self.store.save()
         return len(rows)
@@ -8079,12 +8080,14 @@ class ROMarr:
     def block_id(self, entry_id: str, *, title: str = "", indexer: str = "",
                  size: int = 0, reason: str = "", game: str = "",
                  platform: str = "", download_client: str = "",
-                 download_id: str = "", manual: bool = False) -> dict:
+                 download_id: str = "", manual: bool = False,
+                 release_id: str = "", failure_scope: str = "") -> dict:
         """Block one release identity, for callers holding a queue row."""
         entry = self.blocklist.add_entry(
             entry_id, title=title, indexer=indexer, size=size, reason=reason,
             game=game, platform=platform, download_client=download_client,
             download_id=download_id, manual=manual,
+            release_id=release_id, failure_scope=failure_scope,
         )
         self.store.put_item("blocklist", entry)
         return entry
@@ -8150,12 +8153,15 @@ class ROMarr:
         if not self._keeps_seeding(row):
             self._remove_dead_from_client(row)
         block_as = f"{row.release_id}#{scope}" if scope else row.release_id
+        if row.failure_platform:
+            block_as = platform_block_id(block_as, row.failure_platform)
         self.block_id(block_as, title=row.release,
                       indexer=row.indexer, size=row.size,
                       reason=reason, game=row.game, platform=row.platform,
                       download_client=row.download_client,
                       download_id=row.download_id,
-                      manual=bool(getattr(row, "manual", False)))
+                      manual=bool(getattr(row, "manual", False)),
+                      release_id=row.release_id, failure_scope=scope)
         row.blocklisted = True
         self.store.record(Event(kind="ignored", game=row.game,
                                 platform=row.platform, release=row.release,
@@ -8582,7 +8588,7 @@ class ROMarr:
 
         Returns ``(client_id, download_id, is_completed)`` or ``("", "", False)``.
         """
-        entry_id = str(entry.get("id") or "").strip().lower()
+        entry_id = str(entry.get("release_id") or entry.get("id") or "").strip().lower()
         btih = entry_id[5:] if entry_id.startswith("btih:") else ""
         wanted_id = str(entry.get("download_id") or "").strip().lower()
         wanted_title = str(entry.get("title") or "").strip().casefold()
@@ -8648,6 +8654,9 @@ class ROMarr:
             title = str(entry.get("title") or "").strip()
             game = str(entry.get("game") or title).strip()
             platform = str(entry.get("platform") or "").strip()
+            # A row is known by its release, not by a block narrowed to one
+            # file or platform of it.
+            blocked_release = str(entry.get("release_id") or entry_id)
             client_id, dl_id, is_completed = self._find_client_download_for_block(entry)
             if client_id and dl_id:
                 with self.store._lock:
@@ -8658,9 +8667,11 @@ class ROMarr:
                     # A failed row that was kept in the queue runs again for its own client.
                     restored = False
                     for q in self.queue:
-                        if q.state == "failed" and _same_job(q):
+                        if q.state in ("failed", "import-failed") and _same_job(q):
                             q.state, q.detail, q.at = "grabbed", "re-queued after unblock", now_iso()
-                            q.waited_at = q.failure_scope = ""
+                            q.waited_at = q.failure_platform = ""
+                            # Still the same one file of a collection, if it was one.
+                            q.failure_scope = str(entry.get("failure_scope") or "")
                             q.release_fault = q.blocklisted = False
                             if not q.download_client:
                                 q.download_client = client_id
@@ -8669,7 +8680,7 @@ class ROMarr:
                         self.store.save()
                     already = any(
                         _same_job(q)
-                        or (q.release_id and q.release_id == str(entry_id)
+                        or (q.release_id and q.release_id == blocked_release
                             and q.state in ("queued", "grabbed", "import-review"))
                         for q in self.queue
                     )
@@ -8683,9 +8694,10 @@ class ROMarr:
                         detail="re-queued after unblock",
                         indexer=str(entry.get("indexer") or ""),
                         size=int(entry.get("size") or 0),
-                        release_id=str(entry_id),
+                        release_id=blocked_release,
                         download_client=client_id,
                         download_id=dl_id,
+                        failure_scope=str(entry.get("failure_scope") or ""),
                         manual=bool(entry.get("manual", False)),
                     ))
                 requeued = True
@@ -17561,7 +17573,7 @@ class ROMarr:
                 for item in self.queue:
                     if item.state == "import-failed" or (
                             item.state == "import-review" and item.detail.startswith(ALREADY_THERE)):
-                        item.state = "grabbed"
+                        item.import_again()
             self.store.save()
         def notify(message: Message):
             if messages is not None and message.event in (ON_FAILURE, ON_BAD_DUMP):
@@ -18041,6 +18053,13 @@ class ROMarr:
                              for o in outcomes if o.ok} - {""}
                     if notes:
                         queue_item.detail = "; ".join(sorted(notes))
+                if not all_ok and all(getattr(o, "no_rom", False) for o in outcomes):
+                    # It downloaded and was read, and holds nothing for this
+                    # platform. Left unblamed, the next search takes the same
+                    # release again, for the same end.
+                    queue_item.release_fault = queue_item.download_complete = True
+                    queue_item.failure_platform = platform.slug
+                    queue_item.detail = str(outcomes[0].reason)
                 in_the_way = next((str(o.reason) for o in outcomes
                                    if not o.ok and str(o.reason).startswith(ALREADY_THERE)), "")
                 if (in_the_way and platform.slug in PACKAGE_PLATFORMS and not queue_item.manual

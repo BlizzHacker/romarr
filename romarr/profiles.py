@@ -486,18 +486,28 @@ def release_id(release) -> str:
             f"{getattr(release, 'size', 0)}").lower()
 
 
-def blocklist_ids(release) -> tuple[str, ...]:
-    """Every blocklist identity that refuses `release`.
+def platform_block_id(entry_id: str, platform: str) -> str:
+    """The blocklist identity of a release refused for one platform only."""
+    return f"{entry_id}@platform:{platform}"
+
+
+def blocklist_ids(release, platform: str = "") -> tuple[str, ...]:
+    """Every blocklist identity that refuses `release` for `platform`.
 
     The release itself, and for one file picked out of a collection torrent
     that file alone: a collection that turned out not to hold one game is
-    blocked for that game, not for every other game it does hold.
+    blocked for that game, not for every other game it does hold. With a
+    `platform` slug, also each of those for that platform alone: a release, or
+    one file of a collection, that held nothing for it.
     """
     base = release_id(release)
     path = (getattr(release, "torrent_file_path", "")
             if getattr(release, "file_selection_required", False) else "")
     scope = scoped_path(path)
-    return (base, f"{base}#{scope}") if scope else (base,)
+    ids = (base, f"{base}#{scope}") if scope else (base,)
+    if platform:
+        ids += tuple(platform_block_id(ident, platform) for ident in ids)
+    return ids
 
 
 def scoped_path(path: str) -> str:
@@ -525,7 +535,8 @@ class Blocklist:
     def add_entry(self, entry_id: str, *, title: str = "", indexer: str = "",
                   size: int = 0, reason: str = "", game: str = "",
                   platform: str = "", download_client: str = "",
-                  download_id: str = "", manual: bool = False) -> dict:
+                  download_id: str = "", manual: bool = False,
+                  release_id: str = "", failure_scope: str = "") -> dict:
         """Block an identity rather than a release object.
 
         A dead download is retired long after the `Release` that started it
@@ -534,6 +545,10 @@ class Blocklist:
         matches exactly the same thing a later search will compute, which
         recomputing from a reconstructed object would not: an id taken from
         an infohash cannot be rebuilt out of a title and a size.
+
+        `release_id` and `failure_scope` say which release, and which file of
+        it, an id narrowed to a file or a platform was made from, so lifting
+        the block can bring back the download it belongs to.
         """
         entry = {
             "id": str(entry_id),
@@ -553,6 +568,10 @@ class Blocklist:
             entry["download_id"] = download_id
         if manual:
             entry["manual"] = True
+        if release_id and release_id != entry["id"]:
+            entry["release_id"] = release_id
+        if failure_scope:
+            entry["failure_scope"] = failure_scope
         self._entries[entry["id"]] = entry
         return entry
 
@@ -563,15 +582,19 @@ class Blocklist:
     def remove(self, entry_id: str) -> bool:
         return self._entries.pop(str(entry_id), None) is not None
 
-    def reason_for(self, release) -> str:
-        for ident in blocklist_ids(release):
+    def reason_for(self, release, platform: str = "") -> str:
+        for ident in blocklist_ids(release, platform):
             entry = self._entries.get(ident)
             if entry:
                 return entry["reason"]
         return ""
 
+    def refuses(self, release, platform: str = "") -> bool:
+        """Whether `release` is blocked outright, or for this platform."""
+        return any(ident in self._entries for ident in blocklist_ids(release, platform))
+
     def __contains__(self, release) -> bool:
-        return any(ident in self._entries for ident in blocklist_ids(release))
+        return self.refuses(release)
 
     def as_items(self) -> list[dict]:
         return sorted(self._entries.values(),

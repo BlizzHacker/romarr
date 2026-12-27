@@ -5358,7 +5358,7 @@ class Blackhole:
         for entry in entries:
             if entry.name.startswith("."):
                 continue
-            if entry.suffix.lower() in _IN_PROGRESS:
+            if entry.suffix.lower() in IN_PROGRESS_SUFFIXES:
                 continue
             try:
                 if entry.stat().st_mtime > cutoff:
@@ -5373,7 +5373,7 @@ class Blackhole:
 
 #: Suffixes every torrent and usenet client uses for a file it is still
 #: writing. Present so a settle window that is too short does not import one.
-_IN_PROGRESS = {".part", ".partial", ".!qb", ".tmp", ".crdownload", ".bts"}
+IN_PROGRESS_SUFFIXES = {".part", ".partial", ".!qb", ".tmp", ".crdownload", ".bts"}
 
 
 def _safe_stem(name: str) -> str:

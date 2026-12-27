@@ -59,6 +59,29 @@ def is_archive_name(name):
     """Recognize complete archive extensions, including compressed TAR names."""
     return str(name).lower().endswith(ARCHIVE_SUFFIXES)
 
+
+#: A volume of a split archive: `.001`, `.r00` or `.z01`.
+_SPLIT_VOLUME = re.compile(r"\.(?:\d{3}|[r-z]\d{2})$", re.IGNORECASE)
+
+
+def _unread_name(name: str, *, unpacked: bool = False) -> bool:
+    """Whether a file's name says its contents are not known yet.
+
+    An archive nobody opened, one volume of an incomplete set, or a file its
+    client is still writing may each hold the ROM. A member `unpacked` from an
+    archive is complete whatever it is called, but `game.zip.partial` is still
+    an archive nobody opened.
+    """
+    from .downloaders import IN_PROGRESS_SUFFIXES
+
+    path = PurePosixPath(name)
+    if path.suffix.lower() in IN_PROGRESS_SUFFIXES:
+        if not unpacked:
+            return True
+        name = path.stem
+    return is_archive_name(name) or _SPLIT_VOLUME.search(name) is not None
+
+
 #: Handled by the standard library, with no tool to install.
 _STDLIB_ARCHIVES = (".zip",)
 
@@ -352,6 +375,9 @@ class ImportResult:
     import_method: str = ""
     fallback_reason: str = ""
     sha1: str = ""
+    #: The download was read and holds files, none of them for this platform.
+    #: That is the release's doing, unlike a missing path or a full disc.
+    no_rom: bool = False
 
 
 def is_safe_name(name: str, root: Path) -> bool:
@@ -2247,7 +2273,11 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
     if not chosen_sets:
         return [ImportResult(
             False, None,
-            f"no {platform.name} ROM among {len(candidates)} file(s)")]
+            f"no {platform.name} ROM among {len(candidates)} file(s)",
+            # A file whose contents are not known does not blame the release.
+            no_rom=bool(candidates) and not any(
+                _unread_name(str(name), unpacked=_came_from_archive(source, (name,)))
+                for name in candidates))]
 
     # Optional request-aware gate: deliberately NOT activated by scheduled
     # imports until app.py binds it to a durable queue/source identity. Manual

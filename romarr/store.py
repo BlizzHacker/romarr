@@ -223,6 +223,10 @@ class QueueItem:
     # The one collection file a client said is missing, kept on the row so
     # retiring it after a restart still blocks only that file.
     failure_scope: str = ""
+    # The platform a finished download held no ROM for. A DS game grabbed for
+    # a GBA request is a good release of the wrong game, so it is blocked for
+    # the platform that refused it and stays available to the other.
+    failure_platform: str = ""
     retained_torrent_hash: str = ""
     import_preview: dict = field(default_factory=dict)
     import_intent: dict = field(default_factory=dict)
@@ -250,6 +254,18 @@ class QueueItem:
 
     def __post_init__(self) -> None:
         self.id = str(self.id or "") or uuid.uuid4().hex
+
+    def import_again(self) -> None:
+        """Hand the row back to the import sweep, without the last answer.
+
+        That the download held no ROM for the platform is what one attempt
+        found. The next one decides again, and may fail for a reason that is
+        not the release's.
+        """
+        self.state = "grabbed"
+        if self.failure_platform:
+            self.release_fault = self.download_complete = False
+            self.failure_platform = ""
 
 
 @dataclass
