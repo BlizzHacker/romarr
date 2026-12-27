@@ -63,6 +63,24 @@ PLATFORM_CATEGORIES = {
     "ps3": (1080,), "ps4": (1180,), "psp": (1020,), "psvita": (1120,),
     "3ds": (1110,), "wiiu": (1130,), "xbox360": (1050, 1070),
 }
+#: The platform each Newznab console category names, for these and the
+#: platforms without packages. 1000 and 1090 (Other) name none, and neither do
+#: 1030 (Wii) and 1060 (WiiWare): indexers file GameCube releases there too,
+#: having no category for them.
+CATEGORY_PLATFORMS = {
+    **{category: slug for slug, ids in PLATFORM_CATEGORIES.items() for category in ids},
+    1010: "nds", 1040: "xbox",
+}
+
+
+def filed_under(categories) -> str:
+    """The one platform an indexer filed a release under, or "".
+
+    A tracker that maps one of its own categories to several of these has not
+    said which console it is, so more than one platform answers "" too.
+    """
+    named = {CATEGORY_PLATFORMS[c] for c in categories if c in CATEGORY_PLATFORMS}
+    return named.pop() if len(named) == 1 else ""
 
 BASE, UPDATE, DLC = "base", "update", "dlc"
 #: Every part a request may ask for, in display order.
