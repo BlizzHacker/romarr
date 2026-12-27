@@ -1785,6 +1785,14 @@ def judge(release: Release, wanted: str,
             if same_machine(found_plat.slug, platform.slug):
                 add(60, f"collection path names {platform.name}")
                 path_confirms_platform = True
+                if any(part.casefold() == "tosec" for part in folder_parts):
+                    # TOSEC dump flags are bracketed tags, never title substrings.
+                    if re.search(r"\[b[0-9]*\]", lowered):
+                        add(-40, "TOSEC bad dump")
+                    elif re.search(r"\[(?:h|o)[0-9]*\]", lowered):
+                        add(-20, "TOSEC hack or overdump")
+                    elif re.search(r"\[a[0-9]*\]", lowered):
+                        add(-5, "TOSEC alternate")
             else:
                 return Judgement(-300, verdict=f"collection path names another platform ({found_plat.slug})")
         else:

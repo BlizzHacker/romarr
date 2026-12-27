@@ -11363,7 +11363,7 @@ function queueDownload(i){
     else parts.push(i.eta==null?'ETA unknown':Math.ceil(i.eta/60)+' min left',((i.speed||0)/1048576).toFixed(1)+' MB/s');
   }else if(word) parts.push(word);
   else if(['grabbed','downloading','queued'].includes(i.state))
-    parts.push('Waiting for progress from '+esc(i.download_client||'the download client'));
+    parts.push('Waiting for progress from the download client');
   if(!parts.length) return '';
   const normState={queuedDL:'queued',pausedDL:'paused',checkingDL:'checking',downloading:'downloading',
     queuedPP:'unpacking',unpacking:'unpacking',downloaded:'completed',error:'error'}[i.dl_state]||'downloading';
