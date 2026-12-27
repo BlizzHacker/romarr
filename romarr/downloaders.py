@@ -1824,6 +1824,9 @@ class Transmission:
                       "rateDownload", "status", "totalSize", "haveValid"]
         body = self._call("torrent-get", {"fields": fields}, _deadline=deadline)
         if body.get("result") != "success":
+            if rich:
+                res = _without_url_secrets(str(body.get("result") or "unavailable"))[:120]
+                raise RuntimeError(f"Transmission RPC failed: {res}")
             return {}
         states = {0: "pausedDL", 1: "queuedDL", 2: "checkingDL", 3: "queuedDL",
                   4: "downloading", 5: "queuedUP", 6: "uploading"}
@@ -2130,8 +2133,14 @@ class Deluge:
         torrents = read()
         if torrents is None:
             if not self._ready(_deadline=deadline):
+                if rich:
+                    raise RuntimeError("Deluge authentication failed")
                 return {}
-            torrents = read() or {}
+            torrents = read()
+            if torrents is None:
+                if rich:
+                    raise RuntimeError("Deluge could not list torrents")
+                return {}
         category = (self._config.category or "").strip()
         out = {}
         for raw_hash, row in list(torrents.items())[:10000]:

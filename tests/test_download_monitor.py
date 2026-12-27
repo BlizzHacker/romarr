@@ -503,11 +503,32 @@ def test_monitor_hardening_rate_limit_stoppedup_cap_states_and_timeouts(tmp_path
     assert nzb_prog["nntp-err"]["dl_state"] == "error"
     assert "SECRET" not in nzb_prog["nntp-err"]["dl_detail"]
 
-    # 8. _UsenetJobs.monitor_jobs propagates RuntimeError so offline clients show ok=False.
+    # 8. _UsenetJobs and rich torrent monitor_jobs propagate failures while .progress() stays {}.
+    from romarr.downloaders import Deluge, DelugeConfig, Transmission, TransmissionConfig
+
     sab = SABnzbd(SabConfig(base_url="http://sab.local", api_key="k"))
     monkeypatch.setattr(sab, "_jobs", lambda deadline: (_ for _ in ()).throw(RuntimeError("sab offline")))
     with pytest.raises(RuntimeError):
         sab.monitor_jobs()
+
+    qb_bad = QBittorrent(QbitConfig(base_url="http://qbit.local:8080"))
+    monkeypatch.setattr(qb_bad, "login", lambda _deadline=None: False)
+    assert qb_bad.progress() == {}
+    with pytest.raises(RuntimeError):
+        qb_bad.monitor_jobs()
+
+    tr_bad = Transmission(TransmissionConfig(base_url="http://tr.local:9091"))
+    monkeypatch.setattr(tr_bad, "_call", lambda method, args, _deadline=None: {"result": "unauthorized"})
+    assert tr_bad.progress() == {}
+    with pytest.raises(RuntimeError):
+        tr_bad.monitor_jobs()
+
+    dl_bad = Deluge(DelugeConfig(base_url="http://dl.local:8112"))
+    monkeypatch.setattr(dl_bad, "_call", lambda method, params, _deadline=None: {"result": None})
+    monkeypatch.setattr(dl_bad, "_ready", lambda _deadline=None: False)
+    assert dl_bad.progress() == {}
+    with pytest.raises(RuntimeError):
+        dl_bad.monitor_jobs()
 
     # 9. Single-client poll enforces outer deadline even if active_downloads() ignores deadline.
     release = _th.Event()

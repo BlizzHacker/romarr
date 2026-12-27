@@ -1257,12 +1257,16 @@ class QBittorrent:
         if deadline is None:
             deadline = time.monotonic() + 2
         if not self._authed and not self.login(_deadline=deadline):
+            if rich:
+                raise RuntimeError("qBittorrent authentication failed")
             return {}
         response = self._get("torrents/info", params={"category": self._config.category},
                              _deadline=deadline, timeout=2)
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, list):
+            if rich:
+                raise RuntimeError("qBittorrent returned an unexpected response")
             return {}
         out = {}
         for row in payload[:10000]:
