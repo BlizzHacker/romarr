@@ -41,3 +41,11 @@ def test_only_enabled_acquisition_plugins_unlock_downloads(monkeypatch, capabili
     monkeypatch.setattr(hub, "_import", lambda: (None, object()))
     monkeypatch.setattr(hub, "_inspect_registry", lambda _: ({"fixture": plugin}, {}))
     assert hub.has_download_plugin() is expected
+
+
+def test_ios_standalone_stays_locked_even_with_existing_plugins(monkeypatch):
+    monkeypatch.setattr("romarr.app.hub.has_download_plugin", lambda: True)
+    local = SimpleNamespace(ios_local=True, downloads_disabled_by_policy=True)
+    assert ROMarr.downloads_allowed(local) is False
+    local.ios_local = False
+    assert ROMarr.downloads_allowed(local) is True

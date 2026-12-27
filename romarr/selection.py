@@ -515,6 +515,26 @@ class Release:
     play_url: str = ""
 
 
+def resolve_collection_folder(folder: str):
+    """Recognize catalog labels without loosening general platform matching."""
+    if folder.casefold() == "nintendo":
+        return None
+    direct = resolve(folder)
+    if direct is not None:
+        return direct
+    label = re.sub(r"^RA\s+-\s+", "", folder, flags=re.I)
+    label = re.sub(r"(?:\s+\([^()]*\))+$", "", label)
+    label = re.sub(
+        r"^(?:Nintendo|NEC|SNK|Bandai|Coleco|Mattel|GCE|Commodore|Microsoft|"
+        r"Panasonic|Sega|Sony|Atari)\s+-\s+", "", label, flags=re.I)
+    label = {"pc engine - turbografx-16": "pc engine",
+             "pc engine cd - turbografx-cd": "pc engine cd",
+             "mega-cd - sega cd": "segacd"}.get(label.casefold(), label)
+    if label.casefold() == "nintendo":
+        return None
+    return resolve(label) or resolve(re.sub(r"^(Nintendo|Sega) +", "", label, flags=re.I))
+
+
 def collection_content_kind(path: str) -> str:
     """Classify known collection media hierarchies, never words in a title.
 
@@ -1757,9 +1777,7 @@ def judge(release: Release, wanted: str,
         folder_parts = parts[:-1] if len(parts) > 1 else parts
         found_plat = None
         for folder in reversed(folder_parts):
-            if folder.lower() == "nintendo":
-                continue
-            p = resolve(folder)
+            p = resolve_collection_folder(folder)
             if p is not None:
                 found_plat = p
                 break
@@ -1767,6 +1785,14 @@ def judge(release: Release, wanted: str,
             if same_machine(found_plat.slug, platform.slug):
                 add(60, f"collection path names {platform.name}")
                 path_confirms_platform = True
+                if any(part.casefold() == "tosec" for part in folder_parts):
+                    # TOSEC dump flags are bracketed tags, never title substrings.
+                    if re.search(r"\[b[0-9]*\]", lowered):
+                        add(-40, "TOSEC bad dump")
+                    elif re.search(r"\[(?:h|o)[0-9]*\]", lowered):
+                        add(-20, "TOSEC hack or overdump")
+                    elif re.search(r"\[a[0-9]*\]", lowered):
+                        add(-5, "TOSEC alternate")
             else:
                 return Judgement(-300, verdict=f"collection path names another platform ({found_plat.slug})")
         else:

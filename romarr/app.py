@@ -1200,6 +1200,7 @@ class ROMarr:
         # collision that forced library_view() to be renamed.
         self.lite_profile = lite_install(e)
         self.initial_library_kind = initial_library_kind(e)
+        self.ios_local = e.get("ROMARR_IOS_LOCAL") == "1"
         self.app_store_mode = (
             str(e.get("ROMARR_APP_STORE_MODE", "")).strip().lower() in ("1", "true", "yes")
             or str(e.get("ROMARR_APPLE_STANDALONE", "")).strip().lower() in ("1", "true", "yes")
@@ -6585,6 +6586,8 @@ class ROMarr:
 
     def downloads_allowed(self) -> bool:
         """Built-in downloads are disabled on App Store builds unless a download plugin is installed."""
+        if getattr(self, "ios_local", False):
+            return False
         if not self.downloads_disabled_by_policy:
             return True
         return hub.has_download_plugin()
@@ -19338,6 +19341,12 @@ def make_handler(service: ROMarr):
             downloads end up answering strangers.
             """
             path = urlparse(self.path).path
+            if getattr(service, "ios_local", False) and path.startswith((
+                "/api/v1/hub/", "/api/v1/plugins/", "/api/v1/downloaders/",
+                "/api/v1/mcp", "/api/v1/mdm/", "/api/v1/download/",
+            )):
+                self.close_connection = True
+                return self._json(403, {"error": "Unavailable in iOS standalone mode."})
             is_upload = path.startswith("/api/v1/manualimport/upload/")
             if is_upload:
                 self.close_connection = True
@@ -19451,6 +19460,8 @@ def make_handler(service: ROMarr):
 
         def do_POST(self):
             if urlparse(self.path).path == "/api/v1/mcp":
+                if getattr(service, "ios_local", False):
+                    return self._gate(self._post)
                 from . import mcp
                 # MCP always checks an explicit API header, even with REST auth disabled.
                 if service.account_inbox is not None:
@@ -19589,7 +19600,7 @@ def make_handler(service: ROMarr):
                     ui_page(
                         downloads_enabled=service.downloads_allowed(),
                         app_store_mode=service.app_store_mode,
-                        download_plugin_required=service.downloads_disabled_by_policy,
+                        download_plugin_required=service.downloads_disabled_by_policy and not service.ios_local,
                     ).encode("utf-8"),
                     "text/html; charset=utf-8",
                 )

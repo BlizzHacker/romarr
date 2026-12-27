@@ -46,7 +46,11 @@ struct ServerListView: View {
             } header: {
                 Text("Standalone (Full Local Server)")
             } footer: {
+                #if os(iOS)
+                Text("Manage your local library on this device. ROM Hub, plugins and media downloads are not available in standalone mode.")
+                #else
                 Text("Runs the full ROMarr server, ROM Hub, plugins, and downloaders directly on this device with local storage.")
+                #endif
             }
 
             if !store.profiles.isEmpty {

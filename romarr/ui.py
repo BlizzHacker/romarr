@@ -2137,7 +2137,7 @@ _DOWNLOAD_ONLY_NAV_GROUPS = frozenset({"Wanted"})
 _DOWNLOAD_ONLY_NAV_PAGES = frozenset({"queue", "blocklist", "indexers", "clients", "cloud"})
 
 
-def _nav_html(*, downloads_enabled: bool = True) -> str:
+def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False) -> str:
     """Render native category disclosures, subgroups, and canonical route links."""
     out = []
     for group, raw_items in NAV:
@@ -2148,6 +2148,8 @@ def _nav_html(*, downloads_enabled: bool = True) -> str:
             if downloads_enabled
             else [row for row in raw_items if row[0] not in _DOWNLOAD_ONLY_NAV_PAGES]
         )
+        if local_ios:
+            items = [row for row in items if row[0] != "hub"]
         if not items:
             continue
         ident = group.lower()
@@ -11360,6 +11362,8 @@ function queueDownload(i){
     if(word&&i.dl_state!=='downloading') parts.push(word);
     else parts.push(i.eta==null?'ETA unknown':Math.ceil(i.eta/60)+' min left',((i.speed||0)/1048576).toFixed(1)+' MB/s');
   }else if(word) parts.push(word);
+  else if(['grabbed','downloading','queued'].includes(i.state))
+    parts.push('Waiting for progress from the download client');
   if(!parts.length) return '';
   const normState={queuedDL:'queued',pausedDL:'paused',checkingDL:'checking',downloading:'downloading',
     queuedPP:'unpacking',unpacking:'unpacking',downloaded:'completed',error:'error'}[i.dl_state]||'downloading';
@@ -11390,7 +11394,7 @@ RENDER.queue=async()=>{
       ${done?`<button class="btn ghost" id="q-cleardone">Clear ${done} imported</button>`:''}
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div><div id="bulk-search"></div>`+(d.items.length?`<table><thead><tr><th>Game</th>
-    <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
+    <th>Platform</th><th>Release</th><th>Seeders</th><th>State / Progress</th><th></th></tr></thead><tbody>
     ${d.items.map(i=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
       <td>${esc(i.release||'—')}</td><td>${i.seeders||'—'}</td>
       <td><span class="pill ${esc(i.state)}">${esc(i.state)}</span>
@@ -20655,7 +20659,7 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
 <input id="sidebar-native-toggle" type="checkbox" aria-label="Toggle navigation" aria-controls="rail">
 <nav id="rail" aria-label="Main navigation"><div id="brand">{BRAND_ICON_SVG}ROM<span>arr</span></div>
 <button id="sidebar-close" type="button" aria-label="Close navigation">×</button>
-<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled)}</div>
+<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled, local_ios=app_store_mode and not downloads_enabled and not download_plugin_required)}</div>
 {_theme_control_html()}</nav>
 <div id="sidebar-scrim" hidden></div>
 <label id="sidebar-native-scrim" for="sidebar-native-toggle" aria-hidden="true"></label>

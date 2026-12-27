@@ -74,3 +74,44 @@ def test_hub_adapter_carries_refusal_and_search_disables_grab(tmp_path, monkeypa
     assert "non-game" in " ".join(result["reasons"])
     assert not service.grab(items[0], "Fixture Game", "wiiu", manual=True)["ok"]
     assert not service.queue
+
+@pytest.mark.parametrize("folder,slug", [
+    ("Nintendo - Game Boy", "gb"),
+    ("Nintendo - Game Boy Advance", "gba"),
+    ("Nintendo - Nintendo Entertainment System (Headered)", "nes"),
+    ("Nintendo - Super Nintendo Entertainment System", "snes"),
+    ("RA - Nintendo Game Boy", "gb"),
+    ("RA - Sega Genesis", "genesis-slash-megadrive"),
+    ("NEC - PC Engine CD - TurboGrafx-CD", "turbografx-16-slash-pc-engine-cd"),
+    ("Sega - Mega-CD - Sega CD", "segacd"),
+])
+def test_catalog_folder_platform_evidence(folder, slug):
+    item = release(f"./No-Intro/{folder}/Fixture Game.zip")
+    result = judge(item, "Fixture Game", resolve(slug))
+    assert result.accepted, result.verdict
+    assert "another platform" in judge(item, "Fixture Game", resolve("wiiu")).verdict
+
+
+@pytest.mark.parametrize("folder", ["Nintendo", "Unknown - Game Boy", "Nintendo - Mystery"])
+def test_unknown_folder_is_not_evidence(folder):
+    item = release(f"./No-Intro/{folder}/Fixture Game.zip")
+    assert "no platform evidence" in judge(item, "Fixture Game", resolve("gb")).verdict
+
+
+def test_no_intro_darkwing_duck_ranking():
+    clean = "Darkwing Duck (USA).zip"
+    compilation = "Darkwing Duck & DuckTales (USA).zip"
+    tosec = "Darkwing Duck (1992)(Capcom)(US)"
+    catalog = "./No-Intro/Nintendo - Game Boy/"
+    legacy = "./TOSEC/Nintendo/Game Boy/Games/"
+    pool = [(legacy, tosec + tag + ".zip") for tag in ("[b]", "[h]", "[a2]")]
+    pool.extend([(catalog, compilation), (catalog, clean)])
+    ranked = []
+    for folder, title in pool:
+        result = judge(release(folder + title, title), "Darkwing Duck", resolve("gb"))
+        if result.accepted:
+            ranked.append((result.points, title))
+    assert sorted(ranked, reverse=True) == [
+        (112, clean), (107, tosec + "[a2].zip"),
+        (92, tosec + "[h].zip"), (72, tosec + "[b].zip"),
+    ]

@@ -54,7 +54,7 @@ rm -rf "$app_dir"
 mkdir -p "$app_dir/site-packages"
 
 # Exclude modular downloader client adapters from the Apple App Store bundle so iOS/macOS
-# ships without built-in downloader adapters (users can still install downloader plugins via ROM Hub).
+# ships without built-in downloader adapters (macOS can install downloader plugins via ROM Hub).
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' \
   --exclude 'dl_*.py' \
   "$root/romarr/" "$app_dir/romarr/"
@@ -70,7 +70,7 @@ CHARSET_NORMALIZER_USE_MYPYC=0 python3 -m pip install --isolated --no-cache-dir 
   --target "$app_dir/site-packages" \
   -r "$root/locks/apple-runtime.txt"
 
-# Bundle checksum-verified ROM Hub (pure Python) so standalone iOS/macOS has full plugin & hub support
+# Bundle checksum-verified ROM Hub (pure Python) so standalone macOS has full plugin & hub support
 rom_hub_archive="$cache/rom-hub-${ROM_HUB_COMMIT}.tar.gz"
 if [[ ! -f "$rom_hub_archive" ]]; then
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 30 -o "$rom_hub_archive" "$ROM_HUB_URL"
@@ -98,4 +98,12 @@ if find "$app_dir" -type f \( -name '*.so' -o -name '*.dylib' \) | grep -q .; th
   exit 1
 fi
 
+# Both app bundles look up python-app by basename. Only macOS gets ROM Hub.
+ios="$gen/iOS/python-app"
+mkdir -p "$ios"
+rsync -a --delete --delete-excluded --exclude 'rom_hub' --exclude 'dl_*.py' "$app_dir/" "$ios/"
+if find "$ios" \( -name rom_hub -o -name 'dl_*.py' \) -print -quit | grep -q .; then
+  echo "::error::Unexpected downloader or ROM Hub in iOS bundle" >&2
+  exit 1
+fi
 echo "Prepared Apple standalone Python runtime in $gen"

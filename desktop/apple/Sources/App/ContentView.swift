@@ -24,7 +24,7 @@ struct ContentView: View {
                             .controlSize(.large)
                         Text("Starting Standalone ROMarr…")
                             .font(.headline)
-                        Text("Launching your local ROMarr server, ROM Hub, and downloaders on this device.")
+                        Text("Starting your local ROMarr library.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
