@@ -327,6 +327,12 @@ class Gopeed:
                             "dl_state": row["state"]}
                 for row in self._unfinished(deadline)}
 
+    def monitor_jobs(self, *, deadline: float | None = None) -> list[dict]:
+        """Rich per-task progress for the dashboard monitor, inside `deadline`."""
+        if deadline is None:
+            deadline = time.monotonic() + 2
+        return self._unfinished(deadline, strict=True)
+
     def failed_jobs(self) -> list[dict]:
         """Tasks Gopeed stopped with an error.
 

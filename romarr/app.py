@@ -19677,6 +19677,11 @@ def make_handler(service: ROMarr):
                     "items": service.queue_rows(),
                     "max_queue": service.store.queue_limit,
                 })
+            if route.path == "/api/v1/downloads/monitor":
+                from .download_monitor import monitor_snapshot
+                force = (query.get("refresh") or [""])[0].strip().lower() in ("1", "true", "yes")
+                client_filter = (query.get("client") or [""])[0].strip()
+                return self._json(200, monitor_snapshot(service, force=force, client_filter=client_filter))
             if route.path == "/api/v1/history":
                 limit = int((query.get("limit") or ["100"])[0])
                 return self._json(200, {"items": service.store.history(limit)})

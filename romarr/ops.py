@@ -159,6 +159,7 @@ DEFAULT_LIMITS = {
     "login": (5, 60),
     "search": (30, 60),
     "download": (60, 60),
+    "monitor": (240, 60),
     "general": (300, 60),
     "upload": (1024, 60),
     "assets": (10000, 60),
@@ -205,6 +206,8 @@ class RateLimiter:
             return "assets"
         if "/search" in path or "/release" in path or "/candidates" in path:
             return "search"
+        if path == "/api/v1/downloads/monitor":
+            return "monitor"
         if "/grab" in path or "/download" in path or "/queue" in path:
             return "download"
         return "general"

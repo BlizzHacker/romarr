@@ -479,6 +479,12 @@ class JDownloader:
                             "dl_state": row["state"]}
                 for row in self._ours_unfinished(deadline)}
 
+    def monitor_jobs(self, *, deadline: float | None = None) -> list[dict]:
+        """Rich per-job progress for the dashboard monitor, inside `deadline`."""
+        if deadline is None:
+            deadline = time.monotonic() + 2
+        return self._ours_unfinished(deadline, strict=True)
+
     def failed_jobs(self) -> list[dict]:
         """Jobs whose every link JDownloader checked and found offline.
 

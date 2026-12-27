@@ -1233,15 +1233,18 @@ class _MdmBaseClient:
         self.detail = ver
         return ok
 
-    def active_downloads(self) -> list[dict]:
+    def active_downloads(self, *, timeout: float | None = None, strict: bool = False) -> list[dict]:
         if self._mode == "remote":
-            ok, rows, _ = self._remote.list_downloads()
+            ok, rows, err = self._remote.list_downloads(timeout=timeout)
             if not ok:
+                if strict:
+                    raise RuntimeError(err or "MDM Remote unreachable")
                 return []
             return [
                 {"id": f"mdm-remote:{r.get('id')}", "name": r.get("file", ""),
                  "state": str(r.get("status") or "").lower(),
                  "worker_active": r.get("status") in ("Queued", "Downloading"),
+                 "speed": int(r.get("speed") or 0),
                  "size": int(r.get("size") or 0),
                  "downloaded": int(r.get("downloaded") or 0)}
                 for r in rows
@@ -1250,13 +1253,71 @@ class _MdmBaseClient:
         return [
             {"id": r["id"], "name": r.get("name", ""),
              "hash": r.get("hash", ""),
+             "tag": r.get("tag", ""),
              "state": r.get("status", "downloading"),
              "worker_active": r.get("status") in ("queued", "downloading"),
+             "speed": int(r.get("speed") or 0),
              "size": int(r.get("size") or 0),
              "downloaded": int(r.get("downloaded") or 0)}
             for r in self._ledger.rows()
             if r.get("status") in ("queued", "downloading")
         ]
+
+    def _read_progress(self, *, deadline: float | None = None, strict: bool = False) -> dict[str, dict]:
+        if not self.configured:
+            return {}
+        timeout: float | None = None
+        if self._mode == "remote":
+            if deadline is None:
+                timeout = 2.0
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if strict:
+                        raise TimeoutError("MDM Remote timed out")
+                    return {}
+                timeout = max(0.05, remaining)
+        out: dict[str, dict] = {}
+        state_map = {"queued": "queuedDL", "downloading": "downloading",
+                     "stopped": "pausedDL", "complete": "downloaded", "error": "error"}
+        for row in self.active_downloads(timeout=timeout, strict=strict):
+            key = str(row.get("id") or row.get("hash") or row.get("name") or "").strip()
+            if not key:
+                continue
+            size = max(0, int(row.get("size") or 0))
+            done = max(0, int(row.get("downloaded") or 0))
+            pct = round(max(0.0, min(100.0, (done / size) * 100.0)), 1) if size > 0 else 0.0
+            tags: list[str] = []
+            raw_tag = str(row.get("tag") or "").strip()
+            if raw_tag:
+                tags.append(raw_tag)
+            tags_raw = row.get("tags")
+            if isinstance(tags_raw, str):
+                tags.extend(t.strip() for t in tags_raw.split(",") if t.strip() and t.strip() not in tags)
+            if key.startswith("mdm-tag:"):
+                derived = key.split(":", 1)[1].strip()
+                if derived and derived not in tags:
+                    tags.append(derived)
+            out[key] = {
+                "name": str(row.get("name") or key)[:240],
+                "hash": str(row.get("hash") or "").strip().lower(),
+                "tags": tags,
+                "progress": pct,
+                "eta": None,
+                "speed": max(0, int(row.get("speed") or row.get("dlspeed") or 0)),
+                "size": size if size > 0 else None,
+                "downloaded": done if size > 0 else None,
+                "dl_state": state_map.get(str(row.get("state") or "").lower(), "downloading"),
+            }
+        return out
+
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Read per-job MDM download progress for the queue within `deadline`."""
+        return self._read_progress(deadline=deadline, strict=False)
+
+    def monitor_jobs(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Read per-job MDM progress for the dashboard monitor, surfacing remote errors."""
+        return self._read_progress(deadline=deadline, strict=True)
 
     def failed_jobs(self) -> list[dict]:
         if self._mode == "remote":
@@ -1795,10 +1856,12 @@ class MdmTorrentClient(_MdmBaseClient):
                 return entry
         return None
 
-    def active_downloads(self) -> list[dict]:
+    def active_downloads(self, *, timeout: float | None = None, strict: bool = False) -> list[dict]:
         if self._mode == "remote":
-            ok, rows, _ = self._remote.list_downloads()
+            ok, rows, err = self._remote.list_downloads(timeout=timeout)
             if not ok:
+                if strict:
+                    raise RuntimeError(err or "MDM Remote unreachable")
                 return []
             tracked = self._ledger.rows()
             out = []
@@ -1813,12 +1876,13 @@ class MdmTorrentClient(_MdmBaseClient):
                     "hash": rhash,
                     "tags": entry.get("tag", "") if entry else "",
                     "state": str(r.get("status") or "").lower(),
-                 "worker_active": r.get("status") in ("Queued", "Downloading"),
+                    "worker_active": r.get("status") in ("Queued", "Downloading"),
+                    "speed": int(r.get("speed") or 0),
                     "size": int(r.get("size") or 0),
                     "downloaded": int(r.get("downloaded") or 0),
                 })
             return out
-        return super().active_downloads()
+        return super().active_downloads(timeout=timeout, strict=strict)
 
     def completed(self, timeout: float | None = None) -> list[dict]:
         if not self.configured:
