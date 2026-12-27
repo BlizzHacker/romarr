@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.31.1
+PackageVersion: 1.32.0
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,10 +29,11 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Parallel per-indexer fan-out (#824): distinct indexer sources (Prowlarr, Torznab/Newznab, Hydra, Redump) now run concurrently alongside ROM Hub instead of waiting sequentially behind Prowlarr, while preserving exact duplicate-precedence ordering and backoff tracking.
-  - Parallel Archive.org & non-Archive Hub batches (#824): when Archive.org authentication is enabled, non-Archive plugins and archive-org search concurrently using isolated fetchers on subprocess runtimes (staying sequential on Android's in-process runtime).
-  - Optional Prowlarr Include "Other" category toggle (#824): default ON for full backwards compatibility; disable under Settings → Indexers → Prowlarr to skip the second sequential OTHER_SEARCH_CATEGORIES fan-out and cut Prowlarr search time roughly in half.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.31.1
+  - Dashboard Monitor (System -> Status): Real-time multi-downloader progress monitor polling all configured download clients in parallel inside a bounded 2.5s deadline, showing combined transfer speed, overall progress bar, online client counts, per-downloader filter pills, Pause/Resume Live controls, stale-state indicator, and per-transfer progress cards.
+  - Queue & Top Bar: Compact live multi-downloader summary strip and inline visual progress bars in Activity -> Queue, plus a clickable top-bar live transfer pill showing active count, speed, and percentage from any page.
+  - All Supported Downloaders: Adds live progress adapters across rTorrent, Synology Download Station, Aria2, Flood, Freebox Download, Hadouken, uTorrent, Porla, NZBVortex, Debrid services, TorBox, MDM Torrent/Direct, and built-in NNTP Usenet, plus rich monitor_jobs() telemetry for qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, JDownloader 2, Gopeed, and pyLoad.
+  - API: New authenticated GET /api/v1/downloads/monitor endpoint (with ?refresh=1, ?client=<id>, dedicated rate-limit bucket, URL-secret redaction, and downloads_allowed() enforcement).
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.0
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
