@@ -11360,6 +11360,8 @@ function queueDownload(i){
     if(word&&i.dl_state!=='downloading') parts.push(word);
     else parts.push(i.eta==null?'ETA unknown':Math.ceil(i.eta/60)+' min left',((i.speed||0)/1048576).toFixed(1)+' MB/s');
   }else if(word) parts.push(word);
+  else if(['grabbed','downloading','queued'].includes(i.state))
+    parts.push('Waiting for progress from '+esc(i.download_client||'the download client'));
   if(!parts.length) return '';
   const normState={queuedDL:'queued',pausedDL:'paused',checkingDL:'checking',downloading:'downloading',
     queuedPP:'unpacking',unpacking:'unpacking',downloaded:'completed',error:'error'}[i.dl_state]||'downloading';
@@ -11390,7 +11392,7 @@ RENDER.queue=async()=>{
       ${done?`<button class="btn ghost" id="q-cleardone">Clear ${done} imported</button>`:''}
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div><div id="bulk-search"></div>`+(d.items.length?`<table><thead><tr><th>Game</th>
-    <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
+    <th>Platform</th><th>Release</th><th>Seeders</th><th>State / Progress</th><th></th></tr></thead><tbody>
     ${d.items.map(i=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
       <td>${esc(i.release||'—')}</td><td>${i.seeders||'—'}</td>
       <td><span class="pill ${esc(i.state)}">${esc(i.state)}</span>
