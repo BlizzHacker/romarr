@@ -305,6 +305,28 @@ def _health(url):
     raise WorkerError("ROMarr health did not stabilize.")
 
 
+_ROM_HUB_PIN_RE = re.compile(
+    r"rom-hub @ (https://github\.com/BlizzHacker/rom-hub/archive/[0-9a-f]{40}\.tar\.gz"
+    r"(?:#sha256=[0-9a-f]{64})?)"
+)
+
+
+def _rom_hub_pin(source: Path) -> str | None:
+    """Read the pinned ROM Hub archive requirement from locks/alpine-runtime.in or Dockerfile."""
+    for rel in ("locks/alpine-runtime.in", "Dockerfile"):
+        candidate = source / rel
+        if not candidate.is_file():
+            continue
+        for line in candidate.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            match = _ROM_HUB_PIN_RE.search(stripped)
+            if match:
+                return "rom-hub @ " + match[1]
+    return None
+
+
 def _prepare(txn, target):
     """Fetch the official ref, verify the receipt revision, and stage code and dependencies."""
     source = txn / "source"
@@ -313,12 +335,15 @@ def _prepare(txn, target):
          cwd=source, timeout=120)
     if _run("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=source) != target.revision:
         raise WorkerError("The official ref moved since the check. Check again.")
-    selected = ("romarr", "requirements.txt", "Dockerfile")
-    tree = _run("git", "ls-tree", "-r", target.revision, "--", *selected, cwd=source)
+    required = ("romarr", "requirements.txt", "Dockerfile")
+    optional = ("locks/alpine-runtime.in",)
+    tree = _run("git", "ls-tree", "-r", target.revision, "--", *required, *optional, cwd=source)
     if not tree or any(not line.startswith(("100644 blob ", "100755 blob "))
                        for line in tree.splitlines()):
         raise WorkerError("The selected build contains unsupported file types.")
-    _run("git", "checkout", target.revision, "--", *selected, cwd=source)
+    tree_paths = {line.split("\t", 1)[1] for line in tree.splitlines() if "\t" in line}
+    checkout_paths = (*required, *(path for path in optional if path in tree_paths))
+    _run("git", "checkout", target.revision, "--", *checkout_paths, cwd=source)
     package = source / "romarr"
     if not (package / "auth.py").is_file():
         raise WorkerError("The selected build does not include ROMarr authentication.")
@@ -336,11 +361,10 @@ def _prepare(txn, target):
     pip = [str(venv / "bin/python"), "-m", "pip", "--isolated", "install",
            "-r", str(source / "requirements.txt")]
     if sys.version_info >= (3, 12):
-        match = re.search(r'rom-hub @ (https://github\.com/BlizzHacker/rom-hub/archive/[0-9a-f]{40}\.tar\.gz)',
-                          (source / "Dockerfile").read_text(encoding="utf-8"))
-        if not match:
+        rom_hub_pin = _rom_hub_pin(source)
+        if not rom_hub_pin:
             raise WorkerError("The selected build has no supported ROM Hub pin.")
-        pip.append("rom-hub @ " + match[1])
+        pip.append(rom_hub_pin)
     _run(*pip, timeout=720)
     _run(str(venv / "bin/python"), "-c", "import romarr.app", cwd=source, timeout=60)
     return source

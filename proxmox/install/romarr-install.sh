@@ -40,8 +40,19 @@ msg_info "Setting up ROMarr"
 cd /opt/romarr
 $STD python3 -m venv .venv
 $STD /opt/romarr/.venv/bin/pip install --upgrade pip
-# ROM Hub has no releases; install the commit this build's Dockerfile pins.
-$STD /opt/romarr/.venv/bin/pip install -r requirements.txt "$(grep -om1 'rom-hub @ [^"]*' Dockerfile)"
+# ROM Hub has no releases; install the commit pinned in locks/alpine-runtime.in
+# (falling back to Dockerfile for older releases).
+ROM_HUB_SPEC=""
+for pin_file in locks/alpine-runtime.in Dockerfile; do
+  [[ -f "$pin_file" ]] || continue
+  ROM_HUB_SPEC=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 'rom-hub @ https[:]//[^"[:space:]]*' || true)
+  [[ -n "$ROM_HUB_SPEC" ]] && break
+done
+if [[ -z "$ROM_HUB_SPEC" ]]; then
+  msg_error "Could not find a supported ROM Hub pin in locks/alpine-runtime.in or Dockerfile."
+  exit 1
+fi
+$STD /opt/romarr/.venv/bin/pip install -r requirements.txt "$ROM_HUB_SPEC"
 
 # ROMarr talks to three services and stores nothing else. Every value here is
 # blank on purpose: it starts and serves its UI with none of them reachable,

@@ -137,12 +137,23 @@ else
   info "Updating ${BEFORE:-unknown} -> ${AFTER:-unknown} (from ${SOURCE})"
 fi
 
-# ROM Hub has no releases; install the commit the new build's Dockerfile pins.
+# ROM Hub has no releases; install the commit pinned in locks/alpine-runtime.in
+# (falling back to Dockerfile for older releases).
 # It needs Python 3.12, and ROMarr runs on 3.11, so an older virtualenv updates
 # without it rather than failing with the service down.
 ROM_HUB=()
 if "${ROOT}/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
-  ROM_HUB=("$(grep -om1 'rom-hub @ [^"]*' "${STAGE}/Dockerfile")")
+  rom_hub_spec=""
+  for pin_file in "${STAGE}/locks/alpine-runtime.in" "${STAGE}/Dockerfile"; do
+    [[ -f "$pin_file" ]] || continue
+    rom_hub_spec=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 'rom-hub @ https[:]//[^"[:space:]]*' || true)
+    [[ -n "$rom_hub_spec" ]] && break
+  done
+  if [[ -z "$rom_hub_spec" ]]; then
+    rm -rf "$STAGE"
+    die "The ${SOURCE} of ${REPO} has no supported ROM Hub pin. The running ROMarr build was left in place."
+  fi
+  ROM_HUB=("$rom_hub_spec")
 else
   info "Python is older than 3.12: updating without ROM Hub (the Plugins tab stays off)"
 fi

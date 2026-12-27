@@ -232,22 +232,33 @@ pct exec "$CTID" -- bash -c "
 msg "Fetched $APP"
 
 info "Creating virtualenv"
-pct exec "$CTID" -- bash -c "
-  set -e
+pct exec "$CTID" -- bash -c '
+  set -euo pipefail
   cd /opt/romarr
   python3 -m venv .venv
   ./.venv/bin/pip install --quiet --upgrade pip
   # ROM Hub, the plugin host behind the Plugins tab, has no releases; install the
-  # commit this build's Dockerfile pins, so the LXC matches the Docker image.
+  # commit pinned in locks/alpine-runtime.in (or Dockerfile on older releases), so
+  # the LXC matches the Docker image.
   # It needs Python 3.12; ROMarr itself runs on 3.11 (OSVERSION=12), so an
   # older interpreter installs ROMarr without it rather than not at all.
-  if ./.venv/bin/python -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
-    ./.venv/bin/pip install --quiet -r requirements.txt \"\$(grep -om1 'rom-hub @ [^\"]*' Dockerfile)\"
+  if ./.venv/bin/python -c "import sys; sys.exit(sys.version_info < (3, 12))"; then
+    rom_hub_spec=""
+    for pin_file in locks/alpine-runtime.in Dockerfile; do
+      [[ -f "$pin_file" ]] || continue
+      rom_hub_spec=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 "rom-hub @ https[:]//[^\"[:space:]]*" || true)
+      [[ -n "$rom_hub_spec" ]] && break
+    done
+    if [[ -z "$rom_hub_spec" ]]; then
+      echo "  No supported ROM Hub pin found in locks/alpine-runtime.in or Dockerfile." >&2
+      exit 1
+    fi
+    ./.venv/bin/pip install --quiet -r requirements.txt "$rom_hub_spec"
   else
-    echo '  Python is older than 3.12: installing without ROM Hub, so the Plugins tab stays off.'
+    echo "  Python is older than 3.12: installing without ROM Hub, so the Plugins tab stays off."
     ./.venv/bin/pip install --quiet -r requirements.txt
   fi
-" || die "Python environment setup failed."
+' || die "Python environment setup failed."
 msg "Virtualenv ready"
 
 # ROMarr starts and serves its UI with none of these reachable, and the

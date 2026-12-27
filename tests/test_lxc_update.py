@@ -358,3 +358,196 @@ def test_health_requires_the_same_pid_on_both_sides_of_each_probe(monkeypatch):
     monkeypatch.setattr(lxc_update.time, "sleep", lambda _: None)
     lxc_update._health(health)
     assert probes == [health] * 4
+
+
+def test_lxc_prepare_reads_rom_hub_pin_from_locks_and_falls_back_to_dockerfile(tmp_path, monkeypatch):
+    """Issue #830: ROM Hub pin moved from Dockerfile to locks/alpine-runtime.in."""
+    repo_root = Path(__file__).resolve().parents[1]
+    real_lock = (repo_root / "locks" / "alpine-runtime.in").read_text(encoding="utf-8")
+    real_dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
+    legacy_sha = "1" * 40
+    legacy_dockerfile = f'RUN pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/{legacy_sha}.tar.gz"\n'
+
+    # 1. Live repo layout: locks/alpine-runtime.in holds the pin (with full #sha256=...), Dockerfile does not.
+    import re
+    expected_match = re.search(
+        r"rom-hub @ https://github\.com/BlizzHacker/rom-hub/archive/[0-9a-f]{40}\.tar\.gz#sha256=[0-9a-f]{64}",
+        real_lock,
+    )
+    assert expected_match is not None, "locks/alpine-runtime.in must pin rom-hub with a 64-hex sha256 digest"
+    expected_pin = expected_match.group(0)
+
+    modern = tmp_path / "modern"
+    (modern / "locks").mkdir(parents=True)
+    (modern / "Dockerfile").write_text(real_dockerfile, encoding="utf-8")
+    (modern / "locks" / "alpine-runtime.in").write_text(real_lock, encoding="utf-8")
+    pin = lxc_update._rom_hub_pin(modern)
+    assert pin == expected_pin
+
+    # 2. Legacy layout: older release with pin only in Dockerfile and no locks/alpine-runtime.in.
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "Dockerfile").write_text(legacy_dockerfile, encoding="utf-8")
+    assert lxc_update._rom_hub_pin(legacy) == (
+        f"rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/{legacy_sha}.tar.gz"
+    )
+
+    # 3. Missing pin in both files refuses cleanly.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
+    assert lxc_update._rom_hub_pin(empty) is None
+
+    # 4. _prepare checks out locks/alpine-runtime.in when present and passes its pin to pip on Python 3.12+.
+    monkeypatch.setattr(lxc_update.sys, "version_info", (3, 12, 0))
+    rev = "a" * 40
+    for case_name, has_lock in (("modern", True), ("legacy", False)):
+        txn = tmp_path / f"txn-{case_name}"
+        txn.mkdir()
+        commands = []
+
+        def fake_run(*args, cwd=None, timeout=None):
+            commands.append(args)
+            if args[:2] == ("git", "rev-parse"):
+                return rev
+            if args[:2] == ("git", "ls-tree"):
+                lines = [
+                    "100644 blob 111\tromarr/auth.py",
+                    "100644 blob 222\trequirements.txt",
+                    "100644 blob 333\tDockerfile",
+                ]
+                if has_lock:
+                    lines.append("100644 blob 444\tlocks/alpine-runtime.in")
+                return "\n".join(lines)
+            if args[:2] == ("git", "checkout"):
+                src = Path(cwd)
+                (src / "romarr").mkdir(parents=True, exist_ok=True)
+                (src / "romarr" / "auth.py").write_text("# auth\n", encoding="utf-8")
+                (src / "requirements.txt").write_text("requests\n", encoding="utf-8")
+                if has_lock:
+                    (src / "Dockerfile").write_text(real_dockerfile, encoding="utf-8")
+                    (src / "locks").mkdir(parents=True, exist_ok=True)
+                    (src / "locks" / "alpine-runtime.in").write_text(real_lock, encoding="utf-8")
+                else:
+                    (src / "Dockerfile").write_text(legacy_dockerfile, encoding="utf-8")
+                return ""
+            if args[:2] == ("git", "show"):
+                return "2026-12-26T00:00:00Z"
+            return ""
+
+        monkeypatch.setattr(lxc_update, "_run", fake_run)
+        lxc_update._prepare(txn, lxc_update.Target("stable", "v1.31.2", rev))
+        checkout_cmd = next(c for c in commands if c[:2] == ("git", "checkout"))
+        assert ("locks/alpine-runtime.in" in checkout_cmd) is has_lock
+        pip_cmd = next(c for c in commands if len(c) > 4 and c[2] == "pip")
+        if has_lock:
+            assert pin in pip_cmd
+        else:
+            assert f"rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/{legacy_sha}.tar.gz" in pip_cmd
+
+
+def test_lxc_prepare_omits_rom_hub_on_python_311(tmp_path, monkeypatch):
+    """On supported Python 3.11, _prepare skips ROM Hub without requiring a pin."""
+    monkeypatch.setattr(lxc_update.sys, "version_info", (3, 11, 9))
+    rev = "b" * 40
+    txn = tmp_path / "txn-py311"
+    txn.mkdir()
+    commands = []
+
+    def fake_run(*args, cwd=None, timeout=None):
+        commands.append(args)
+        if args[:2] == ("git", "rev-parse"):
+            return rev
+        if args[:2] == ("git", "ls-tree"):
+            return "\n".join([
+                "100644 blob 111\tromarr/auth.py",
+                "100644 blob 222\trequirements.txt",
+                "100644 blob 333\tDockerfile",
+            ])
+        if args[:2] == ("git", "checkout"):
+            src = Path(cwd)
+            (src / "romarr").mkdir(parents=True, exist_ok=True)
+            (src / "romarr" / "auth.py").write_text("# auth\n", encoding="utf-8")
+            (src / "requirements.txt").write_text("requests\n", encoding="utf-8")
+            (src / "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
+            return ""
+        if args[:2] == ("git", "show"):
+            return "2026-12-26T00:00:00Z"
+        return ""
+
+    monkeypatch.setattr(lxc_update, "_run", fake_run)
+    lxc_update._prepare(txn, lxc_update.Target("stable", "v1.31.2", rev))
+    pip_cmd = next(c for c in commands if len(c) > 4 and c[2] == "pip")
+    assert not any("rom-hub" in arg for arg in pip_cmd)
+
+
+def test_proxmox_scripts_read_rom_hub_pin_from_locks_alpine_runtime(tmp_path):
+    """Issue #830: exercise every Proxmox install/update script's ROM Hub pin extraction."""
+    import re
+    import shutil
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[1]
+    real_lock = (repo_root / "locks" / "alpine-runtime.in").read_text(encoding="utf-8")
+    real_pin_match = re.search(
+        r"rom-hub @ https://github\.com/BlizzHacker/rom-hub/archive/[0-9a-f]{40}\.tar\.gz#sha256=[0-9a-f]{64}",
+        real_lock,
+    )
+    assert real_pin_match is not None, "locks/alpine-runtime.in must pin rom-hub with sha256"
+
+    scripts = (
+        ("proxmox/ct/update.sh", "rom_hub_spec", "${STAGE}/"),
+        ("proxmox/ct/romarr.sh", "rom_hub_spec", ""),
+        ("proxmox/install/romarr-install.sh", "ROM_HUB_SPEC", ""),
+        ("packaging/proxmox/install/romarr-install.sh", "ROM_HUB_SPEC", "/opt/romarr/"),
+        ("packaging/proxmox/ct/romarr.sh", "ROM_HUB_SPEC", "/opt/romarr/"),
+    )
+    bash = shutil.which("bash")
+    lock_pin = f"rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/{'a' * 40}.tar.gz#sha256={'b' * 64}"
+    docker_pin = f"rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/{'c' * 40}.tar.gz"
+    commented_pin = f"# rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/{'f' * 40}.tar.gz"
+
+    for rel, var_name, prefix in scripts:
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        block_match = re.search(
+            r"(?ms)^[ \t]*for pin_file in [^\n]*locks/alpine-runtime\.in[^\n]*\n.*?^[ \t]*done$",
+            text,
+        )
+        assert block_match is not None, f"{rel} missing pin_file lookup loop"
+        loop_code = block_match.group(0)
+        if prefix == "/opt/romarr/":
+            loop_code = loop_code.replace("/opt/romarr/", "${STAGE}/")
+
+        if not bash:
+            continue
+
+        for case, lock_body, docker_body, expected in (
+            ("lock-precedence", f"{commented_pin}\n{lock_pin}\n", f'RUN pip install "{docker_pin}"\n', lock_pin),
+            ("dockerfile-fallback", None, f'{commented_pin}\nRUN pip install "{docker_pin}"\n', docker_pin),
+            ("missing-pin", "# no pin here\n", "FROM alpine\n", ""),
+        ):
+            stage = tmp_path / f"{Path(rel).stem}-{case}-{abs(hash(rel))}"
+            stage.mkdir(parents=True, exist_ok=True)
+            if lock_body is not None:
+                (stage / "locks").mkdir(exist_ok=True)
+                (stage / "locks" / "alpine-runtime.in").write_text(lock_body, encoding="utf-8", newline="\n")
+            (stage / "Dockerfile").write_text(docker_body, encoding="utf-8", newline="\n")
+
+            harness = (
+                "set -euo pipefail\n"
+                "STAGE=.\n"
+                f"{var_name}=\"\"\n"
+                f"{loop_code.replace(chr(13), '')}\n"
+                f"printf '%s' \"${{{var_name}}}\"\n"
+            )
+            proc = subprocess.run(
+                [bash, "-s"],
+                input=harness.encode("utf-8"),
+                cwd=str(stage),
+                capture_output=True,
+                timeout=15,
+            )
+            stdout = proc.stdout.decode("utf-8", errors="replace").strip()
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            assert proc.returncode == 0, f"{rel} ({case}) failed: {stderr}"
+            assert stdout == expected, f"{rel} ({case}): got {stdout!r}, expected {expected!r}"
