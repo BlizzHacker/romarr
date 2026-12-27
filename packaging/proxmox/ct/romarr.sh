@@ -42,7 +42,17 @@ function update_script() {
 
     msg_info "Updating ROMarr"
     $STD uv venv --python 3.13 /opt/romarr/.venv
-    $STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt "$(grep -om1 'rom-hub @ https://[^"]*' /opt/romarr/Dockerfile)"
+    ROM_HUB_SPEC=""
+    for pin_file in /opt/romarr/locks/alpine-runtime.in /opt/romarr/Dockerfile; do
+      [[ -f "$pin_file" ]] || continue
+      ROM_HUB_SPEC=$(sed '/^[[:space:]]*#/d' "$pin_file" | grep -om1 'rom-hub @ https://[^"[:space:]]*' || true)
+      [[ -n "$ROM_HUB_SPEC" ]] && break
+    done
+    if [[ -z "$ROM_HUB_SPEC" ]]; then
+      msg_error "Could not find a supported ROM Hub pin in locks/alpine-runtime.in or Dockerfile."
+      exit 1
+    fi
+    $STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt "$ROM_HUB_SPEC"
     cat <<EOF >/opt/romarr/romarr/_version.py
 __version__ = "$(cat ~/.romarr)"
 EOF
