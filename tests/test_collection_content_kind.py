@@ -99,12 +99,19 @@ def test_unknown_folder_is_not_evidence(folder):
 
 
 def test_no_intro_darkwing_duck_ranking():
-    folders = ["Nintendo - Game Boy Advance", "Nintendo - Game Boy", "Nintendo - Mystery"]
-    title = "Darkwing Duck (USA).zip"
+    clean = "Darkwing Duck (USA).zip"
+    compilation = "Darkwing Duck & DuckTales (USA).zip"
+    tosec = "Darkwing Duck (1992)(Capcom)(US)"
+    catalog = "./No-Intro/Nintendo - Game Boy/"
+    legacy = "./TOSEC/Nintendo/Game Boy/Games/"
+    pool = [(legacy, tosec + tag + ".zip") for tag in ("[b]", "[h]", "[a2]")]
+    pool.extend([(catalog, compilation), (catalog, clean)])
     ranked = []
-    for folder in folders:
-        item = release(f"./No-Intro/{folder}/{title}", title)
-        result = judge(item, "Darkwing Duck", resolve("gb"))
+    for folder, title in pool:
+        result = judge(release(folder + title, title), "Darkwing Duck", resolve("gb"))
         if result.accepted:
-            ranked.append((result.points, folder))
-    assert [name for _, name in sorted(ranked, reverse=True)] == ["Nintendo - Game Boy"]
+            ranked.append((result.points, title))
+    assert sorted(ranked, reverse=True) == [
+        (112, clean), (107, tosec + "[a2].zip"),
+        (92, tosec + "[h].zip"), (72, tosec + "[b].zip"),
+    ]
