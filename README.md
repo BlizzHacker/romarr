@@ -80,7 +80,7 @@ Read https://raw.githubusercontent.com/BlizzHacker/romarr/main/docs/AGENT_INSTAL
 | Platform | Install |
 |---|---|
 | **Windows 10/11** | [Microsoft Store](https://apps.microsoft.com/detail/9PN1VX549NSW), `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) (Standalone + Remote) |
-| **iPhone, iPad & Mac** | [Join TestFlight Beta](https://testflight.apple.com/join/a4KFaVjZ) — 100% Standalone (embedded Python 3.13 + ROM Hub) or Remote Controller |
+| **iPhone, iPad & Mac** | [Join TestFlight Beta](https://testflight.apple.com/join/a4KFaVjZ) — Standalone or Remote Controller. iOS public testing pending Apple approval. |
 | **macOS & Linux** (Homebrew) | `brew install blizzhacker/romarr/romarr` |
 | **Android** phones, tablets, handhelds | Signed `ROMarr-<version>-android.apk` from the [latest release](https://github.com/BlizzHacker/romarr/releases/latest) *(note: `romarr_<version>_any.apk` is for Asustor NAS, not Android)*, or the Google Play closed beta: first [join the testers group](https://groups.google.com/g/romarr-testers) with the Google account signed into Play Store, then [opt in](https://play.google.com/apps/testing/org.romarr.android) *(Google Play returns 404 until you join the group first)* |
 | **Unraid** | Apps → search **ROMarr** ([listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)) |
@@ -256,7 +256,7 @@ For Docker, have Docker Engine or Docker Desktop with Compose installed. Reserve
 
 ### Apple apps
 
-Join the public beta on **[TestFlight](https://testflight.apple.com/join/a4KFaVjZ)** for iPhone, iPad, and Mac. ROMarr runs **100% standalone** on-device (embedded Python 3.13 server with full ROM Hub, plugins, and downloaders) or as a **Remote Controller** connected to an existing ROMarr server, with native dialogs, file downloads, Finder integration on macOS, and the iOS/iPadOS share sheet.
+The [public TestFlight group](https://testflight.apple.com/join/a4KFaVjZ) currently offers macOS. iPhone and iPad access requires Apple beta review. Standalone iOS runs a local Python server without ROM Hub, plugin installation or media downloads. Remote mode connects to your own ROMarr server, where plugins are managed separately. The native web view restricts file downloads to configuration and support exports.
 
 GitHub Actions builds, tests, and uploads signed Apple builds to TestFlight on macOS. See the [Apple build guide](desktop/apple/BUILDING.md) and the [release workflow](docs/RELEASING.md) for current distribution details.
 

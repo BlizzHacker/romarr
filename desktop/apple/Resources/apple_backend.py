@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -46,6 +47,7 @@ def start(root: str) -> str:
 
             env = dict(os.environ)
             env.update(
+                ROMARR_IOS_LOCAL="1" if sys.platform == "ios" else "0",
                 ROMARR_DATA=str(base / "romarr.json"),
                 LIBRARY_PATH=str(library),
                 DAT_PATH=str(dats),

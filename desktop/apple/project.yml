@@ -27,7 +27,7 @@ targets:
       - path: Resources
         excludes:
           - apple_backend.py
-      - path: Generated/python-app
+      - path: Generated/iOS/python-app
         type: folder
         buildPhase: resources
     dependencies:

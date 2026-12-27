@@ -2137,7 +2137,7 @@ _DOWNLOAD_ONLY_NAV_GROUPS = frozenset({"Wanted"})
 _DOWNLOAD_ONLY_NAV_PAGES = frozenset({"queue", "blocklist", "indexers", "clients", "cloud"})
 
 
-def _nav_html(*, downloads_enabled: bool = True) -> str:
+def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False) -> str:
     """Render native category disclosures, subgroups, and canonical route links."""
     out = []
     for group, raw_items in NAV:
@@ -2148,6 +2148,8 @@ def _nav_html(*, downloads_enabled: bool = True) -> str:
             if downloads_enabled
             else [row for row in raw_items if row[0] not in _DOWNLOAD_ONLY_NAV_PAGES]
         )
+        if local_ios:
+            items = [row for row in items if row[0] != "hub"]
         if not items:
             continue
         ident = group.lower()
@@ -20657,7 +20659,7 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
 <input id="sidebar-native-toggle" type="checkbox" aria-label="Toggle navigation" aria-controls="rail">
 <nav id="rail" aria-label="Main navigation"><div id="brand">{BRAND_ICON_SVG}ROM<span>arr</span></div>
 <button id="sidebar-close" type="button" aria-label="Close navigation">×</button>
-<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled)}</div>
+<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled, local_ios=app_store_mode and not downloads_enabled and not download_plugin_required)}</div>
 {_theme_control_html()}</nav>
 <div id="sidebar-scrim" hidden></div>
 <label id="sidebar-native-scrim" for="sidebar-native-toggle" aria-hidden="true"></label>
