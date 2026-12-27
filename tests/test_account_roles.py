@@ -383,4 +383,3 @@ def test_oidc_role_admin_cross_site_steam_and_cloud_callbacks_succeed(server, mo
 
     # Admin presenting admin cookie can still reach /api/v1/connect/steam.
     assert call("GET", "/api/v1/connect/steam", headers=admin_cookie)[0] == 303
-
