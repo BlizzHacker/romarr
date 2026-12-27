@@ -1258,6 +1258,35 @@ class _MdmBaseClient:
             if r.get("status") in ("queued", "downloading")
         ]
 
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Read per-job MDM download progress for the queue and dashboard monitor."""
+        if not self.configured:
+            return {}
+        out: dict[str, dict] = {}
+        state_map = {"queued": "queuedDL", "downloading": "downloading",
+                     "stopped": "pausedDL", "complete": "downloaded", "error": "error"}
+        for row in self.active_downloads():
+            key = str(row.get("id") or row.get("hash") or row.get("name") or "").strip()
+            if not key:
+                continue
+            size = max(0, int(row.get("size") or 0))
+            done = max(0, int(row.get("downloaded") or 0))
+            pct = round(max(0.0, min(100.0, (done / size) * 100.0)), 1) if size > 0 else 0.0
+            tags_raw = row.get("tags")
+            tags = [t.strip() for t in str(tags_raw or "").split(",") if t.strip()] if isinstance(tags_raw, str) else []
+            out[key] = {
+                "name": str(row.get("name") or key)[:240],
+                "hash": str(row.get("hash") or "").strip().lower(),
+                "tags": tags,
+                "progress": pct,
+                "eta": None,
+                "speed": max(0, int(row.get("speed") or row.get("dlspeed") or 0)),
+                "size": size if size > 0 else None,
+                "downloaded": done if size > 0 else None,
+                "dl_state": state_map.get(str(row.get("state") or "").lower(), "downloading"),
+            }
+        return out
+
     def failed_jobs(self) -> list[dict]:
         if self._mode == "remote":
             ok, rows, _ = self._remote.list_downloads()

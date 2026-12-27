@@ -1499,6 +1499,29 @@ class BuiltinNzbClient:
             if row.get("status") in ("queued", "downloading")
         ]
 
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Per-job progress from the NNTP ledger for the queue and dashboard monitor."""
+        out: dict[str, dict] = {}
+        for row in self._ledger.rows():
+            status = str(row.get("status") or "")
+            if status not in ("queued", "downloading", "failed"):
+                continue
+            size = int(row.get("size") or 0)
+            done = int(row.get("downloaded") or 0)
+            pct = round(max(0.0, min(100.0, (done / size) * 100.0)), 1) if size > 0 else 0.0
+            dl_state = {"queued": "queuedDL", "downloading": "downloading", "failed": "error"}[status]
+            out[str(row["id"])] = {
+                "name": str(row.get("name") or "")[:240],
+                "progress": pct,
+                "eta": None,
+                "speed": 0,
+                "size": size if size > 0 else None,
+                "downloaded": done if size > 0 else None,
+                "dl_state": dl_state,
+                "dl_detail": str(row.get("detail") or "")[:300] if status == "failed" else "",
+            }
+        return out
+
     def failed_jobs(self) -> list[dict]:
         """Return failed NZB jobs, preserving `release_fault` for 430/CRC failures."""
         return [

@@ -1155,6 +1155,28 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .status-webhook-form>div:first-child{flex:0 1 27rem;min-width:0;width:100%}
 .status-webhook-form label{display:block;margin:0 0 4px}
 .status-webhook-form #ggr-base{margin:0}
+.dlm-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.dlm-head h2,.dlm-head h3{margin:0}
+.dlm-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.dlm-clients{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.dlm-client-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:var(--surface-2);color:var(--fg);font-size:12px;cursor:pointer}
+.dlm-client-btn.active{border-color:var(--accent-line);background:var(--surface);box-shadow:var(--edge)}
+.dlm-list{display:grid;gap:8px;margin-top:10px}
+.dlm-row{padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2);display:grid;gap:6px}
+.dlm-row-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px}
+.dlm-row-title{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;font-weight:600;overflow-wrap:anywhere}
+.dlm-row-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--fg-2)}
+.dlm-bar{position:relative;height:6px;border-radius:999px;background:var(--line);overflow:hidden;width:100%}
+.dlm-fill{height:100%;border-radius:999px;background:var(--accent);transition:width .25s ease}
+.dlm-fill.dlm-completed,.dlm-fill.dlm-importing{background:var(--ok)}
+.dlm-fill.dlm-stalled,.dlm-fill.dlm-paused,.dlm-fill.dlm-queued,.dlm-fill.dlm-checking{background:var(--warn)}
+.dlm-fill.dlm-error{background:var(--bad)}
+.dlm-fill.dlm-indet{width:35%!important;animation:dlm-slide 1.4s ease-in-out infinite}
+@keyframes dlm-slide{0%{transform:translateX(-110%)}100%{transform:translateX(320%)}}
+.dlm-top-pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
+.dlm-top-pill[hidden]{display:none}
+.dlm-compact{margin-bottom:12px;padding:10px 12px}
+.dlm-queue-bar{margin-top:4px;max-width:220px}
 
 
 @media(max-width:480px) and (orientation:portrait){
@@ -2715,6 +2737,7 @@ function go(pageSpec){
   // Hashes are untrusted input; inherited Object properties are not renderers.
   if(!Object.prototype.hasOwnProperty.call(RENDER,page)){page='library';pageSpec='library';ROUTE_ARGS=[];ROUTE_SPEC='library';}
   if(typeof RENDER!=='undefined'&&RENDER._queueTimer){clearInterval(RENDER._queueTimer);RENDER._queueTimer=null;}
+  if(typeof RENDER!=='undefined'&&RENDER._dlMonitorTimer){clearInterval(RENDER._dlMonitorTimer);RENDER._dlMonitorTimer=null;}
   if(RENDER._libraryTimer){clearTimeout(RENDER._libraryTimer);RENDER._libraryTimer=null;}
   if(activePage==='themes'&&page!=='themes'&&typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
   activePage=page;
@@ -11107,6 +11130,200 @@ async function showBulkSearch(page,started=false){
   await tick();
 }
 
+function dlmFmtBytes(n){
+  const v=Number(n);
+  if(!Number.isFinite(v)||v<=0) return '';
+  if(v>=1073741824) return (v/1073741824).toFixed(2)+' GB';
+  if(v>=1048576) return (v/1048576).toFixed(1)+' MB';
+  if(v>=1024) return (v/1024).toFixed(0)+' KB';
+  return Math.round(v)+' B';
+}
+function dlmFmtSpeed(bps){
+  const v=Number(bps);
+  if(!Number.isFinite(v)||v<=0) return '0 B/s';
+  if(v>=1048576) return (v/1048576).toFixed(1)+' MB/s';
+  if(v>=1024) return (v/1024).toFixed(0)+' KB/s';
+  return Math.round(v)+' B/s';
+}
+function dlmFmtEta(sec){
+  const v=Number(sec);
+  if(!Number.isFinite(v)||v<=0) return '';
+  if(v<60) return Math.ceil(v)+'s left';
+  if(v<3600) return Math.floor(v/60)+'m '+Math.floor(v%60)+'s left';
+  return Math.floor(v/3600)+'h '+Math.floor((v%3600)/60)+'m left';
+}
+function dlmStateLabel(st){
+  return {downloading:'Downloading',stalled:'Stalled',queued:'Queued',paused:'Paused',
+    checking:'Checking',unpacking:'Unpacking',importing:'Importing',completed:'Completed',
+    error:'Failed',unknown:'Active'}[st]||'Active';
+}
+function dlmProgressBar(pct,state,extraClass=''){
+  const known=Number.isFinite(pct);
+  const clamped=known?Math.max(0,Math.min(100,pct)):0;
+  const indet=!known&&(state==='downloading'||state==='importing'||state==='unpacking'||state==='checking');
+  const cls='dlm-fill dlm-'+esc(state||'downloading')+(indet?' dlm-indet':'');
+  const aria=known?` aria-valuenow="${clamped.toFixed(1)}" aria-valuemin="0" aria-valuemax="100"`:'';
+  return `<div class="dlm-bar${extraClass?' '+extraClass:''}" role="progressbar" aria-label="${esc(dlmStateLabel(state))}"${aria}><div class="${cls}" style="width:${indet?'35':clamped.toFixed(1)}%"></div></div>`;
+}
+function updateTopDlPill(snap){
+  const pill=$('#top-dl-pill');
+  if(!pill) return;
+  if(!snap||snap.enabled===false||!snap.summary||!snap.summary.active_count){
+    pill.hidden=true; pill.textContent=''; return;
+  }
+  const s=snap.summary;
+  const parts=['\u2193 '+s.active_count];
+  if(s.total_speed>0) parts.push(dlmFmtSpeed(s.total_speed));
+  if(Number.isFinite(s.overall_progress)) parts.push(s.overall_progress.toFixed(0)+'%');
+  pill.textContent=parts.join(' \u00b7 ');
+  pill.title=`${s.active_count} active download(s) across ${s.clients_active||1} downloader(s) — open Download Monitor`;
+  pill.hidden=false;
+}
+function mountDownloadMonitor(hostEl,{current,compact=false}={}){
+  if(!hostEl||$('#page')?.dataset.downloadsEnabled==='0'){
+    if(hostEl) hostEl.hidden=true;
+    return;
+  }
+  if(RENDER._dlMonitorTimer){clearInterval(RENDER._dlMonitorTimer);RENDER._dlMonitorTimer=null;}
+  let selectedClient='';
+  let paused=false;
+  let inFlight=false;
+  let lastSnap=null;
+
+  const paint=snap=>{
+    if(!hostEl.isConnected||(current&&!current())) return;
+    lastSnap=snap;
+    updateTopDlPill(snap);
+    if(!snap||snap.enabled===false){hostEl.hidden=true;return;}
+    hostEl.hidden=false;
+    const s=snap.summary||{};
+    const clients=snap.clients||[];
+    const allDownloads=snap.downloads||[];
+    if(selectedClient&&!clients.some(c=>c.id===selectedClient)) selectedClient='';
+    const shown=selectedClient?allDownloads.filter(d=>d.client_id===selectedClient):allDownloads;
+    const totalCount=allDownloads.length;
+
+    if(compact){
+      const clientPills=clients.filter(c=>c.configured).map(c=>{
+        const spd=c.total_speed>0?' \u00b7 '+dlmFmtSpeed(c.total_speed):'';
+        const dot=c.ok?'up':'down';
+        return `<span class="pill" title="${esc(c.error||(c.ok?'Connected':'Unavailable'))}"><span class="dot ${dot}"></span>${esc(c.name)} (${c.active_count}${spd})</span>`;
+      }).join('');
+      const extActive=allDownloads.filter(d=>!d.managed&&d.state!=='completed').length;
+      hostEl.className='card dlm-compact';
+      hostEl.innerHTML=`<div class="dlm-head" style="margin-bottom:${clientPills?'6px':'0'}">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+          <strong>Live Downloaders</strong>
+          <span class="pill">${s.active_count||0} active</span>
+          ${s.total_speed>0?`<span class="pill">${esc(dlmFmtSpeed(s.total_speed))}</span>`:''}
+          ${Number.isFinite(s.overall_progress)?`<span class="pill">${s.overall_progress.toFixed(1)}% overall</span>`:''}
+          ${extActive?`<span class="help" style="margin:0">${extActive} external transfer(s) in connected clients</span>`:''}
+        </div>
+        <a class="btn ghost" href="#status">Open Dashboard Monitor</a>
+      </div>${clientPills?`<div class="dlm-clients" style="margin:0">${clientPills}</div>`:''}`;
+      return;
+    }
+
+    const clientFilterBar=clients.length?`<div class="dlm-clients" role="group" aria-label="Filter by downloader">
+      <button type="button" class="dlm-client-btn${!selectedClient?' active':''}" data-dlm-client="">All (${totalCount})</button>
+      ${clients.map(c=>{
+        const dot=c.configured?(c.ok?'up':'down'):'';
+        const sub=c.total_speed>0?' \u00b7 '+dlmFmtSpeed(c.total_speed):(c.active_count>0?' \u00b7 '+c.active_count+' active':(c.ok?' \u00b7 idle':(c.configured?' \u00b7 offline':' \u00b7 not configured')));
+        return `<button type="button" class="dlm-client-btn${selectedClient===c.id?' active':''}" data-dlm-client="${esc(c.id)}" title="${esc(c.error||(c.ok?'Online':'Unavailable'))}"><span class="dot ${dot}"></span>${esc(c.name)}<span style="color:var(--fg-2)">${esc(sub)}</span></button>`;
+      }).join('')}
+    </div>`:'';
+
+    const rowsHtml=shown.length?`<div class="dlm-list">${shown.map(d=>{
+      const title=d.game||d.name||'Unnamed transfer';
+      const subName=d.game&&d.name&&d.name!==d.game?`<span class="help" style="margin:0">${esc(d.name)}</span>`:'';
+      const stats=[];
+      if(Number.isFinite(d.progress)) stats.push(d.progress.toFixed(1)+'%');
+      if(d.speed>0) stats.push(dlmFmtSpeed(d.speed));
+      const etaStr=dlmFmtEta(d.eta);
+      if(etaStr) stats.push(etaStr);
+      if(d.size>0){
+        const doneStr=d.downloaded!=null?dlmFmtBytes(d.downloaded)+' / ':'';
+        stats.push(doneStr+dlmFmtBytes(d.size));
+      }
+      return `<div class="dlm-row">
+        <div class="dlm-row-top">
+          <div class="dlm-row-title">
+            <span>${esc(title)}</span>
+            ${d.platform?`<span class="pill">${esc(d.platform)}</span>`:''}
+            <span class="pill">${esc(d.client_name||d.client_type||'Client')}</span>
+            ${d.protocol?`<span class="pill">${esc(d.protocol)}</span>`:''}
+            ${!d.managed?'<span class="pill" title="Running in this download client outside ROMarr queue">External</span>':''}
+          </div>
+          <span class="pill ${esc(d.state)}">${esc(dlmStateLabel(d.state))}</span>
+        </div>
+        ${subName}
+        ${dlmProgressBar(d.progress,d.state)}
+        <div class="dlm-row-meta">
+          <span>${esc(stats.join(' \u00b7 ')||dlmStateLabel(d.state))}</span>
+          ${d.detail?`<span style="color:${d.state==='error'?'var(--bad)':'var(--fg-2)'}">${esc(d.detail)}</span>`:''}
+        </div>
+      </div>`;
+    }).join('')}</div>`
+    :`<p class="help" style="margin:8px 0 0">${clients.length
+      ?'All configured downloaders are idle. Active transfers from qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, JDownloader, Aria2, TorBox, ROM Hub, Direct HTTP, and other configured clients will appear here live.'
+      :'No download clients configured yet. Add one under <a href="#clients">Settings \u2192 Download Clients</a>.'}</p>`;
+
+    hostEl.innerHTML=`<div class="dlm-head">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+        <h2>Download Monitor</h2>
+        <span class="pill" role="status"><span class="dot ${paused?'':'up'}"></span>${paused?'Paused':'Live'}</span>
+      </div>
+      <div class="dlm-head-actions">
+        <button type="button" class="btn ghost" id="dlm-toggle">${paused?'Resume Live':'Pause Live'}</button>
+        <button type="button" class="btn ghost" id="dlm-refresh">Refresh</button>
+        <a class="btn ghost" href="#queue">Open Queue</a>
+      </div>
+    </div>
+    <div class="status-metrics">
+      <div><b>${s.active_count||0}</b><span>Active transfers</span></div>
+      <div><b>${esc(dlmFmtSpeed(s.total_speed||0))}</b><span>Combined speed</span></div>
+      <div><b>${Number.isFinite(s.overall_progress)?s.overall_progress.toFixed(1)+'%':'\u2014'}</b><span>Overall progress</span></div>
+      <div><b>${s.clients_online||0} / ${s.clients_configured||0}</b><span>Downloaders online</span></div>
+    </div>
+    ${Number.isFinite(s.overall_progress)?`<div style="margin-top:8px">${dlmProgressBar(s.overall_progress,s.downloading_count>0?'downloading':(s.stalled_count>0?'stalled':'queued'))}</div>`:''}
+    ${clientFilterBar}
+    ${rowsHtml}`;
+
+    const tog=hostEl.querySelector('#dlm-toggle');
+    if(tog) tog.onclick=()=>{paused=!paused; paint(lastSnap);};
+    const ref=hostEl.querySelector('#dlm-refresh');
+    if(ref) ref.onclick=()=>{ref.disabled=true; fetchSnap(true).finally(()=>{if(ref.isConnected)ref.disabled=false;});};
+    hostEl.querySelectorAll('[data-dlm-client]').forEach(btn=>{
+      btn.onclick=()=>{selectedClient=btn.dataset.dlmClient||''; paint(lastSnap);};
+    });
+  };
+
+  const fetchSnap=async(force=false)=>{
+    if(inFlight||!hostEl.isConnected||(current&&!current())) return;
+    inFlight=true;
+    try{
+      const snap=await j('/api/v1/downloads/monitor'+(force?'?refresh=1':''),undefined,true);
+      paint(snap);
+    }catch(_){
+      if(!lastSnap&&hostEl.isConnected&&(!current||current())){
+        hostEl.innerHTML='<div class="dlm-head"><h2>Download Monitor</h2><button type="button" class="btn ghost" id="dlm-retry">Try Again</button></div><p class="help">Could not read live download progress.</p>';
+        const rt=hostEl.querySelector('#dlm-retry');
+        if(rt) rt.onclick=()=>fetchSnap(true);
+      }
+    }finally{inFlight=false;}
+  };
+
+  fetchSnap(false);
+  if(!compact){
+    RENDER._dlMonitorTimer=setInterval(()=>{
+      if(!hostEl.isConnected||(current&&!current())){
+        clearInterval(RENDER._dlMonitorTimer); RENDER._dlMonitorTimer=null; return;
+      }
+      if(!paused) fetchSnap(false);
+    },4000);
+  }
+}
+
 // What a download client says about a row, where its state alone would not.
 function queueDownload(i){
   const word={queuedDL:'Waiting to start',pausedDL:'Paused in the download client',checkingDL:'Checking files',
@@ -11119,7 +11336,16 @@ function queueDownload(i){
     else parts.push(i.eta==null?'ETA unknown':Math.ceil(i.eta/60)+' min left',((i.speed||0)/1048576).toFixed(1)+' MB/s');
   }else if(word) parts.push(word);
   if(!parts.length) return '';
-  return `<div class="help"${i.dl_state==='error'?' style="color:var(--bad)"':''}>${parts.join(' · ')}${i.dl_detail?': '+esc(i.dl_detail):''}</div>`;
+  const normState={queuedDL:'queued',pausedDL:'paused',checkingDL:'checking',downloading:'downloading',
+    queuedPP:'unpacking',unpacking:'unpacking',downloaded:'completed',error:'error'}[i.dl_state]||'downloading';
+  let bar='';
+  if(Number.isFinite(i.progress)){
+    const w=Math.max(0,Math.min(100,i.progress)).toFixed(1);
+    bar=`<div class="dlm-bar dlm-queue-bar"><div class="dlm-fill dlm-${normState}" style="width:${w}%"></div></div>`;
+  }else if(i.dl_state==='downloading'){
+    bar=`<div class="dlm-bar dlm-queue-bar"><div class="dlm-fill dlm-downloading dlm-indet"></div></div>`;
+  }
+  return `${bar}<div class="help"${i.dl_state==='error'?' style="color:var(--bad)"':''}>${parts.join(' · ')}${i.dl_detail?': '+esc(i.dl_detail):''}</div>`;
 }
 
 RENDER.queue=async()=>{
@@ -11131,7 +11357,7 @@ RENDER.queue=async()=>{
   const failed=(d.items||[]).filter(i=>i.state==='failed').length;
   const retryable=(d.items||[]).filter(i=>['failed','import-failed'].includes(i.state)).length;
   const done=(d.items||[]).filter(i=>i.state==='imported').length;
-  $('#page').innerHTML=`<div class="row" style="margin-bottom:12px">
+  $('#page').innerHTML=`<div id="q-dlm-strip"></div><div class="row" style="margin-bottom:12px">
       <button class="btn ghost" id="q-import">Import completed now</button>
       <button class="btn ghost" id="q-refresh">Refresh</button>
       ${retryable?`<button class="btn ghost" id="q-retryfail" data-bulkstart title="Search again for every failed game, one at a time, and retry failed imports">Retry ${retryable} failed</button>`:''}
@@ -11164,6 +11390,9 @@ RENDER.queue=async()=>{
   };
   const qr=$('#q-refresh');
   if(qr) qr.onclick=()=>{qr.disabled=true; go('queue');};
+  if(typeof mountDownloadMonitor==='function'&&$('#q-dlm-strip')){
+    mountDownloadMonitor($('#q-dlm-strip'),{compact:true,current:()=>activePage==='queue'&&pageVersion===ver});
+  }
   const rf=$('#q-retryfail');
   if(rf) rf.onclick=()=>startBulkSearch('queue',{scope:'queue-failed'});
   if(typeof showBulkSearch==='function') showBulkSearch('queue');
@@ -13206,7 +13435,8 @@ RENDER.status=async()=>{
     row(moonlight.kind_label||'Moonlight host',moonlight.ok,hostTarget(moonlight),
       moonlight.configured?undefined:'Not configured'),
   ];
-  $('#page').innerHTML=`<div class="card status-connections"><div class="status-connections-head"><h2>Connections</h2>
+  $('#page').innerHTML=`<section class="card dlm-card" id="status-dl-monitor" aria-label="Download Monitor"></section>
+    <div class="card status-connections"><div class="status-connections-head"><h2>Connections</h2>
     ${advancedToggleMarkup('status')}</div><p class="help">See the <a href="#health" data-go="health">Health page</a> for troubleshooting.</p><table role="table" aria-label="Connections"><tbody role="rowgroup">
     ${connectionRows.join('')}
     </tbody></table></div>
@@ -13249,6 +13479,9 @@ RENDER.status=async()=>{
     </section>`;
 
   bindAdvancedToggle('status',current);
+  if(typeof mountDownloadMonitor==='function'&&$('#status-dl-monitor')){
+    mountDownloadMonitor($('#status-dl-monitor'),{current,compact:false});
+  }
   wireGGRequestz();
   wireMoonlight(current);
 
@@ -19613,8 +19846,13 @@ async function refreshCounts(){
       b.title = `${s.games_on_disk} on disk here · `
               + `${s.games_catalogued} catalogued elsewhere`;
   });
+  if(typeof updateTopDlPill==='function'&&$('#page')?.dataset.downloadsEnabled!=='0'){
+    j('/api/v1/downloads/monitor',undefined,true).then(updateTopDlPill).catch(()=>{});
+  }
 }
 (async()=>{
+  const topDl=$('#top-dl-pill');
+  if(topDl) topDl.onclick=()=>go('status');
   sidebarBindNav();
   bindTheme();
   let searchTimer=null;
@@ -20399,7 +20637,7 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
 <div id="main">
   <div id="top"><label id="sidebar-menu-native" for="sidebar-native-toggle">☰</label>
   <button id="sidebar-menu" type="button" aria-label="Open navigation"
-    aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" data-i18n-placeholder="Filter…" autocomplete="off"></div>
+    aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="top-dl-pill" class="btn ghost dlm-top-pill" type="button" hidden title="Active downloads across all clients"></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" data-i18n-placeholder="Filter…" autocomplete="off"></div>
   <div class="page" id="page"{update_method}{policy_attrs}></div>
 </div>
 <div id="chat-dock-fab-wrap"><button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant (drag to move)">✦ AI Chat</button><button id="chat-dock-fab-hide" type="button" aria-label="Hide AI Chat button" title="Hide AI Chat button (restore in Appearance or Quick Launch)">×</button></div>

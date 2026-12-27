@@ -139,6 +139,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/hydra/library": ("GET", "Hydra Launcher download sources listed by library.hydra.wiki (name, .json URL, status labels), optionally filtered by ?q=; read once an hour."),
     "/api/v1/wanted/monitor": ("POST", "Set boolean monitored for an existing game/platform; false pauses automatic searches without removing the entry."),
     "/api/v1/queue": ("GET", "Active downloads, import-preview availability and client-scoped progress/ETA when available."),
+    "/api/v1/downloads/monitor": ("GET", "Live download progress, transfer speeds, ETA, and per-client rollups across all configured downloaders. Accepts optional refresh=1 and client=<id>."),
     "/api/queue": ("GET", "Active downloads (legacy path)."),
     "/api/v1/history": ("GET", "What ROMarr has done."),
     "/api/v1/config": ("GET", "Settings, with every credential masked."),
