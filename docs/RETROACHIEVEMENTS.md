@@ -112,6 +112,74 @@ hash works the same way once the hash matches, and a DAT "bad dump" verdict
 then needs no **Force**. Without required or expected hashes, the DAT rule
 applies as before.
 
+## Repairs
+
+**Wanted → Repairs** lists, case by case, the library files RetroAchievements
+does not support, each with the supported releases that would replace it,
+ranked by your criteria. Cases come from two places:
+
+- **ROMarr's own check.** Each SNES file ROMarr can hash, loose or zipped, is
+  looked up. An unsupported file whose set the title names becomes a case. One
+  visit fetches up to 50 release lists; the rest follow on later visits.
+- **A RAChecker handoff.** Import a version 1 handoff JSON (up to 4 MiB) on
+  the page, or `POST /api/v1/repairs/handoff`. Its files are matched to the
+  library by RetroAchievements hash, so RAChecker's paths do not matter. It is
+  kept in `repairs-handoff.json` beside ROMarr's data until you forget it.
+
+A case is **Open**, **Requested** (a replacement is on Wanted), **A supported
+copy is already in the library** (beside the old file, perhaps in another
+language), **Confirmed** (the old file is gone and a supported copy is in), or
+**Not in this library**. Every state with the old file present offers the
+actions. Its History shows below it. Repairs act only on the library each platform's
+imports go to, and a case's state is judged there. When the same file is also
+in another library, that copy is listed on the case but never repaired, even
+after the target library's copy is gone.
+
+**Repair with this release** approves the replacement with the selected
+release, and picks the route itself (`POST /api/v1/repairs/repair` with the
+case's `key` and the release's `hash`):
+
+- **An unpatched release** is requested with its hash required and its name
+  tried first, and searched for now.
+- **A patched release whose clean base is in a folder library** is built
+  there: ROMarr fetches the patch RetroAchievements lists and applies it.
+- **A patched release with no base in reach** is requested with its hash
+  required and its clean bases allowed, and searched for by the bases' names.
+  When a download with a base's hash arrives, ROMarr fetches the listed patch,
+  applies it before anything is published, and files only an output with the
+  release's exact hash, under the release's name. The base itself is not
+  filed. A patch that cannot be fetched keeps the download for a retry; a base
+  no listed patch fits is refused as the release's fault.
+
+**Import the staged file** imports a file already on the server through
+Manual Import, with the release's hash expected.
+
+Each deletes the old file only after the new one has the exact hash, then asks
+the library to rescan. `POST /api/v1/manualimport` and `POST /api/v1/game/patch`
+take the same `replaces` field (an absolute path inside a library folder), and
+it needs the expected hash. `POST /api/v1/wanted/replacement` takes the
+release names to try first (`names`) and the clean bases (`base_hashes`).
+
+A replacement's search never takes a release named like the file it replaces,
+such as `Alien 3 (USA) (Rev 1).zip` for that same file: it could only be
+refused as already in the library. Releases named like the wanted release, or
+its clean base, are tried before the others. Names are compared without their
+suffix, case or punctuation, so `Alien.3.USA` matches `Alien 3 (USA).sfc`.
+A search that finds nothing usable says how many results were the file being
+replaced, and how many are on the blocklist.
+
+A download refused only for its hash, because the request wanted another one,
+is blocklisted with that hash (`refused_hash`). When a later replacement for
+the same game wants that hash, as a required release or a clean base, the block
+is lifted, and the `wanted` event in History says so. Other blocks stay.
+
+**RomM keeps a replaced file's entry**, marked missing from the filesystem,
+until its own cleanup removes it, and the new file becomes a new entry. ROMarr
+hides such an entry once it has deleted that file in a verified replacement,
+so the game is not listed twice; the entry and anything attached to it stay in
+RomM. ROMarr remembers the files it retires (`retired_files` in its settings),
+and also reads `replaced` events in History.
+
 ## Revision advice
 
 **Health → Revision Upgrades** normally recommends a newer revision by its

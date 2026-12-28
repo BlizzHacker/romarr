@@ -276,6 +276,11 @@ class Catalogue:
             return {"status": "no_match"}
         return {"status": "available", "game_id": hit[0], "achievements": hit[1]}
 
+    def title(self, platform, key, game_id):
+        """A set's title from the cached console catalogue, or ""."""
+        entry = self._entry(platform, key)
+        return "" if isinstance(entry, dict) else str(entry[2].get(game_id) or "")
+
     def games_named(self, platform, key, name):
         """Suggest sets whose title matches a file name; a suggestion, never evidence."""
         entry = self._entry(platform, key)

@@ -92,3 +92,43 @@ def test_retire_reports_a_delete_it_could_not_do(library):
     finally:
         folder.chmod(0o755)
     assert result.ok is False and old.exists() and result.detail
+
+
+from types import SimpleNamespace
+
+from romarr.replacement import prefer_releases, release_key
+
+
+@pytest.mark.parametrize("name", ["Alien 3 (USA) (Rev 1).zip", "Alien 3 (USA) (Rev 1).sfc",
+                                  "Alien.3.USA.Rev.1", "alien 3 (usa) (rev 1).sfc.zip", "Alien 3 [USA] [Rev 1]"])
+def test_release_key_ignores_suffix_case_and_punctuation(name):
+    assert release_key(name) == "alien 3 usa rev 1"
+
+
+def test_release_key_keeps_words_that_only_look_like_a_suffix():
+    assert release_key("Alien.3.USA") == "alien 3 usa", "USA is not a file suffix"
+    assert release_key("Game.v1.1") == "game v1 1"
+
+
+def _rel(*titles):
+    return [SimpleNamespace(title=t) for t in titles]
+
+
+def test_the_file_being_replaced_is_never_a_candidate():
+    rows = _rel("Alien 3 (USA) (Rev 1).zip", "Alien 3 (Europe).zip", "Alien.3.USA.Rev.1")
+    named, kept = prefer_releases(rows, replaced="/romm/library/roms/snes/Alien 3 (USA) (Rev 1).zip", names=[])
+    assert [r.title for r in kept] == ["Alien 3 (Europe).zip"], "both spellings of Rev 1 are dropped"
+    assert named == []
+
+
+def test_releases_named_like_a_wanted_release_come_first():
+    rows = _rel("Alien 3 (USA) (Rev 1).zip", "Alien 3 (Europe).zip", "Alien 3 (USA).zip", "Alien.3.USA")
+    named, kept = prefer_releases(rows, replaced="/x/Alien 3 (USA) (Rev 1).zip", names=["Alien 3 (USA)", ""])
+    assert [r.title for r in named] == ["Alien 3 (USA).zip", "Alien.3.USA"], "order is kept"
+    assert [r.title for r in kept] == ["Alien 3 (Europe).zip", "Alien 3 (USA).zip", "Alien.3.USA"]
+
+
+def test_a_custom_title_reader_and_no_replaced_file():
+    rows = [{"name": "Star Fox (USA).zip"}, {"name": "Star Fox (USA) (Rev 2).zip"}]
+    named, kept = prefer_releases(rows, replaced="", names=["Star Fox (USA).sfc"], title=lambda r: r["name"])
+    assert kept == rows and named == [rows[0]]

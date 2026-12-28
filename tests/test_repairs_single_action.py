@@ -1,0 +1,255 @@
+"""One repair action: the picker skips the replaced file, and a patched release is built from its clean base."""
+
+import hashlib
+
+import pytest
+import requests
+
+from romarr import retroachievements as ra
+from romarr.app import QueueItem, ROMarr
+from romarr.selection import Release
+from tests.test_repairs_app import USA, handoff_for, library, served  # noqa: F401 - fixture
+from tests.test_rom_patches import SNES_BASE, SNES_TARGET, ups
+
+PATCH_URL = "https://github.com/RetroAchievements/RAPatches/raw/main/SNES/ct.zip"
+ENGLISH = "Clock Tower (Japan) (En) (v1.01) (Aeon Genesis)"
+
+
+def md5(data):
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def _service(tmp_path):
+    lib = tmp_path / "roms"
+    (lib / "snes").mkdir(parents=True)
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(lib), "ROMARR_API_KEY": "k",
+                      "ROMARR_RETROACHIEVEMENTS_API_KEY": "ra-key"}, defer_dats=True)
+    svc.store.put_item("libraries", {"type": "folder", "name": "Local", "path": str(lib),
+                                     "is_default": True, "enable": True})
+    svc.reload_libraries()
+    svc.store.update_settings({"rename_on_import": False, "reconcile_after_import": False})
+    svc._rescan_library = lambda *a, **k: None
+    return svc, lib
+
+
+class _Client:
+    name = romarr_name = display_name = "fake"
+    protocol = "torrent"
+    romarr_id = config_id = "fake-1"
+    enabled = configured = True
+
+    def __init__(self, path):
+        self._rows = [{"hash": "abc", "name": "Clock Tower", "content_path": str(path)}]
+
+    def completed(self):
+        return list(self._rows)
+
+
+def sweep(svc, tmp_path, game, name, data):
+    folder = tmp_path / "dl"
+    folder.mkdir(exist_ok=True)
+    drop = folder / name
+    drop.write_bytes(data)
+    item = QueueItem(game=game, platform="snes", release=game, indexer="x", seeders=1, state="grabbed",
+                     download_id="abc", download_client="fake-1")
+    svc.queue = [item]
+    svc.clients = [_Client(drop)]
+    svc._import_finished()
+    return item
+
+
+def _release(title):
+    return Release(title=title, size=1_048_576, seeders=5, categories=(1000,),
+                   download_url="https://example.org/" + title, protocol="torrent", indexer="hub:test")
+
+
+@pytest.fixture
+def picker(tmp_path, monkeypatch):
+    svc, lib = _service(tmp_path)
+    old = lib / "snes" / "Alien 3 (USA) (Rev 1).zip"
+    old.write_bytes(b"rev 1")
+    grabbed = []
+    monkeypatch.setattr(svc, "downloads_allowed", lambda: True)
+    monkeypatch.setattr(svc, "grab", lambda pick, *a, **k: grabbed.append(pick.title) or {"ok": True,
+                                                                                         "release": pick.title})
+    return svc, old, grabbed, monkeypatch
+
+
+def test_a_replacement_never_grabs_the_file_it_replaces(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.request_replacement("Alien 3", "snes", str(old), [md5(USA)])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [_release("Alien 3 (USA) (Rev 1).zip")])
+    out = svc.request("Alien 3", "snes")
+    assert not out["ok"] and grabbed == [], "the same file is never its own replacement"
+    assert "1 is the file being replaced" in out["error"], out
+
+
+def test_a_replacement_tries_the_releases_it_names_first(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.request_replacement("Alien 3", "snes", str(old), [md5(USA)], names=["Alien 3 (USA)"])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [
+        _release("Alien 3 (USA) (Rev 1).zip"), _release("Alien 3 (Europe).zip"), _release("Alien 3 (USA).zip")])
+    assert svc.request("Alien 3", "snes")["ok"]
+    assert grabbed == ["Alien 3 (USA).zip"]
+
+
+def test_without_a_named_match_the_other_releases_are_still_tried(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.request_replacement("Alien 3", "snes", str(old), [md5(USA)], names=["Alien 3 (USA)"])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [
+        _release("Alien 3 (USA) (Rev 1).zip"), _release("Alien 3 (Europe).zip")])
+    assert svc.request("Alien 3", "snes")["ok"] and grabbed == ["Alien 3 (Europe).zip"]
+
+
+def test_an_ordinary_request_is_picked_as_before(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.want("Alien 3", "snes")
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [_release("Alien 3 (USA) (Rev 1).zip")])
+    assert svc.request("Alien 3", "snes")["ok"] and grabbed == ["Alien 3 (USA) (Rev 1).zip"]
+
+
+@pytest.fixture
+def patching(tmp_path, monkeypatch):
+    svc, lib = _service(tmp_path)
+    old = lib / "snes" / "Clock Tower (Japan) (Translated).sfc"
+    old.write_bytes(b"\x05" * 8192)
+    listed = {"status": "available", "game_id": 2374, "name": ENGLISH + ".sfc", "url": PATCH_URL}
+    calls = []
+    monkeypatch.setattr(ra.Catalogue, "patch_for", lambda _s, p, k, d: calls.append(d) or dict(listed))
+    patches = [("Clock Tower (En).ups", ups(SNES_BASE, SNES_TARGET))]
+    monkeypatch.setattr(ra, "fetch_patches", lambda url, suffixes, limit: list(patches))
+    code, out = svc.request_replacement("Clock Tower", "snes", str(old), [md5(SNES_TARGET)],
+                                        names=["Clock Tower (Japan)"], bases=[md5(SNES_BASE)])
+    assert code == 200 and out["base_hashes"] == [md5(SNES_BASE)], out
+    return svc, lib, old, listed, patches, calls, tmp_path
+
+
+def history(svc, kind):
+    return [e for e in svc.store.history(500) if e["kind"] == kind]
+
+
+def test_a_clean_base_is_patched_on_import_and_replaces_the_old_file(patching):
+    svc, lib, old, listed, patches, calls, tmp = patching
+    item = sweep(svc, tmp, "Clock Tower", "Clock Tower (Japan).sfc", SNES_BASE)
+    assert item.state == "imported", history(svc, "failed")
+    out = lib / "snes" / (ENGLISH + ".sfc")
+    assert out.read_bytes() == SNES_TARGET, "the patched release is published under its own name"
+    assert not (lib / "snes" / "Clock Tower (Japan).sfc").exists(), "the clean base itself is not filed"
+    assert not old.exists(), "the old file is retired after the verified import"
+    assert calls == [md5(SNES_TARGET)], "the patch is the one listed for the required hash"
+    [patched] = history(svc, "patched")
+    assert md5(SNES_BASE) in patched["detail"] and PATCH_URL in patched["detail"]
+    assert history(svc, "replaced") and not svc.store.wants("Clock Tower", "snes")
+
+
+def test_a_base_no_listed_patch_fits_is_refused(patching):
+    svc, lib, old, listed, patches, calls, tmp = patching
+    patches[:] = [("Other.ups", ups(SNES_BASE, SNES_BASE[:50] + b"OTHER" + SNES_BASE[55:]))]
+    item = sweep(svc, tmp, "Clock Tower", "Clock Tower (Japan).sfc", SNES_BASE)
+    assert item.state == "import-failed" and item.release_fault is True
+    assert any("no RetroAchievements patch turns it into" in e["detail"] for e in history(svc, "failed"))
+    assert old.exists() and sorted(p.name for p in (lib / "snes").iterdir()) == [old.name]
+
+
+def test_an_unreachable_patch_keeps_the_download_for_a_retry(patching):
+    svc, lib, old, listed, patches, calls, tmp = patching
+    listed["status"] = "busy"
+    item = sweep(svc, tmp, "Clock Tower", "Clock Tower (Japan).sfc", SNES_BASE)
+    assert item.state == "import-failed" and item.release_fault is not True
+    assert any("kept for a retry" in e["detail"] for e in history(svc, "failed"))
+    assert old.exists() and not (lib / "snes" / (ENGLISH + ".sfc")).exists()
+
+
+def test_the_required_release_itself_still_imports_unpatched(patching):
+    svc, lib, old, listed, patches, calls, tmp = patching
+    item = sweep(svc, tmp, "Clock Tower", ENGLISH + ".sfc", SNES_TARGET)
+    assert item.state == "imported" and calls == [], "no patch is fetched for the release itself"
+    assert not old.exists()
+
+
+def test_a_base_is_only_patched_when_the_request_names_it(patching):
+    svc, lib, old, listed, patches, calls, tmp = patching
+    svc.request_replacement("Clock Tower", "snes", str(old), [md5(SNES_TARGET)])
+    assert svc.store.base_hashes("Clock Tower", "snes") == []
+    item = sweep(svc, tmp, "Clock Tower", "Clock Tower (Japan).sfc", SNES_BASE)
+    assert item.state == "import-failed"
+    assert any("is not one this request requires" in e["detail"] for e in history(svc, "failed"))
+    assert old.exists() and calls == []
+
+
+def test_clearing_the_required_hashes_clears_the_names_and_bases(patching):
+    svc = patching[0]
+    assert svc.store.set_required_hashes("Clock Tower", "snes", [])
+    assert svc.store.base_hashes("Clock Tower", "snes") == [] == svc.store.release_names("Clock Tower", "snes")
+
+
+@pytest.mark.parametrize("field,value", [("names", "Alien 3"), ("names", ["x" * 301]), ("bases", ["nope"])])
+def test_bad_names_or_bases_are_refused(patching, field, value):
+    svc, lib, old, *_ = patching
+    code, out = svc.request_replacement("Clock Tower", "snes", str(old), [md5(SNES_TARGET)], **{field: value})
+    assert code == 400 and not out["ok"]
+
+
+# The repairs page's single action.
+
+def test_repair_searches_for_an_unpatched_release(library, monkeypatch):
+    svc, root, rev1, base, old_ct = library
+    searched = []
+    monkeypatch.setattr(svc, "request", lambda game, slug: searched.append(game) or {
+        "ok": False, "error": "no usable release among 0 result(s)"})
+    alien = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    code, out = svc.repair_case(alien["key"], md5(USA).upper())
+    assert code == 200 and out["action"] == "search" and out["found"] is False, out
+    assert "stays on Wanted" in out["message"] and searched == ["Alien 3"]
+    assert svc.store.required_hashes("Alien 3", "snes") == [md5(USA)]
+    assert svc.store.release_names("Alien 3", "snes") == ["Alien 3 (USA)"]
+    assert svc.store.base_hashes("Alien 3", "snes") == []
+
+
+def test_repair_patches_a_base_already_in_a_folder_library(library, monkeypatch):
+    svc, root, rev1, base, old_ct = library
+    monkeypatch.setattr(ra.Catalogue, "patch_for", lambda _s, p, k, d: {
+        "status": "available", "game_id": 2374, "name": ENGLISH, "url": PATCH_URL})
+    monkeypatch.setattr(ra, "fetch_patches", lambda *a: [("English.ups", ups(SNES_BASE, SNES_TARGET))])
+    assert svc.save_repairs_handoff(handoff_for(old_ct))[0] == 200
+    ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+    assert ct["candidates"][0]["patch_base"], "the base is in the library"
+    code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
+    assert code == 200 and out["action"] == "patch" and out["replaced"]["ok"] is True, out
+    assert not old_ct.exists() and base.read_bytes() == SNES_BASE
+    assert not svc.store.wants("Clock Tower", "snes"), "nothing is downloaded"
+
+
+def test_repair_downloads_the_base_when_the_library_has_none(library, monkeypatch):
+    svc, root, rev1, base, old_ct = library
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.local_path != str(base)], 0, "")
+    base.unlink()
+    monkeypatch.setattr(svc, "request", lambda game, slug: {"ok": True, "release": "Clock Tower (Japan).zip"})
+    data = handoff_for(old_ct)
+    data["items"][0]["candidates"].append({"name": "Clock Tower (Japan)", "expected_hash": md5(SNES_BASE),
+                                           "english": "unknown"})
+    assert svc.save_repairs_handoff(data)[0] == 200
+    ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+    english = next(c for c in ct["candidates"] if c["hash"] == md5(SNES_TARGET))
+    assert english["bases"] == [{"name": "Clock Tower (Japan)", "hash": md5(SNES_BASE)}]
+    code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
+    assert code == 200 and out["action"] == "base-and-patch" and out["found"] is True, out
+    assert "Clock Tower (Japan).zip" in out["message"]
+    game = out["game"]
+    assert svc.store.required_hashes(game, "snes") == [md5(SNES_TARGET)]
+    assert svc.store.base_hashes(game, "snes") == [md5(SNES_BASE)]
+    assert svc.store.release_names(game, "snes")[0] == "Clock Tower (Japan)", "the base's name is searched first"
+
+
+def test_repair_refuses_unknown_cases_and_releases_over_http(library):
+    svc, *_ = library
+    alien = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    server, url = served(svc)
+    try:
+        post = lambda body: requests.post(url + "/api/v1/repairs/repair", json=body, timeout=10,  # noqa: E731
+                                          headers={"X-Api-Key": "k"})
+        assert post({"key": "snes:" + "0" * 32, "hash": md5(USA)}).status_code == 404
+        assert post({"key": alien["key"], "hash": "0" * 32}).status_code == 400
+        assert post({"key": 5, "hash": md5(USA)}).status_code == 400
+    finally:
+        server.shutdown()

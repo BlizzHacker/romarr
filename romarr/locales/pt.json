@@ -577,5 +577,6 @@
   "Support Bundle": "Pacote de suporte",
   "Revision Scan Failed": "Falha ao analisar revisões.",
   "Health Check Failed": "A verificação de estado falhou",
-  "Import Files Remain": "Restam ficheiros de importação"
+  "Import Files Remain": "Restam ficheiros de importação",
+  "Repairs": "Reparos"
 }

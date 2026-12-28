@@ -577,5 +577,6 @@
   "Support Bundle": "Supportpaket",
   "Revision Scan Failed": "Revisionssökningen misslyckades.",
   "Health Check Failed": "Hälsokontrollen misslyckades",
-  "Import Files Remain": "Importfiler finns kvar"
+  "Import Files Remain": "Importfiler finns kvar",
+  "Repairs": "Reparationer"
 }

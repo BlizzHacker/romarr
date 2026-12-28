@@ -577,5 +577,6 @@
   "Support Bundle": "Balíček podpory",
   "Revision Scan Failed": "Kontrola revizí selhala.",
   "Health Check Failed": "Kontrola stavu se nezdařila",
-  "Import Files Remain": "Zůstaly soubory importu"
+  "Import Files Remain": "Zůstaly soubory importu",
+  "Repairs": "Opravy"
 }

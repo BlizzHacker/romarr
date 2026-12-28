@@ -166,6 +166,13 @@ class WantedItem:
     # replaces. Set only together with required hashes; empty means the
     # request adds a game. See docs/RETROACHIEVEMENTS.md.
     replaces: str = ""
+    # Release names a replacement's search tries first, such as the No-Intro
+    # name of the required release, or of the clean base for a patched one.
+    release_names: list[str] = field(default_factory=list)
+    # RetroAchievements hashes of clean bases: a download with one is patched,
+    # with the patch RetroAchievements lists for a required hash, and imported
+    # only when the output has that hash. Set only together with required hashes.
+    base_hashes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -235,6 +242,10 @@ class QueueItem:
     # a GBA request is a good release of the wrong game, so it is blocked for
     # the platform that refused it and stays available to the other.
     failure_platform: str = ""
+    # The RetroAchievements hash the import gate refused this download for,
+    # when the hash was its only fault. Carried onto the blocklist entry, so a
+    # later request that wants that hash lifts the block.
+    refused_hash: str = ""
     retained_torrent_hash: str = ""
     import_preview: dict = field(default_factory=dict)
     import_intent: dict = field(default_factory=dict)
@@ -1415,6 +1426,8 @@ class Store:
                     item.required_hashes = list(hashes)
                     if not hashes:
                         item.replaces = ""
+                        item.release_names = []
+                        item.base_hashes = []
                     break
             else:
                 return False
@@ -1422,10 +1435,13 @@ class Store:
         return True
 
     def request_replacement(self, game: str, platform: str, replaces: str,
-                            hashes: list[str]) -> WantedItem:
+                            hashes: list[str], *, names: list[str] | None = None,
+                            bases: list[str] | None = None) -> WantedItem:
         """Want a game again to replace `replaces` with a download that has one of `hashes`.
 
-        Adds the Wanted entry if needed, and sets both in one save.
+        `names` are release names its search tries first; `bases` are clean
+        bases a download may be patched from. Adds the Wanted entry if needed,
+        and sets them all in one save.
         """
         if not hashes or not replaces:
             raise ValueError("a replacement needs the file and required hashes")
@@ -1437,8 +1453,23 @@ class Store:
                 self.wanted.append(item)
             item.required_hashes = list(hashes)
             item.replaces = str(replaces)
+            item.release_names = list(names or [])
+            item.base_hashes = [h for h in (bases or []) if h not in hashes]
         self.save()
         return item
+
+    def release_names(self, game: str, platform: str) -> list[str]:
+        """The release names a Wanted entry's search tries first, or []."""
+        with self._lock:
+            return next((list(w.release_names) for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), [])
+
+    def base_hashes(self, game: str, platform: str) -> list[str]:
+        """The clean bases a Wanted entry's download may be patched from, or []."""
+        with self._lock:
+            return next((list(w.base_hashes) for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform
+                         and w.required_hashes), [])
 
     def replaces(self, game: str, platform: str) -> str:
         """The library file a Wanted entry replaces, or ""."""

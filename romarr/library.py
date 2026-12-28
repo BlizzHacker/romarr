@@ -2200,7 +2200,9 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     `staged_check`, when given, is called with every staged ROM file or set
     folder, loose or extracted, just before it is published, and raises
     `ValueError` to refuse it. It judges what the bytes are, not whether they
-    are safe, so it runs for loose files too.
+    are safe, so it runs for loose files too. For a single file it may rewrite
+    the staged bytes and return a new file name (same suffix) to publish them
+    under, as a patched base is; otherwise it returns None.
     """
     if not download.exists():
         msg = (
@@ -2486,7 +2488,27 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     if staged_scan is not None and _came_from_archive(source, [chosen.primary]):
                         staged_scan(staged)
                     if staged_check is not None:
-                        staged_check(staged)
+                        renamed = staged_check(staged)
+                        if renamed:
+                            # The check rewrote the staged bytes (a patched
+                            # base): publish them under the release's own name.
+                            moved = destination.with_name(str(renamed))
+                            if (not is_safe_name(moved.name, target_dir) or moved.name != str(renamed)
+                                    or moved.suffix.lower() != destination.suffix.lower()):
+                                raise ValueError(f"unsafe destination name: {renamed!r}")
+                            if moved.exists() and (not overwrite or moved.stat().st_size == 0):
+                                results.append(ImportResult(False, moved, _existing_destination(moved)))
+                                continue
+                            destination = moved
+                            if hash_index is not None:
+                                with staged.open("rb") as copied:
+                                    imported_sha1 = stream_sha1(copied)
+                                reason = duplicate_reason(hash_index, imported_sha1,
+                                                          duplicate_roots or (library_root,),
+                                                          suffix=staged.suffix, published=published_hashes)
+                                if reason:
+                                    results.append(ImportResult(False, destination, reason, verification=verdict))
+                                    continue
                     publish_staged(staged, destination, overwrite)
             except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
                 results.append(ImportResult(False, destination, f"copy/extraction or publication failed: {exc}"))

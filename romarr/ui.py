@@ -2058,6 +2058,7 @@ NAV = [
     ]),
     ('Wanted', [
         ('missing', 'Missing', 'missing'),
+        ('repairs', 'Repairs', None),
         ('lists', 'Lists', None),
         ('calendar', 'Calendar', None),
         ('collections', 'Collections', None),
@@ -2749,7 +2750,7 @@ function go(pageSpec){
   location.hash=pageSpec;
   sidebarSyncNav(page==='game'?'library':page);
   const titles={soundtracks:'Soundtracks',switch:'Switch Updates & DLC',library:'Games',game:'Game',add:'Add New Game',search:'Interactive Search',
-    missing:'Wanted — Missing',lists:'Import Lists',stats:'Statistics',
+    missing:'Wanted — Missing',repairs:'Wanted — Repairs',lists:'Import Lists',stats:'Statistics',
     discover:'Discover',capabilities:'Everything ROMarr Can Do',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',targets:'Send to devices',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
@@ -5833,6 +5834,91 @@ async function gameJournal(d,current){
     reader.readAsDataURL(file);
   };
 }
+// Repairs: library files RetroAchievements does not support, each with the
+// supported releases that would replace it (docs/RETROACHIEVEMENTS.md).
+RENDER.repairs=async()=>{
+  const version=pageVersion;
+  const d=await j('/api/v1/repairs').catch(()=>null);
+  if(version!==pageVersion||activePage!=='repairs')return;
+  if(!d||!Array.isArray(d.cases)){$('#page').innerHTML='<div class="empty">Repairs could not be loaded. Try again.</div>';return;}
+  const STATE={open:'Open',requested:'Requested','both-present':'A supported copy is already in the library',confirmed:'Confirmed',missing:'Not in this library'};
+  const ENGLISH={explicit:'English (tagged)',region:'English (region)'};
+  const h=d.handoff||{};
+  const handoff=h.loaded?`RAChecker handoff: ${esc(fmt(h.items))} file(s)${h.skipped?`, ${esc(fmt(h.skipped))} skipped`:''}, saved ${esc(fmtDate(h.saved_at))}.`
+    :(h.error?esc(h.error):'No RAChecker handoff saved.');
+  const s=d.summary||{};
+  const ra=d.retroachievements==='available'
+    ?`${esc(fmt(s.files||0))} file(s) checked${s.deferred?`; ${esc(fmt(s.deferred))} more on the next visit`:''}.`
+    :'RetroAchievements is not configured on the server, so only a saved handoff gives cases.';
+  const card=(c,i)=>{
+    // Any state with the old file still present can be acted on.
+    const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
+    const picks=c.candidates.map((x,k)=>`<label class="repair-candidate" style="display:block;margin:3px 0">
+        <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
+        ${esc(x.name)} <span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
+        ${x.patch_url?`<span class="pill" title="${esc(x.patch_url)}">Patch</span>`:''}
+        ${x.patch_base?'<span class="pill queued" title="The clean base is in the library">Base in library</span>'
+          :(x.patch_url&&(x.bases||[]).length?`<span class="pill" title="${esc('Downloads '+x.bases.map(b=>b.name||b.hash).join(' or ')+', then applies the patch')}">Built from the clean base</span>`:'')}
+        <code style="color:var(--dim)">${esc(x.hash)}</code></label>`).join('');
+    const log=(c.history||[]).map(e=>`<li><b>${esc(e.kind)}</b> <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span> ${esc(e.detail)}</li>`).join('');
+    return `<div class="card repair-case" data-repair="${i}" style="margin-bottom:12px">
+      <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(c.title||c.current_name)}</b>
+        <span class="pill${c.state==='confirmed'?'':' queued'}">${esc(STATE[c.state]||c.state)}</span>
+        <span class="help" style="margin:0">${esc(c.platform)} · ${esc((c.sources||[]).join(' + '))}</span></div>
+      <p class="help">Current file: <code>${esc(c.current_file||c.current_name)}</code> · RetroAchievements hash <code>${esc(c.current_hash)}</code></p>
+      ${(c.also_at||[]).length?`<p class="help">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
+      ${picks||'<p class="help">Your release criteria hide every supported release for this file.</p>'}
+      ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
+      ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button class="btn" data-repair-act="repair">Repair with this release</button>
+        <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
+        <button class="btn ghost" data-repair-act="staged">Import the staged file</button></div>
+        <p class="help repair-result" role="status"></p>`:''}
+      ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
+  };
+  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair with this release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <span class="help" style="margin:0">${ra} ${handoff}</span>
+      <label class="btn ghost" style="cursor:pointer">Import a RAChecker handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
+      ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the handoff</button>':''}</div>
+    ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
+  const send=async(url,body)=>{
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const data=await r.json().catch(()=>({}));
+    return {ok:r.ok&&data.ok!==false,message:data.error||data.reason||data.message||(data.replaced&&data.replaced.detail)||''};
+  };
+  $('#repair-handoff').onchange=async ev=>{
+    const file=ev.target.files&&ev.target.files[0];
+    if(!file)return;
+    let body;
+    try{body=JSON.parse(await file.text());}catch(_){toast('That file is not JSON.');return;}
+    const r=await send('/api/v1/repairs/handoff',body);
+    toast(r.ok?'Handoff saved.':(r.message||'The handoff was refused.'));
+    if(r.ok)go('repairs');
+  };
+  const clear=$('#repair-handoff-clear');
+  if(clear)clear.onclick=async()=>{await send('/api/v1/repairs/handoff/clear',{});go('repairs');};
+  $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
+    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
+    const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
+    const out=box.querySelector('.repair-result');
+    let r;
+    btn.disabled=true;out.textContent='Working…';
+    try{
+      if(btn.dataset.repairAct==='repair'){
+        r=await send('/api/v1/repairs/repair',{key:c.key,hash:pick.hash});
+      }else{
+        const path=box.querySelector('.repair-staged').value.trim();
+        if(!path){r={ok:false,message:'Enter the path of the staged file.'};}
+        else r=await send('/api/v1/manualimport',{path,platform:c.platform,
+          expected_retroachievements_hash:pick.hash,replaces:c.current_file});
+      }
+    }catch(_){r={ok:false,message:'The request failed. Try again.'};}
+    finally{btn.disabled=false;}
+    out.textContent=r.ok?(r.message||'Done.')+' Refreshing…':(r.message||'Refused.');
+    if(r.ok)setTimeout(()=>go('repairs'),r.message?4000:900);
+  });
+};
 let MISSING_VIEW='all';
 RENDER.missing=async()=>{
   const version=pageVersion;
