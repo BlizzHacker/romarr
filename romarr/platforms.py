@@ -427,7 +427,7 @@ PLATFORMS: tuple[Platform, ...] = (
     # `.m3u` is declared where the library actually uses it (99 of the Sharp
     # X68000 entries).
     Platform("c64", "Commodore 64",
-             (".d64", ".t64", ".d81", ".tap", ".prg", ".crt", ".zip"),
+             (".d64", ".t64", ".d81", ".tap", ".prg", ".crt", ".nib", ".g64", ".zip"),
              # The last of these is RomM's display name for the 688-row C64
              # folder. It resolved to nothing at all before, because no alias
              # here spells the machine the way the catalogue does.

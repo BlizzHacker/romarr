@@ -576,6 +576,39 @@ def is_other_release(release: Release) -> bool:
         c in OTHER_CATEGORIES or c in PC_GENERIC_CATEGORIES for c in release.categories)
 
 
+_AMBIGUOUS_PC_EXTENSIONS = frozenset({
+    ".iso", ".bin", ".img", ".cue", ".gz", ".zip", ".7z", ".rar", ".tar", ".dmg", ".exe",
+})
+
+
+def _has_explicit_console_evidence(release: Release, platform) -> bool:
+    """Whether a release's title explicitly proves a non-PC console platform.
+
+    Used for console disc images filed under PC (4000), PC/ISO (4020), or
+    PC/Games (4050) on indexers such as NZBGeek that lack dedicated console
+    subcategories. Requires an explicit platform name/alias or a non-generic
+    console ROM/disc extension (never bare `.iso`/`.bin`/`.zip`), and refuses
+    any release carrying PC scene/repack markers or non-game markers.
+    """
+    if platform is None or platform.slug == "win":
+        return False
+    lowered = (release.title or "").lower()
+    spaced = re.sub(r"[._\-]+", " ", lowered)
+    if any(_mentions(spaced, m) for m in _NOT_A_GAME_MARKERS):
+        return False
+    if any(_mentions(lowered, marker) for marker in PC_RELEASE_MARKERS):
+        return False
+    console_exts = tuple(e for e in _evidence_extensions(platform) if e.lower() not in _AMBIGUOUS_PC_EXTENSIONS)
+    if console_exts and _has_extension(lowered, console_exts):
+        return True
+    if _mentions(lowered, platform.slug.lower()) or _mentions(lowered, platform.name.lower()):
+        return True
+    return any(
+        _mentions(lowered, a) for a in platform.aliases
+        if a.lower() not in _NON_SCORING_ALIASES
+    )
+
+
 def other_has_rom_evidence(release: Release, platform) -> bool:
     """Whether an "Other" release's title proves it is a ROM for `platform`.
 
@@ -590,7 +623,7 @@ def other_has_rom_evidence(release: Release, platform) -> bool:
     if any(_mentions(spaced, m) for m in _NOT_A_GAME_MARKERS):
         return False
     if any(c in PC_GENERIC_CATEGORIES for c in release.categories) and platform.slug != "win":
-        return False
+        return _has_explicit_console_evidence(release, platform)
     if platform.slug == "win":
         if any(_mentions(spaced, m) for m in _OTHER_OS_MARKERS):
             return False
@@ -1504,7 +1537,8 @@ def judge(release: Release, wanted: str,
         return Judgement(-1000, verdict="not a game release (wrong category)")
     if platform is not None and platform.media != "digital" and release.categories:
         if all(4000 <= c < 5000 for c in release.categories):
-            return Judgement(-300, verdict="a PC release (PC categories)")
+            if not _has_explicit_console_evidence(release, platform):
+                return Judgement(-300, verdict="a PC release (PC categories)")
     packaged = platform is not None and platform.slug in PACKAGE_PLATFORMS
     named = matched_title(release.title, wanted, aliases, packaged=packaged)
     longer_name = not named and browsing and bool(_extra_word(release.title, wanted))
