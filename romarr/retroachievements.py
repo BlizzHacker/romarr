@@ -13,13 +13,13 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import zipfile
 
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
-SYSTEMS = {"snes": 3, "psx": 12}
-FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue"}}
+SYSTEMS = {"snes": 3, "psx": 12, "gba": 5}
+FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue"}, "gba": {".gba"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
 HASH = re.compile(r"[0-9a-f]{32}")
-CARTRIDGES = {"snes"}  # platforms content_hash can identify from bytes in memory
+CARTRIDGES = {"snes", "gba"}  # platforms content_hash can identify from bytes in memory
 
 def _inside(path, root):
     """Resolve to a regular file confined to the owning library."""
@@ -130,18 +130,25 @@ def _copier_header(size):
     """SNES copier headers are 512 bytes beyond a multiple of 8 KiB."""
     return 512 if size % 0x2000 == 512 else 0
 
-def _zip_hash(path):
-    """Hash the single SNES ROM in a zip, streamed in bounded chunks and never extracted."""
+def _header(platform, size):
+    """Bytes before the ROM that RetroAchievements skips: only an SNES copier header.
+
+    A Game Boy Advance ROM is hashed whole.
+    """
+    return _copier_header(size) if platform == "snes" else 0
+
+def _zip_hash(path, platform):
+    """Hash the single cartridge ROM in a zip, streamed in bounded chunks and never extracted."""
     try:
         with zipfile.ZipFile(path) as archive:
             roms = [info for info in archive.infolist()
-                    if not info.is_dir() and Path(info.filename).suffix.lower() in FORMATS["snes"]]
+                    if not info.is_dir() and Path(info.filename).suffix.lower() in FORMATS[platform]]
             if len(roms) != 1:
                 return None
             info = roms[0]
             if info.flag_bits & 0x1 or info.file_size > LIMIT + 512:
                 return None
-            skip = _copier_header(info.file_size)
+            skip = _header(platform, info.file_size)
             if info.file_size <= skip:
                 return None
             left = min(info.file_size - skip, LIMIT)
@@ -171,7 +178,7 @@ def content_hash(data, platform, name):
     """Return the official hash of cartridge bytes in memory, or None when unsupported."""
     if not hashes_loose(platform, name):
         return None
-    skip = _copier_header(len(data))
+    skip = _header(platform, len(data))
     if len(data) <= skip:
         return None
     return hashlib.md5(memoryview(data)[skip:skip + LIMIT],  # nosec B324: public content identifier
@@ -182,15 +189,15 @@ def rom_hash(path, platform, root):
     try:
         root = root.resolve(strict=True)
         path = _inside(path, root)
-        if platform == "snes" and path.suffix.lower() == ".zip":
-            return _zip_hash(path)
+        if platform in CARTRIDGES and path.suffix.lower() == ".zip":
+            return _zip_hash(path, platform)
         if path.suffix.lower() not in FORMATS.get(platform, ()):
             return None
         digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
-        if platform == "snes":
+        if platform in CARTRIDGES:
             with path.open("rb") as roma:
                 size = roma.seek(0, 2)
-                skip = _copier_header(size)
+                skip = _header(platform, size)
                 if size <= skip:
                     return None
                 roma.seek(skip)

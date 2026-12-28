@@ -12047,7 +12047,7 @@ RENDER.media=()=>settingsPage('Media Management',
      +'&lt;root&gt;/&lt;platform&gt;/&lt;rom&gt;; Structure B adds a roms/ level. '
      +'Per-library overrides live on the Libraries page.')
   +chk('import_require_verified','Refuse cartridge downloads that do not verify against a loaded DAT for their platform',SETTINGS.import_require_verified)
-  +chk('import_require_retroachievements','Refuse SNES downloads that are not a RetroAchievements-supported release meeting the criteria below (needs the server\'s RetroAchievements key)',SETTINGS.import_require_retroachievements)
+  +chk('import_require_retroachievements','Refuse SNES and Game Boy Advance downloads that are not a RetroAchievements-supported release meeting the criteria below (needs the server\'s RetroAchievements key)',SETTINGS.import_require_retroachievements)
   +chk('retroachievements_other_languages','RetroAchievements releases: offer other languages after English ones',SETTINGS.retroachievements_other_languages)
   +sel('retroachievements_prefer','RetroAchievements releases: among English releases',
      [['retail','Prefer a retail release, then a patched one'],['patch','Prefer a patched release, then a retail one']],
