@@ -28,7 +28,9 @@ is checked. The response and History record `patch_url`. See
 
 ROMarr writes a sibling named `Base [Patch title].extension`. If that name
 exists, the request is refused. It doesn't unpack archives, change the base,
-or apply patches automatically. The game page shows the variants recorded in
+or apply patches automatically. The exception is a repair you approve under Wanted → Repairs,
+which applies the patch RetroAchievements lists to a clean base; see
+[RetroAchievements](RETROACHIEVEMENTS.md). The game page shows the variants recorded in
 History, with the base, patch and output SHA-256 recorded for each successful
 run. If a generated file is moved or deleted manually, the History record
 is not removed. The ROM and result are capped at 64 MiB, and the patch at
@@ -62,7 +64,7 @@ exact same-stem lowercase extension sidecar, for example `Example.nes` and
    The clean source and its sidecar are left in place.
 
 Normal and bulk Manual Import still import the original. Automatic download
-imports do not apply patches; URL fetching, xdelta, archives and disc sets
+imports do not apply patches, except the clean base of an approved repair; URL fetching, xdelta, archives and disc sets
 are not supported here. This Manual Import path requires POSIX-style pinned
 directory support and a filesystem that permits same-directory hard links.
 Windows and filesystems without those protections fail closed; the existing
