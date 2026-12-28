@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -262,10 +263,43 @@ def rom_hash(path, platform, root):
     except (OSError, ValueError, RuntimeError):
         return None
 
-class Catalogue:
-    """Cache console catalogues for a day; never send a ROM or its hash."""
+_DAY = 86400
 
-    def __init__(self):
+
+def _read_cache(path):
+    """A saved cache file's JSON, or None when it is missing, unreadable or another version."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) and data.get("version") == 1 else None
+
+
+def _write_cache(path, data):
+    """Write a cache file atomically, private to ROMarr; a failure only costs a fetch later."""
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temp = path.with_name(path.name + ".partial")
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, **data}, handle)
+        os.replace(temp, path)
+    except OSError:
+        pass
+
+
+class Catalogue:
+    """Cache console catalogues for a day; never send a ROM or its hash.
+
+    With a `cache_dir`, the catalogues and release lists are also kept on disk
+    with their expiry, so a restart does not fetch them all again. They are
+    public RetroAchievements data; the key is never written.
+    """
+
+    def __init__(self, cache_dir=None):
+        self.cache_dir = Path(cache_dir) if cache_dir else None
+        self._releases_loaded = False
         self._data = {}
         self._retry = {}
         self._locks = {system: threading.Lock() for system in SYSTEMS.values()}
@@ -286,17 +320,70 @@ class Catalogue:
             try:
                 entry = self._data.get(system)
                 if not entry or now >= entry[0]:
-                    if now < self._retry.get(system, 0):
-                        return {"status": "unavailable"}
-                    try:
-                        entry = (now + 86400, *self._download(system, key))
-                    except (OSError, ValueError, http.client.HTTPException):
-                        self._retry[system] = time.monotonic() + 300
-                        return {"status": "unavailable"}  # never log an exception containing the key
+                    entry = self._saved_console(system, now)
+                    if entry is None:
+                        if now < self._retry.get(system, 0):
+                            return {"status": "unavailable"}
+                        try:
+                            entry = (now + _DAY, *self._download(system, key))
+                        except (OSError, ValueError, http.client.HTTPException):
+                            self._retry[system] = time.monotonic() + 300
+                            return {"status": "unavailable"}  # never log an exception containing the key
+                        self._save_console(system, entry)
                     self._data[system] = entry
             finally:
                 lock.release()
         return entry
+
+    def _saved_console(self, system, now):
+        """A console catalogue saved before a restart, while it has not expired; or None."""
+        if self.cache_dir is None:
+            return None
+        data = _read_cache(self.cache_dir / f"console-{system}.json")
+        try:
+            left = float(data["expires"]) - time.time()
+            hashes = {str(h): (int(g), int(c)) for h, (g, c) in data["hashes"].items() if HASH.fullmatch(str(h))}
+            titles = {int(g): str(t)[:200] for g, t in data["titles"].items()}
+        except (TypeError, KeyError, ValueError, AttributeError):
+            return None
+        if not 0 < left <= _DAY or not hashes:
+            return None
+        return (now + left, hashes, titles)
+
+    def _save_console(self, system, entry):
+        if self.cache_dir is not None:
+            _write_cache(self.cache_dir / f"console-{system}.json", {
+                "expires": time.time() + max(0.0, entry[0] - time.monotonic()),
+                "hashes": {h: list(v) for h, v in entry[1].items()},
+                "titles": {str(g): t for g, t in entry[2].items()}})
+
+    def _load_releases(self, now):
+        """Release lists saved before a restart, merged in once; expired ones are dropped."""
+        self._releases_loaded = True
+        if self.cache_dir is None:
+            return
+        data = _read_cache(self.cache_dir / "releases.json")
+        try:
+            rows = data["rows"].items()
+        except (TypeError, KeyError, AttributeError):
+            return
+        wall = time.time()
+        for game_id, (expires, listed) in rows:
+            try:
+                left = float(expires) - wall
+                if 0 < left <= _DAY and isinstance(listed, list):
+                    self._releases.setdefault(int(game_id), (now + left, [dict(r) for r in listed]))
+            except (TypeError, ValueError):
+                continue
+            if len(self._releases) >= _RELEASE_CACHE:
+                break
+
+    def _save_releases(self):
+        if self.cache_dir is not None:
+            mono, wall = time.monotonic(), time.time()
+            _write_cache(self.cache_dir / "releases.json", {"rows": {
+                str(game_id): [wall + max(0.0, expires - mono), rows]
+                for game_id, (expires, rows) in list(self._releases.items())}})
 
     def check(self, platform, key, digest):
         """Return only the exact hash result, or an explicit transient status."""
@@ -336,6 +423,10 @@ class Catalogue:
         if title is None:
             return {"status": "no_match"}
         now = time.monotonic()
+        if not self._releases_loaded:
+            with self._release_lock:
+                if not self._releases_loaded:
+                    self._load_releases(now)
         cached = self._releases.get(game_id)
         if not cached or now >= cached[0]:
             if not self._release_lock.acquire(blocking=False):
@@ -354,7 +445,8 @@ class Catalogue:
                         return {"status": "unavailable"}  # never log an exception containing the key
                     while len(self._releases) >= _RELEASE_CACHE:
                         self._releases.pop(next(iter(self._releases)))
-                    cached = self._releases[game_id] = (now + 86400, rows)
+                    cached = self._releases[game_id] = (now + _DAY, rows)
+                    self._save_releases()
             finally:
                 self._release_lock.release()
         return {"status": "available", "game_id": game_id, "title": title,

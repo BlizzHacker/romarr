@@ -1350,7 +1350,8 @@ class ROMarr:
         except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
             log.warning("Shared cache: Redis settings could not be applied; using memory")
         self._ra_key = str(e.get(retroachievements.KEY_ENV) or "").strip()
-        self._ra_catalogue = retroachievements.Catalogue()
+        self._ra_catalogue = retroachievements.Catalogue(
+            Path(self.store.path).parent / "cache" / "retroachievements")
         self.free_game_collector = FreeGameCollector(
             region=e.get("ROMARR_GIVEAWAY_COUNTRY", "US"), store=self.store)
         self._remember_collection_owners()
@@ -8156,9 +8157,14 @@ class ROMarr:
         """Each local library file ROMarr can hash for RetroAchievements, with its hash.
 
         Hashes are cached by path, size and modification time, so only new or
-        changed files are read again. Rows ROMarr cannot read are left out.
+        changed files are read again. The cache is kept on disk as well, so a
+        restart does not read the whole library again. Rows ROMarr cannot read
+        are left out.
         """
-        cache = self.__dict__.setdefault("_ra_hash_cache", {})
+        cache = self.__dict__.get("_ra_hash_cache")
+        if cache is None:
+            cache = self.__dict__.setdefault("_ra_hash_cache", self._load_ra_hash_cache())
+        added = 0
         seen: set[str] = set()
         out = []
         for row in list((self._library_cache or (None,))[0] or ()):
@@ -8182,15 +8188,51 @@ class ROMarr:
                     digest = retroachievements.rom_hash(path, slug, root) or ""
                 finally:
                     self._ra_catalogue.hash_slots.release()
-                if len(cache) > 20000:
+                if len(cache) > self.RA_HASH_CACHE_ROWS:
                     cache.clear()
                 cache[key] = digest
+                added += 1
             if not digest:
                 continue
             seen.add(str(path))
             out.append({"platform": slug, "path": str(path), "name": path.name, "hash": digest, "row": row,
                         "library_id": str(getattr(row, "library_id", "") or "")})
+        if added:
+            self._save_ra_hash_cache(cache)
         return out
+
+    #: Files whose RetroAchievements hashes are remembered, in memory and on disk.
+    RA_HASH_CACHE_ROWS = 20000
+
+    def _ra_hash_cache_path(self) -> Path:
+        return Path(self.store.path).parent / "cache" / "retroachievements-hashes.json"
+
+    def _load_ra_hash_cache(self) -> dict:
+        """The saved hash cache, or an empty one when it is missing or unreadable."""
+        try:
+            data = json.loads(self._ra_hash_cache_path().read_text(encoding="utf-8"))
+            rows = data["rows"] if data.get("version") == 1 else []
+            return {(str(p), int(size), int(mtime)): str(digest)
+                    for p, size, mtime, digest in rows[:self.RA_HASH_CACHE_ROWS]
+                    if digest == "" or retroachievements.HASH.fullmatch(str(digest))}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return {}
+
+    def _save_ra_hash_cache(self, cache: dict) -> None:
+        """Write the hash cache atomically; a failed write only costs a re-read later."""
+        path = self._ra_hash_cache_path()
+        lock = self.__dict__.setdefault("_ra_hash_cache_lock", threading.Lock())
+        with lock:
+            rows = [[p, size, mtime, digest] for (p, size, mtime), digest in list(cache.items())]
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                temp = path.with_name(path.name + ".partial")
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump({"version": 1, "rows": rows}, handle)
+                os.replace(temp, path)
+            except OSError:
+                log.warning("the RetroAchievements hash cache could not be saved")
 
     def _preferred_copies(self, files: list[dict]) -> tuple[list[dict], dict[tuple[str, str], list[str]]]:
         """The files repairs act on, one per platform and hash, and where other copies are.

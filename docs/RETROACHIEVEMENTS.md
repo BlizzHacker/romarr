@@ -121,6 +121,11 @@ ranked by your criteria. Cases come from two places:
 - **ROMarr's own check.** Each SNES and Game Boy Advance file ROMarr can hash, loose or zipped, is
   looked up. An unsupported file whose set the title names becomes a case. One
   visit fetches up to 50 release lists; the rest follow on later visits.
+  File hashes are cached by path, size, and modification time, in memory and in
+  `cache/retroachievements-hashes.json` beside ROMarr's data, so after a restart
+  only new or changed files are read again. Console catalogues and release lists
+  are kept for their day in `cache/retroachievements/` as well. They are public
+  RetroAchievements data, and the key is never written.
 - **A RAChecker handoff.** Import a version 1 handoff JSON (up to 4 MiB) on
   the page, or `POST /api/v1/repairs/handoff`. Its files are matched to the
   library by RetroAchievements hash, so RAChecker's paths do not matter. It is

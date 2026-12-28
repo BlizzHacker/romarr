@@ -5838,6 +5838,7 @@ async function gameJournal(d,current){
 // supported releases that would replace it (docs/RETROACHIEVEMENTS.md).
 RENDER.repairs=async()=>{
   const version=pageVersion;
+  $('#page').innerHTML='<div class="empty">Checking the library for repairs&hellip;</div>';
   const d=await j('/api/v1/repairs').catch(()=>null);
   if(version!==pageVersion||activePage!=='repairs')return;
   if(!d||!Array.isArray(d.cases)){$('#page').innerHTML='<div class="empty">Repairs could not be loaded. Try again.</div>';return;}

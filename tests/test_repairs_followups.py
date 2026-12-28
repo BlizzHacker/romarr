@@ -222,3 +222,40 @@ def test_a_fix_patch_that_does_not_fit_changes_nothing(fix_patch):
     code, out = svc.repair_case(case["key"], md5(FIXED))
     assert code == 400 and "does not fit your file" in out["error"], out
     assert rev1.exists() and not list((root / "snes").glob("*Fix*"))
+
+
+# -- the hash cache survives a restart ------------------------------------------
+
+def test_library_hashes_are_not_read_again_after_a_restart(library, monkeypatch):
+    from romarr import retroachievements as ra
+    from romarr.app import ROMarr
+    svc, root, rev1, base, old_ct = library
+    first = svc._library_ra_files()
+    assert first and (svc.store.path.parent / "cache" / "retroachievements-hashes.json").exists()
+    again = ROMarr.__new__(ROMarr)
+    again.store, again._library_cache = svc.store, svc._library_cache
+    again._ra_catalogue, again.game_libraries = svc._ra_catalogue, svc.game_libraries
+    monkeypatch.setattr(ra, "rom_hash", lambda *a: (_ for _ in ()).throw(AssertionError("read again")))
+    for name in ("_slug_of", "_is_local", "_owned_media"):
+        monkeypatch.setattr(again, name, getattr(svc, name))
+    assert [f["hash"] for f in again._library_ra_files()] == [f["hash"] for f in first]
+
+
+def test_a_changed_file_is_hashed_again(library):
+    import os
+    svc, root, rev1, base, old_ct = library
+    before = {f["path"]: f["hash"] for f in svc._library_ra_files()}
+    base.write_bytes(b"\x01" * 4096)
+    os.utime(base, ns=(1, 1))
+    after = {f["path"]: f["hash"] for f in svc._library_ra_files()}
+    assert after[str(base.resolve())] != before[str(base.resolve())]
+
+
+def test_an_unreadable_hash_cache_is_ignored(library):
+    svc, *_ = library
+    path = svc.store.path.parent / "cache" / "retroachievements-hashes.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    assert svc._load_ra_hash_cache() == {}
+    path.write_text('{"version": 1, "rows": [["/x", 1, 2, "not-a-hash"]]}')
+    assert svc._load_ra_hash_cache() == {}
