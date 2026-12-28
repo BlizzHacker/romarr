@@ -243,3 +243,11 @@ def test_doctor_preserves_valid_root_details_with_malformed_entries():
     })["doctor"]
     assert "No available libraries" in result and "/denied" in result
     assert "Access denied" in result and "Library Scan Failed" in result
+
+
+def test_doctor_malformed_folder_error_preserves_server_message():
+    """An object that cannot be converted to text must not hide server errors."""
+    payload = {"ok": False, "error": "No available libraries", "coverage_complete": False,
+               "roots": [{"path": "/denied", "ok": False, "error": {"toString": None}}]}
+    result = run_health(REPORT, "doctor", doctor=payload)["doctor"]
+    assert "No available libraries" in result and "/denied" in result and "Unavailable" in result

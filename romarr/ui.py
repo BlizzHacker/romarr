@@ -16800,7 +16800,7 @@ RENDER.health=async()=>{
   };
   bindScan($('#run-library-doctor'),'#doctor-out','/api/v1/doctor/scan','Library Scan Failed',(out,d)=>{
     const roots=Array.isArray(d?.roots)?d.roots.filter(r=>r&&typeof r.path==='string'):[];
-    const rootDetails=roots.length?'<details class="doctor-detail"><summary>'+esc(t('Library Folders'))+' ('+esc(fmt(roots.length))+')</summary><ul class="health-detail-list">'+roots.map(r=>detailRow(r.path,r.ok===true?(r.coverage_complete===true?t('Files checked'):t('Partial')):t(r.error||'Unavailable'),r.ok===true&&Number.isInteger(r.files_checked)?fmt(r.files_checked):t('Unavailable'))).join('')+'</ul></details>':'';
+    const rootDetails=roots.length?'<details class="doctor-detail"><summary>'+esc(t('Library Folders'))+' ('+esc(fmt(roots.length))+')</summary><ul class="health-detail-list">'+roots.map(r=>detailRow(r.path,r.ok===true?(r.coverage_complete===true?t('Files checked'):t('Partial')):t(typeof r.error==='string'&&r.error?r.error:'Unavailable'),r.ok===true&&Number.isInteger(r.files_checked)?fmt(r.files_checked):t('Unavailable'))).join('')+'</ul></details>':'';
     if(d?.ok!==true||!Number.isInteger(d.total_files)||d.total_files<0||!d.summary
       ||['broken_cues','empty_files','duplicate_groups','compressible_discs'].some(k=>!Array.isArray(d[k]))){
       paint(out,'failed','Library Scan Failed',explain(d)||t('Invalid library scan response.'));

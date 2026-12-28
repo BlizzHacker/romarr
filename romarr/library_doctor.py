@@ -43,7 +43,7 @@ class _InventoryBudget:
     entries: int = _MAX_SCAN_ENTRIES
     descriptor_bytes: int = _MAX_DESCRIPTOR_TOTAL_BYTES
     references: int = _MAX_DESCRIPTOR_REFERENCES
-    scanned_directories: set[tuple[int, int]] | None = None
+    scanned_entries: set[tuple[int, int, str, int, int]] | None = None
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -221,7 +221,7 @@ def _local_directory(path: Path) -> bool:
 
 @contextmanager
 def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int],
-                    *, scanned_directories: set[tuple[int, int]] | None = None):
+                    *, directory_ids: list[tuple[int, int]] | None = None):
     """Enumerate through the existing pinned library directory guard."""
     with _PinnedLibrary(base, expected=identity) as pins:
         if folder == base:
@@ -229,25 +229,17 @@ def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int],
         else:
             descriptor, path, _ = pins.parent((folder.relative_to(base) / ".listing").as_posix())
         pins.validate()
-        directory_id = None
-        if scanned_directories is not None:
-            # Read identity from the actual pinned directory, not its alias path.
+        if directory_ids is not None:
             info = os.stat(path, follow_symlinks=False) if pins.windows else os.fstat(descriptor)
             if not stat.S_ISDIR(info.st_mode) or _linked(info):
                 raise ValueError("Library directory changed.")
             if info.st_ino:
-                directory_id = (info.st_dev, info.st_ino)
-                if directory_id in scanned_directories:
-                    yield iter(())
-                    pins.validate()
-                    return
-        # Windows uses the validated native directory binding; POSIX can
-        # enumerate the descriptor directly.
+                directory_ids.append((info.st_dev, info.st_ino))
+        # Inspect each mount view: directory identity alone does not establish
+        # that mounted descendants are identical.
         with os.scandir(path if pins.windows else descriptor) as entries:
             yield entries
         pins.validate()
-        if scanned_directories is not None and directory_id is not None:
-            scanned_directories.add(directory_id)
 
 
 def _scoped_stat(base: Path, path: Path, identity: tuple[int, int]) -> os.stat_result:
@@ -352,7 +344,7 @@ def scan_library_health(
     on_walk_error: Callable[[OSError], None] | None = None,
     inventory_budget: _InventoryBudget | None = None,
     exclude_roots: frozenset[Path] = frozenset(),
-    exclude_root_identities: frozenset[tuple[int, int]] = frozenset(),
+    classification_base: Path | None = None,
     expected_identity: tuple[int, int] | None = None,
 ) -> dict:
     """Audit a local folder without modifying its files."""
@@ -364,6 +356,7 @@ def scan_library_health(
         return {"ok": False, "error": str(exc), "health_score": 0}
     limit = configured_max_files(max_files)
     budget = inventory_budget if inventory_budget is not None else _InventoryBudget()
+    classification_base = classification_base or base
     partial = False
     def incomplete(error=None):
         """Marks the scan as incomplete and invokes the error callback if provided."""
@@ -396,15 +389,16 @@ def scan_library_health(
             break
         budget.directories -= 1
         cur_dir = pending.pop()
-        rel_dir = cur_dir.relative_to(base)
+        rel_dir = cur_dir.relative_to(classification_base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
         selected = []
         children = []
+        directory_ids: list[tuple[int, int]] = []
+        selected_keys: set[tuple[int, int, str, int, int]] = set()
         try:
             listing = (_scoped_scandir(base, cur_dir, identity)
-                       if budget.scanned_directories is None else
-                       _scoped_scandir(base, cur_dir, identity,
-                                       scanned_directories=budget.scanned_directories))
+                       if budget.scanned_entries is None else
+                       _scoped_scandir(base, cur_dir, identity, directory_ids=directory_ids))
             with listing as entries:
                 for entry in entries:
                     if not budget.entries:
@@ -414,12 +408,9 @@ def scan_library_health(
                     try:
                         info = entry.stat(follow_symlinks=False)
                         if (os.name == "nt" and stat.S_ISREG(info.st_mode)
-                                and Path(entry.name).suffix.lower() in parsers):
+                                and (Path(entry.name).suffix.lower() in parsers
+                                     or (budget.scanned_entries is not None and not info.st_ino))):
                             # Windows DirEntry.stat() does not provide file IDs.
-                            info = _scoped_stat(base, cur_dir / entry.name, identity)
-                        elif (os.name == "nt" and exclude_root_identities and stat.S_ISDIR(info.st_mode)
-                              and not _linked(info) and not info.st_ino):
-                            # Windows DirEntry metadata omits directory file IDs.
                             info = _scoped_stat(base, cur_dir / entry.name, identity)
                     except (OSError, ValueError) as exc:
                         incomplete(exc)
@@ -427,8 +418,7 @@ def scan_library_health(
                     if _linked(info):
                         incomplete()
                     elif stat.S_ISDIR(info.st_mode):
-                        if (cur_dir / entry.name in exclude_roots
-                                or (info.st_ino and (info.st_dev, info.st_ino) in exclude_root_identities)):
+                        if cur_dir / entry.name in exclude_roots:
                             continue  # This configured subroot has its own scan.
                         if len(children) + len(pending) < budget.directories:
                             children.append(cur_dir / entry.name)
@@ -436,15 +426,27 @@ def scan_library_health(
                             directory_limit_reached = True
                             incomplete()
                     elif stat.S_ISREG(info.st_mode):
+                        # A named entry may be exposed through several mount views.
+                        # Keep hard links at different names/directories distinct, and
+                        # do not conflate a mounted replacement with the hidden file.
+                        entry_key = None
+                        if budget.scanned_entries is not None and directory_ids and info.st_ino:
+                            entry_key = (*directory_ids[0], entry.name, info.st_dev, info.st_ino)
+                            if entry_key in budget.scanned_entries or entry_key in selected_keys:
+                                continue
                         if total_files + len(selected) >= limit:
                             truncated = True
                             break
                         selected.append((entry.name, info))
+                        if entry_key is not None:
+                            selected_keys.add(entry_key)
         except (OSError, ValueError) as exc:
             if cur_dir == base:
                 return {"ok": False, "error": "Library folder could not be read.", "health_score": 0}
             incomplete(exc)
             continue
+        if budget.scanned_entries is not None:
+            budget.scanned_entries.update(selected_keys)
         pending.extend(sorted(children, reverse=True))
 
         owned_tracks = set()
@@ -609,10 +611,8 @@ def scan_configured_libraries(
 ) -> dict:
     """Scan distinct configured roots with one shared file and inventory budget."""
     limit = configured_max_files(max_files)
-    budget = _InventoryBudget(scanned_directories=set())
+    budget = _InventoryBudget(scanned_entries=set())
     selected: dict[Path, tuple[int, int]] = {}
-    identities: set[tuple[int, int]] = set()
-    aliases: set[Path] = set()
     coverage = [{"path": path, "ok": False, "coverage_complete": False,
                  "files_checked": None, "error": error}
                 for path, error in selection_errors]
@@ -630,11 +630,7 @@ def scan_configured_libraries(
             continue
         if path in selected:
             continue
-        if identity[1] and identity in identities:
-            aliases.add(path)
-            continue
         selected[path] = identity
-        identities.add(identity)
 
     results: list[tuple[Path, dict]] = []
     total_files = 0
@@ -645,11 +641,12 @@ def scan_configured_libraries(
             coverage.append({"path": str(root), "ok": False, "coverage_complete": False,
                              "files_checked": None, "error": "Scan limit reached."})
             continue
-        children = frozenset(other for other in (*selected, *aliases) if root in other.parents)
-        other_identities = frozenset(item for item in identities if item[1] and item != identity)
+        children = frozenset(other for other in selected if root in other.parents)
+        classification_base = min((other for other in selected if other == root or other in root.parents),
+                                  key=lambda other: len(other.parts))
         report = scan_library_health(root, max_files=limit - total_files,
                                      on_walk_error=on_walk_error, inventory_budget=budget,
-                                     exclude_roots=children, exclude_root_identities=other_identities,
+                                     exclude_roots=children, classification_base=classification_base,
                                      expected_identity=identity)
         if not report["ok"]:
             coverage.append({"path": str(root), "ok": False, "coverage_complete": False,

@@ -1088,3 +1088,19 @@ def test_http_library_doctor_does_not_fall_back_when_all_libraries_disabled(serv
     report = json.loads(body)
     assert status == 200 and not report["ok"]
     assert report["roots"] == [] and report["coverage_complete"] is False
+
+
+def test_http_library_doctor_enabled_empty_path_uses_default(served, tmp_path):
+    """An enabled library with an empty configured path retains its default fallback."""
+    svc, url = served
+    (Path(svc.library) / "default.nes").write_bytes(b"default")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "other.nes").write_bytes(b"other")
+    svc.store.settings["libraries"] = []
+    svc.store.put_item("libraries", {"type": "folder", "path": "", "enable": True})
+    svc.store.put_item("libraries", {"type": "folder", "path": str(other), "enable": True})
+    status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+    report = json.loads(body)
+    assert status == 200 and report["coverage_complete"] and report["total_files"] == 2
+    assert {row["path"] for row in report["roots"]} == {str(Path(svc.library).resolve()), str(other.resolve())}
