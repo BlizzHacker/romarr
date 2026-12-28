@@ -2,7 +2,7 @@
 # ROMarr -- the *arr for games.
 # The build stage installs verified dependencies without shipping the toolchain.
 
-FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e AS builder
+FROM python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1 AS builder
 
 # Igir runs against container mounts. npm stays in the build stage.
 RUN apk add --no-cache npm
@@ -38,7 +38,7 @@ RUN --network=none /tmp/rom-hub-build/bin/python -m pip wheel --isolated \
       --no-index --no-deps --only-binary=:all: --require-hashes -r /tmp/rom-hub-local.txt
 
 # NOSONAR - docker/entrypoint.sh drops root privileges at startup via su-exec to PUID:PGID
-FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e
+FROM python:3.15.3-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
 
 ARG TARGETARCH
 
