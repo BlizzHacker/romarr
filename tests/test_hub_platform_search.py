@@ -103,3 +103,13 @@ def test_interactive_search_keeps_both_archive_sources(dispatch, tmp_path, platf
     if platform:
         assert resolve(platform).slug == "genesis-slash-megadrive"
     assert dispatch[0]["platform"] == ("genesis" if platform else None)
+
+
+@pytest.mark.parametrize("extra, kept", [({"requested_platform": "xbox360"}, 60), ({}, 25)])
+def test_title_only_rows_are_all_kept_for_judging(dispatch, monkeypatch, extra, kept):
+    """The right copy can sit behind other machines' copies of the same title."""
+    rows = [{"source_id": f"i{n}", "title": "Halo 3", "platform": None, "size_bytes": 1, "url": "",
+             "plugin": "archive-org", "extra": extra} for n in range(60)]
+    monkeypatch.setattr(sys.modules["rom_hub.dispatcher"], "search_all",
+                        lambda *a, **k: types.SimpleNamespace(results=rows, statuses=[]))
+    assert len(hub.search("Halo 3", platform="xbox360")[0]) == kept

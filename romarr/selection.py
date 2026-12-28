@@ -515,6 +515,9 @@ class Release:
     # Safe https:// browser instant-play URL offered by a StreamProvider plugin
     # (for example Vimm.net's hosted EmulatorJS player page).
     play_url: str = ""
+    # Why only a person may choose this release, or "". `best_release` skips
+    # it, so no request, sweep or RSS grab takes it; see `platform_evidence`.
+    manual_only: str = ""
 
 
 def resolve_collection_folder(folder: str):
@@ -2186,8 +2189,10 @@ def best_release(releases: list[Release], wanted: str,
     `aliases` are the game's other titles, and `owned` what the library has of
     its updates; see `judge`. Of the same update in several versions the newest
     goes first (`newest_first`), because an older one would only be replaced.
+    A release marked `manual_only` is never the pick.
     """
     aliases = clean_aliases(wanted, aliases)
+    releases = [r for r in releases if not getattr(r, "manual_only", "")]
     ranked = [(judge(r, wanted, platform, profile=profile,
                      blocklist=blocklist, parts=parts,
                      preferred_group=preferred_group,

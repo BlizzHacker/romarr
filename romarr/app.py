@@ -80,7 +80,7 @@ from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from .play_time import PlayTime
 from .indexer_status import GrabPacer, IndexerStatus
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
-from . import folder_covers, retro_metadata, retroachievements, scrape_media
+from . import folder_covers, platform_evidence, retro_metadata, retroachievements, scrape_media
 from . import replacement  # a verified download replaces a library file
 from . import repairs  # the case-by-case repairs page
 from . import save_sync  # noqa: F401 - game saves across devices
@@ -4494,6 +4494,17 @@ class ROMarr:
             # left empty so inference falls back to the title.
             reported = resolve(str(row.get("platform") or "")) if row.get("platform") else None
             hint = reported.slug if reported is not None else ""
+            manual_only = ""
+            if platform is not None and not row.get("platform") and extra.get("requested_platform"):
+                # The plugin matched the title only, for a platform its source
+                # does not catalogue. What the source says about the item
+                # stands in for the category an indexer would have given.
+                hint, manual_only = platform_evidence.read(
+                    platform, game, str(row["title"]),
+                    subjects=str(extra.get("subjects") or ""),
+                    collections=str(extra.get("collections") or ""),
+                    description=str(extra.get("description") or ""),
+                    aliases=self._title_aliases(game, platform) or ())
             is_minerva = plugin_slug == "minerva-archive"
             magnet = str(row.get("magnet") or "")
             file_path = str(extra.get("path") or "")
@@ -4558,6 +4569,7 @@ class ROMarr:
                 info_url=str(row.get("url") or ""),
                 platform_hint=hint,
                 play_url=safe_play,
+                manual_only=manual_only,
             ))
         return out
 
@@ -4991,6 +5003,15 @@ class ROMarr:
                 detail += f"; {same} {'is' if same == 1 else 'are'} the file being replaced"
             if blocked := sum(1 for row in available if row in self.blocklist):
                 detail += f"; {blocked} {'is' if blocked == 1 else 'are'} on the blocklist"
+            to_choose = sum(
+                1 for r in available if getattr(r, "manual_only", "")
+                and score(r, game, platform, profile=self.profile_for(platform),
+                          blocklist=self.blocklist, parts=asked,
+                          preferred_group=self._preferred_group(game, platform),
+                          dat_entry=self._dat_entry_for(platform),
+                          aliases=self._title_aliases(game, platform), owned=owned) > 0)
+            if to_choose:
+                detail += f"; {to_choose} to choose from in Interactive Search"
             if backing_off:
                 detail += (f" ({backing_off} from indexers backing off "
                            "after refusing a grab)")
@@ -5878,7 +5899,9 @@ class ROMarr:
                 "reasons": (verdict.why()
                             + (["Fallback download protocol"]
                                if verdict.accepted and fallback_rank else [])
-                            + (["A newer update is on offer"] if id(r) in older else [])),
+                            + (["A newer update is on offer"] if id(r) in older else [])
+                            + ([f"Not grabbed automatically: {r.manual_only}"]
+                               if getattr(r, "manual_only", "") else [])),
                 "grabbable": bool(r.download_url) and not collection_content_refusal(r),
                 "grab_refusal": (
                     collection_content_refusal(r)
@@ -18560,6 +18583,9 @@ class ROMarr:
         Retry and kept the game from being searched. The release is not
         blamed, as the cause is as often a plugin's settings as a dead link:
         the game stays on Wanted, whose backoff decides the next search.
+        The exception is a plugin saying `ItemUnusable`: that item can never
+        be imported, so it is blamed, and `retire_dead_downloads` blocklists
+        it and tries the next release instead of choosing it again.
         """
         # Read before the job lists: a grab records its job first and its row
         # second, so the lists below know the job of every row in here. A row
@@ -18599,6 +18625,7 @@ class ROMarr:
                 dead.append((row, job["detail"] or "the download failed"))
             for row, detail in dead:
                 row.state, row.detail = "failed", detail
+                row.release_fault = "ItemUnusable:" in detail
                 if row.external_request_id:
                     # Under the store's lock, so one save holds both outcomes and
                     # a restart cannot leave the peer waiting on a failed row.
