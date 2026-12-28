@@ -4,7 +4,9 @@
   "tested": {
     "stable": "5.5.2",
     "prerelease": "",
-    "nightly_checked_at": ""
+    "nightly_checked_at": "2026-12-28"
   },
-  "known_broken": []
+  "known_broken": [
+    "5.5.2"
+  ]
 }
