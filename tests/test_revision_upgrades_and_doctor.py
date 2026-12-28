@@ -332,3 +332,61 @@ def test_configured_doctor_counts_distinct_submount_views(tmp_path, monkeypatch)
         assert report["ok"] and report["coverage_complete"]
         assert report["total_files"] == 2 and report["total_bytes"] == 11
         assert sum(row["files_checked"] for row in report["roots"]) == 2
+
+
+def test_configured_doctor_checks_descriptor_in_each_mount_view(tmp_path, monkeypatch):
+    """One physical descriptor can see different tracks through different mount views."""
+    import os
+
+    from romarr import library_doctor
+
+    first, second = tmp_path / "a", tmp_path / "b"
+    for root in (first, second):
+        (root / "shared" / "sub").mkdir(parents=True)
+    cue = first / "shared" / "Game.cue"
+    cue.write_text('FILE "sub/track.bin" BINARY\n', encoding="utf-8")
+    os.link(cue, second / "shared" / "Game.cue")
+    (first / "shared" / "sub" / "track.bin").write_bytes(b"track")
+    first_path, first_identity = library_doctor._verified_root(first)
+    second_path = second.resolve()
+    real_scandir = library_doctor._scoped_scandir
+
+    def alias_scandir(base, path, identity, **kwargs):
+        """Model a common directory with different submounts."""
+        if path == second_path / "shared":
+            return real_scandir(first_path, first_path / "shared", first_identity, **kwargs)
+        return real_scandir(base, path, identity, **kwargs)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", alias_scandir)
+    for roots in ([first, second], [second, first]):
+        report = scan_configured_libraries(roots)
+        assert report["coverage_complete"]
+        assert report["total_files"] == 2
+        assert report["total_bytes"] == cue.stat().st_size + 5
+        assert report["broken_cues"] == [{
+            "cue": str(second_path / "shared" / "Game.cue"),
+            "missing_tracks": ["sub/track.bin"],
+        }]
+
+
+def test_configured_doctor_keeps_duplicate_groups_across_nested_roots(tmp_path):
+    """Splitting a parent scan at a configured child does not hide duplicates."""
+    parent, unrelated = tmp_path / "library", tmp_path / "unrelated"
+    nested = parent / "nes" / "alternate"
+    nested.mkdir(parents=True)
+    (unrelated / "nes").mkdir(parents=True)
+    first = parent / "nes" / "Game (USA).nes"
+    second = nested / "Game (Europe).nes"
+    for path in (first, second, unrelated / "nes" / "Game (Japan).nes"):
+        path.write_bytes(b"x" * 1024)
+    baseline = scan_library_health(parent)
+    assert baseline["summary"]["duplicate_groups"] == 1
+    for roots in ([parent, nested, unrelated], [unrelated, nested, parent]):
+        report = scan_configured_libraries(roots)
+        assert report["coverage_complete"] and report["total_files"] == 3
+        assert report["summary"]["duplicate_groups"] == 1
+        assert report["summary"]["duplicate_reclaimable_bytes"] == 1024
+        assert set(report["duplicate_groups"][0]["files"]) == {
+            str(first.resolve()), str(second.resolve()),
+        }
+        assert report["health_score"] == baseline["health_score"]
