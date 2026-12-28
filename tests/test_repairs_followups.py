@@ -307,3 +307,94 @@ def test_a_backends_platform_name_routes_like_romarrs(tmp_path):
     assert svc.library_for("nes")[0]["id"] == "folder", "unlisted platforms go to the default"
     svc.game_libraries[1][0]["platforms"] = ["genesis"]
     assert svc.library_for("genesis")[0]["id"] == "romm", "a name listed as given still matches"
+
+
+def test_a_replacement_searches_for_the_releases_it_names(picker, monkeypatch):
+    svc, old, grabbed, monkeypatch = picker
+    from romarr.platforms import resolve
+    asked = []
+    monkeypatch.setattr(svc, "_hub_releases", lambda query, platform=None, **kw: asked.append(query) or [])
+    svc.store.request_replacement("X", "snes", str(old), [md5(b"proto")],
+                                  names=["Lunar Chase (USA) (Proto 2).gb", "X (Japan).gb"])
+    svc._search_releases("X", resolve("snes"))
+    assert sorted(asked) == ["Lunar Chase", "X"], "the set's title, and the named release's own"
+    svc.store.want("Y", "snes")
+    asked.clear()
+    svc._search_releases("Y", resolve("snes"))
+    assert asked == ["Y"], "an ordinary request searches as before"
+
+
+def test_a_replacement_takes_the_exact_named_release_even_when_scoring_rejects_it(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.request_replacement("X", "snes", str(old), [md5(b"proto")], names=["Lunar Chase (USA) (Proto 2).gb"])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [
+        _release("Lunar Chase (USA) (Proto 1).zip"), _release("Lunar Chase (USA) (Proto 2).zip")])
+    assert svc.request("X", "snes")["ok"], history(svc, "failed")
+    assert grabbed == ["Lunar Chase (USA) (Proto 2).zip"], "the named prototype, not its sibling"
+
+
+def test_an_ordinary_request_still_avoids_prototypes(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.want("Lunar Chase", "snes")
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [_release("Lunar Chase (USA) (Proto 2).zip")])
+    assert not svc.request("Lunar Chase", "snes")["ok"] and grabbed == []
+
+
+def test_a_goodtools_count_does_not_hide_the_named_release(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.request_replacement("Final Fantasy VI: Advance", "snes", str(old), [md5(b"eu")],
+                                  names=["Final Fantasy VI Advance (Europe) (En,Fr,De,Es,It).gba"])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [
+        _release("Final Fantasy VI Advance (E) (M6) [sound_restoration_v2_1_eu_sanza_orchestra]"),
+        _release("Final Fantasy VI Advance (E) (M6) [sound_restoration_v2_1_eu_with_orchestra]"),
+        _release("Final Fantasy VI Advance (E) (M6)")])
+    assert svc.request("Final Fantasy VI: Advance", "snes")["ok"]
+    assert grabbed == ["Final Fantasy VI Advance (E) (M6)"]
+
+
+def test_without_a_named_match_plain_releases_come_before_tagged_ones(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.request_replacement("Alien 3", "snes", str(old), [md5(b"eu")], names=["Alien 3 (Japan).sfc"])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [
+        _release("Alien 3 (Europe) [h1]"), _release("Alien 3 (Europe)")])
+    assert svc.request("Alien 3", "snes")["ok"] and grabbed == ["Alien 3 (Europe)"]
+
+
+# -- the page follows a repair --------------------------------------------------
+
+def test_a_cases_history_matches_a_backends_platform_name():
+    from romarr.app import ROMarr
+    from romarr import repairs
+    case = repairs.Case(platform="genesis", game_id=1, title="Aero the Acro-Bat 2", current_hash="a" * 32,
+                        current_file="/r/genesis/Aero the Acro-Bat 2 (USA).zip",
+                        current_name="Aero the Acro-Bat 2 (USA).zip", candidates=(), sources=("romarr",))
+    events = [{"kind": "grabbed", "at": "2026-12-28T06:00:00+00:00", "game": "Aero the Acro-Bat 2",
+               "platform": "genesis-slash-megadrive", "release": "Aero the Acro-Bat 2 (E)", "detail": ""}]
+    rows = ROMarr._repair_history(events, case, "Aero the Acro-Bat 2")
+    assert rows == [{"kind": "grabbed", "at": "2026-12-28T06:00:00+00:00", "release": "Aero the Acro-Bat 2 (E)",
+                     "detail": ""}]
+
+
+def test_the_page_follows_a_repair_without_a_reload():
+    from romarr.ui import JS
+    start = JS.index("RENDER.repairs=async()=>{")
+    body = JS[start:JS.index("let MISSING_VIEW", start)]
+    assert "go('repairs')" not in body.split("$('#page').querySelectorAll('[data-repair-act]')")[1], \
+        "a repair no longer reloads the page"
+    assert "watch()" in body and "repair-status" in body and "Repaired." in body
+    assert "function repairStatus(c)" in JS and "Downloading" in JS
+
+
+def test_the_page_says_when_the_library_is_still_being_read(library):
+    from tests.test_repairs_app import served
+    import requests
+    svc, *_ = library
+    svc._library_scan = {"running": True}
+    server, url = served(svc)
+    try:
+        page = requests.get(url + "/api/v1/repairs", headers={"X-Api-Key": "k"}, timeout=5).json()
+        assert page["library_reading"] is True
+    finally:
+        server.shutdown()
+    from romarr.ui import JS
+    assert "still reading the library" in JS

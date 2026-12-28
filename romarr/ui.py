@@ -5844,6 +5844,18 @@ async function gameJournal(d,current){
 }
 // Repairs: library files RetroAchievements does not support, each with the
 // supported releases that would replace it (docs/RETROACHIEVEMENTS.md).
+// What a repair is doing now, in words, from its case's newest History event.
+const REPAIR_STEP={wanted:'Requested; searching for the release',grabbed:'Downloading',patched:'Patched the clean base',
+  imported:'Imported',replaced:'Replaced the old file',cleaned:'Tidied RomM',failed:'Not repaired yet',ignored:'Skipped'};
+function repairStatus(c){
+  const e=(c.history||[])[0];
+  if(!e)return '';
+  let text=REPAIR_STEP[e.kind]||e.kind;
+  if(e.kind==='grabbed'&&e.release)text+=' '+e.release;
+  if((e.kind==='failed'||e.kind==='ignored')&&e.detail)text+=': '+e.detail;
+  return `${esc(text)} <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span>`;
+}
+let REPAIR_WATCH=null;
 RENDER.repairs=async()=>{
   const version=pageVersion;
   $('#page').innerHTML='<div class="empty">Checking the library for repairs&hellip;</div>';
@@ -5874,11 +5886,12 @@ RENDER.repairs=async()=>{
           :(x.patch_url&&(x.bases||[]).length?`<span class="pill" title="${esc('Downloads '+x.bases.map(b=>b.name||b.hash).join(' or ')+', then applies the patch')}">Built from the clean base</span>`:'')}
         <code style="color:var(--dim)">${esc(x.hash)}</code></label>`).join('');
     const log=(c.history||[]).map(e=>`<li><b>${esc(e.kind)}</b> <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span> ${esc(e.detail)}</li>`).join('');
-    return `<div class="card repair-case" data-repair="${i}" style="margin-bottom:12px">
+    return `<div class="card repair-case" data-repair="${i}" data-key="${esc(c.key)}" style="margin-bottom:12px">
       <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(c.title||c.current_name)}</b>
-        <span class="pill${c.state==='confirmed'?'':' queued'}">${esc(STATE[c.state]||c.state)}</span>
+        <span class="pill repair-state${c.state==='confirmed'?'':' queued'}">${esc(STATE[c.state]||c.state)}</span>
         <span class="help" style="margin:0">${esc(c.platform)} · ${esc((c.sources||[]).join(' + '))}</span></div>
       <p class="help">Current file: <code>${esc(c.current_file||c.current_name)}</code> · RetroAchievements hash <code>${esc(c.current_hash)}</code></p>
+      <p class="help repair-status" role="status" aria-live="polite">${live?repairStatus(c):''}</p>
       ${(c.also_at||[]).length?`<p class="help">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
       ${picks||'<p class="help">Your release criteria hide every supported release for this file.</p>'}
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
@@ -5892,6 +5905,7 @@ RENDER.repairs=async()=>{
   $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair with this release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
       <span class="help" style="margin:0">${ra} ${handoff}</span></div>
+    ${d.library_reading?'<p class="panel-note">ROMarr is still reading the library, so some cases may be missing. Reopen Repairs in a minute.</p>':''}
     <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add cases from a RAChecker report (optional)</summary>
       <p class="help">ROMarr finds cases by itself. A RAChecker handoff JSON can add files it reports, matched to the library by RetroAchievements hash.</p>
       <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -5931,9 +5945,44 @@ RENDER.repairs=async()=>{
       }
     }catch(_){r={ok:false,message:'The request failed. Try again.'};}
     finally{btn.disabled=false;}
-    out.textContent=r.ok?(r.message||'Done.')+' Refreshing…':(r.message||'Refused.');
-    if(r.ok)setTimeout(()=>go('repairs'),r.message?4000:900);
+    out.textContent=r.ok?(r.message||'Done.'):(r.message||'Refused.');
+    if(r.ok){
+      const pill=box.querySelector('.repair-state');
+      if(pill)pill.textContent=STATE.requested;
+      watch();
+    }
   });
+  // While a repair runs, check every few seconds and update each card in
+  // place: a finished one says so and leaves the list, no reload needed, and
+  // a choice or path being typed elsewhere on the page is kept.
+  function watch(){
+    if(REPAIR_WATCH)return;
+    let rounds=0;
+    REPAIR_WATCH=setInterval(async()=>{
+      if(activePage!=='repairs'||version!==pageVersion||++rounds>225){clearInterval(REPAIR_WATCH);REPAIR_WATCH=null;return;}
+      const now=await j('/api/v1/repairs').catch(()=>null);
+      if(!now||!Array.isArray(now.cases))return;
+      const byKey=new Map(now.cases.map(x=>[x.key,x]));
+      let busy=false;
+      document.querySelectorAll('.repair-case[data-key]').forEach(card=>{
+        if(card.dataset.done)return;
+        const c=byKey.get(card.dataset.key), status=card.querySelector('.repair-status');
+        if(!c||c.state==='confirmed'){
+          card.dataset.done='1';
+          if(status)status.innerHTML='<b>Repaired.</b> The supported release is in the library and the old file is gone.';
+          card.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+          setTimeout(()=>card.remove(),8000);
+          return;
+        }
+        if(status)status.innerHTML=repairStatus(c);
+        const pill=card.querySelector('.repair-state');
+        if(pill)pill.textContent=STATE[c.state]||c.state;
+        if(c.state==='requested')busy=true;
+      });
+      if(!busy){clearInterval(REPAIR_WATCH);REPAIR_WATCH=null;}
+    },8000);
+  }
+  if(d.cases.some(c=>c.state==='requested'))watch();
 };
 let MISSING_VIEW='all';
 RENDER.missing=async()=>{

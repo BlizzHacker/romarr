@@ -4658,13 +4658,13 @@ class ROMarr:
 
         include_browser = bool(getattr(_SEARCH_REPORT, "include_browser", False))
 
-        def timed_hub():
+        def timed_hub(query=game):
             t0 = time.monotonic()
             prev = getattr(_SEARCH_REPORT, "include_browser", False)
             if include_browser:
                 _SEARCH_REPORT.include_browser = True
             try:
-                found = list(self._hub_releases(game, platform) or [])
+                found = list(self._hub_releases(query, platform) or [])
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
@@ -4680,6 +4680,11 @@ class ROMarr:
         terms = [game]
         if platform is not None:
             terms.append(f"{game} {platform.name}")
+        # A replacement also asks for the releases it names, by their own
+        # titles: "Lunar Chase (USA) (Proto 2)" is a release of the set "X",
+        # and no search for "X" finds it. Every source is asked, ROM Hub too.
+        named = self._replacement_titles(game, platform)
+        terms.extend(named)
         extra = 0
         for alias in clean_aliases(game, self._title_aliases(game, platform)):
             if extra >= ALIAS_SEARCH_TERMS:
@@ -4687,7 +4692,7 @@ class ROMarr:
             extra += 1
             terms.append(alias)
 
-        pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1))
+        pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1 + len(named)))
         with ThreadPoolExecutor(max_workers=pool_size) as pool:
             hub_search = pool.submit(timed_hub)
             privacy = {}
@@ -4702,6 +4707,7 @@ class ROMarr:
                 for label, source in sources
             ]
             searches.append(hub_search)
+            searches.extend(pool.submit(timed_hub, title) for title in named)
         seen: set[tuple[str, str, str]] = set()
         merged = []
         for search in searches:
@@ -4740,6 +4746,16 @@ class ROMarr:
         if platform is None:
             return ""
         return self.store.preferred_group(game, platform.slug)
+
+    #: Release titles a replacement's search asks for besides the game's.
+    REPLACEMENT_SEARCH_TERMS = 2
+
+    def _replacement_titles(self, game: str, platform) -> list[str]:
+        """The titles of the releases a replacement names, where they differ from the game's."""
+        if platform is None or not self.store.replaces(game, platform.slug):
+            return []
+        titles = replacement.release_titles(self.store.release_names(game, platform.slug))
+        return list(clean_aliases(game, titles))[:self.REPLACEMENT_SEARCH_TERMS]
 
     def _title_aliases(self, game: str, platform) -> list[str]:
         """The game's other titles, for searching and matching (#744).
@@ -4946,7 +4962,19 @@ class ROMarr:
             if not replaced:
                 return best(pool)
             named, kept = replacement.prefer_releases(pool, replaced=replaced, names=wanted_names)
-            return (best(named) if named else None) or best(kept)
+            pick = best(named) if named else None
+            if pick is None:
+                # The exact release the repair named is taken even when scoring
+                # rejects its tags: "Lunar Chase (USA) (Proto 2)" is a prototype,
+                # and the one release RetroAchievements supports. The hash check
+                # still decides what is imported.
+                pick = next((r for r in named if getattr(r, "download_url", "")
+                             and r not in self.blocklist
+                             and any(replacement.same_release(r.title, n) for n in wanted_names)), None)
+            # Otherwise a plain release before one with extra bracketed tags:
+            # "(E) (M6)" before "(E) (M6) [sound_restoration_v2_1_eu_...]".
+            plain = [r for r in kept if not replacement.has_extra_tags(r.title)]
+            return pick or (best(plain) if plain else None) or best(kept)
 
         # Like Sonarr and Radarr, an indexer backing off after refusing a grab
         # is not picked from until its backoff ends.
@@ -8531,9 +8559,15 @@ class ROMarr:
     def _repair_history(events: list[dict], case: "repairs.Case", title: str) -> list[dict]:
         """A case's log: recent History naming its file, or its game by either title."""
         titles = {title_key(name) for name in (title, case.title, Path(case.current_name).stem) if name}
-        found = [e for e in events if e.get("platform") == case.platform
+
+        def slug(name: str) -> str:
+            plat = resolve(name) if name else None
+            return plat.slug if plat is not None else str(name or "")
+        # A backend's name for the platform (RomM's "genesis") is the same platform.
+        wanted = slug(case.platform)
+        found = [e for e in events if slug(e.get("platform", "")) == wanted
                  and (case.current_name in str(e.get("detail") or "") or title_key(e.get("game")) in titles)]
-        return [{k: e.get(k, "") for k in ("kind", "at", "detail")} for e in found[:5]]
+        return [{k: e.get(k, "") for k in ("kind", "at", "release", "detail")} for e in found[:5]]
 
     def save_repairs_handoff(self, data) -> tuple[int, dict]:
         """Keep a RAChecker handoff for the repairs page, after checking it reads."""
@@ -21516,7 +21550,8 @@ def make_handler(service: ROMarr):
                 if not service.retroachievements_compatibility():
                     # Off: nothing is hashed or looked up, and the page says how to turn it on.
                     return self._json(200, {"enabled": False, "cases": []})
-                return self._json(200, {"enabled": True, **service.repair_cases()})
+                reading = bool((getattr(service, "_library_scan", None) or {}).get("running"))
+                return self._json(200, {"enabled": True, "library_reading": reading, **service.repair_cases()})
             if route.path == "/api/v1/upgrades/compare":
                 cur = (query.get("current") or [""])[0]
                 cand = (query.get("candidate") or [""])[0]

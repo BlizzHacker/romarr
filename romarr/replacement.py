@@ -196,12 +196,20 @@ def _identity(name: str):
 
 
 def _languages_agree(a, b) -> bool:
-    if a is None or b is None:
+    """Explicit language lists must agree; a GoodTools count (`M6`) decides nothing.
+
+    GoodTools counted languages its own way: Final Fantasy VI Advance's
+    European release is `(E) (M6)` there and `(En,Fr,De,Es,It)` in No-Intro.
+    The hash check settles which dump it is.
+    """
+    if a is None or b is None or isinstance(a, int) or isinstance(b, int):
         return True
-    if isinstance(a, int) or isinstance(b, int):
-        count = lambda x: x if isinstance(x, int) else len(x)  # noqa: E731
-        return count(a) == count(b)
     return a == b
+
+
+def has_extra_tags(name: str) -> bool:
+    """Whether a release name carries a bracketed tag other than `[!]`: a hack, fix or trainer, often."""
+    return bool(_identity(name)[3] and any(tag.startswith('[') for tag in _identity(name)[3]))
 
 
 def same_release(a: str, b: str) -> bool:

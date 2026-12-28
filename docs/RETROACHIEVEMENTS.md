@@ -214,7 +214,10 @@ Releases are tried first when they name the wanted one in either No-Intro's
 convention or the older GoodTools one: `Final Fantasy Tactics Advance (E) (M5)`
 for `(Europe) (En,Fr,De,Es,It)`, `(U) [!]` for `(USA)`, `(UE)` for `(USA,
 Europe)`. Revisions, other tags, and flags such as `[b1]` or `[T+Ger]` must still
-agree.
+agree; a GoodTools language count such as `(M6)` is not compared, since GoodTools
+counted languages its own way. When no result names the wanted release, a plain
+one is tried before one with extra bracketed tags, such as a sound-restoration
+hack.
 A named release's own title also counts as the game's, so `Dragon Quest VI -
 Maboroshi no Daichi (Japan)` is found for **Dragon Quest VI**; it still meets
 the same title rules, and the hash check decides what is imported.

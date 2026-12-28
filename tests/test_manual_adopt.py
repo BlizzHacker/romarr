@@ -357,7 +357,7 @@ def test_an_expected_hash_needs_a_rom_it_can_hash(service, tmp_path):
     archive.parent.mkdir(exist_ok=True)
     archive.write_bytes(b"7z\xbc\xaf\x27\x1c" + SNES_ROM)
     cases = [(archive, "snes", _ra_md5(SNES_ROM), "cannot compute a RetroAchievements hash"),
-             (drop(tmp_path, "Game.nes"), "nes", "0" * 32, "cannot compute a RetroAchievements hash"),
+             (drop(tmp_path, "Game.z64"), "n64", "0" * 32, "cannot compute a RetroAchievements hash"),
              (drop(tmp_path, "Game.sfc", SNES_ROM), "snes", "not-a-hash", "32 hexadecimal")]
     for path, platform, expected, reason in cases:
         got = svc.adopt(str(path), platform, expected_retroachievements_hash=expected)
@@ -376,12 +376,12 @@ def test_without_an_expectation_the_import_is_unchanged(service, tmp_path):
 def test_the_scan_marks_rows_that_can_carry_an_expected_hash(service, tmp_path):
     svc, _ = service
     drop(tmp_path, "Alien 3 (USA).sfc", SNES_ROM)
-    drop(tmp_path, "Game.nes")
+    drop(tmp_path, "Game.z64")
     scanned = svc.scan(str(tmp_path / "incoming"))
     assert scanned["retroachievements_releases"] is False, "no release list without the server's key"
     rows = {row["filename"]: row for row in scanned["candidates"]}
     assert rows["Alien 3 (USA).sfc"]["retroachievements_hash_check"] is True
-    assert rows["Game.nes"]["retroachievements_hash_check"] is False
+    assert rows["Game.z64"]["retroachievements_hash_check"] is False, "N64 is not hashed"
 
 
 def test_the_page_sends_an_expected_hash_only_when_one_is_entered():
