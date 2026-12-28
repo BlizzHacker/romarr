@@ -209,10 +209,14 @@ the same game wants that hash, as a required release or a clean base, the block
 is lifted, and the `wanted` event in History says so. Other blocks stay.
 
 **RomM keeps a replaced file's entry**, marked missing from the filesystem,
-until its own cleanup removes it, and the new file becomes a new entry. ROMarr
-hides such an entry once it has deleted that file in a verified replacement,
-so the game is not listed twice; the entry and anything attached to it stay in
-RomM. ROMarr remembers the files it retires (`retired_files` in its settings),
+and the new file becomes a new entry. With a RomM token that may write ROMs
+(`roms.write`), ROMarr removes that old entry from RomM's database when it
+deletes the file in a verified replacement, and later for entries left by
+earlier replacements once RomM reports them missing. It never deletes a file
+this way (`delete_from_fs` is always empty). An entry with saves, states,
+screenshots, notes, or collections attached is kept, and History says what it
+holds (`cleaned`). Until it is removed, ROMarr hides such an entry, so the game
+is not listed twice. ROMarr remembers the files it retires (`retired_files` in its settings),
 and also reads `replaced` events in History.
 
 ## Revision advice

@@ -1883,7 +1883,7 @@ class ROMarr:
                                   "limit_reached": False}
             ok, total, shelf, failures = True, 0, [], []
             # RomM entries left behind by verified replacements, not shown.
-            hidden = 0
+            hidden, leftovers = 0, []
             # Set when a library's count failed and its read stopped at
             # LIBRARY_MAX: the rows read are then a lower bound, so the
             # total is published as unknown (a dash) rather than as a number.
@@ -2041,6 +2041,8 @@ class ROMarr:
                         shown = [g for g in batch
                                  if not (retired and g.origin == "cloud" and g.file_name in retired)]
                         hidden += len(batch) - len(shown)
+                        leftovers.extend((library_id, str(g.id), g.file_name)
+                                         for g in batch if g not in shown)
                         shelf.extend(
                             replace(g, source=label if multiple else g.source,
                                     library_id=library_id) for g in shown)
@@ -2065,6 +2067,9 @@ class ROMarr:
             self._library_reasons = reasons
             self._library_scan.update(running=False, finished=time.monotonic(),
                                       stage="complete" if ok else "error")
+            self._romm_leftovers = leftovers
+            if leftovers:
+                self._clean_replaced_entries()
             if shelf or ok:
                 total -= hidden
                 if catalogued is not None:
@@ -17963,9 +17968,14 @@ class ROMarr:
     def _retire_file(self, old: Path, imported: list[Path], root: Path, *, game: str, slug: str,
                      label: str, release: str) -> "replacement.Retired":
         """Delete the file a verified replacement supersedes, and say so in History."""
+        # Found while the file is still there: a row names its file, and a
+        # file that is gone no longer matches one.
+        entries = self._entries_for(old)
         result = replacement.retire(old, imported, [root])
         if result.ok:
             self._remember_retired(result.path, slug)
+            for entry, rom_id in entries:
+                self._drop_romm_entry(entry, rom_id, old.name, game=game, slug=slug, require_missing=False)
             self.store.record(Event(kind="replaced", game=game, platform=slug, library=label,
                                     release=release,
                                     detail=f"{result.path} replaced by "
@@ -17975,6 +17985,67 @@ class ROMarr:
             self.store.record(Event(kind="failed", game=game, platform=slug, library=label,
                                     release=release, detail=f"{result.path} {result.detail}"))
         return result
+
+    #: Leftover RomM entries checked per library refresh.
+    CLEANUP_PER_REFRESH = 20
+
+    def _entries_for(self, path: Path) -> list:
+        """The library entries (backend, ROM id) whose row names this file, for backends that delete entries."""
+        try:
+            path = Path(path).resolve()
+        except OSError:
+            return []
+        found = []
+        for row in list((self._library_cache or (None,))[0] or ()):
+            if str(getattr(row, "file_name", "")) != path.name:
+                continue
+            entry = self._library_source(getattr(row, "source", ""), getattr(row, "library_id", ""))
+            if entry is None or not callable(getattr(entry[1], "delete_rom_entry", None)):
+                continue
+            owned = self._owned_media(row, self._slug_of(row))
+            if not isinstance(owned, str) and Path(owned[0]) == path:
+                found.append((entry, str(row.id)))
+        return found
+
+    def _clean_replaced_entries(self) -> None:
+        """Remove RomM entries left by earlier replacements, a few per refresh."""
+        # Settled entries, removed or kept, are not asked about again.
+        settled = self.__dict__.setdefault("_kept_leftovers", set())
+        todo = [row for row in getattr(self, "_romm_leftovers", ()) if row[:2] not in settled]
+        for library_id, rom_id, name in todo[:self.CLEANUP_PER_REFRESH]:
+            entry = self._library_source("", library_id)
+            if entry is not None:
+                self._drop_romm_entry(entry, rom_id, name, game=Path(name).stem, slug="", require_missing=True)
+            settled.add((library_id, rom_id))
+
+    def _drop_romm_entry(self, entry, rom_id: str, name: str, *, game: str, slug: str,
+                         require_missing: bool) -> bool:
+        """Delete one RomM entry whose file a verified replacement removed, if nothing is attached.
+
+        Only the database entry goes, never a file. Saves, states, screenshots,
+        notes, or collections keep the entry (hidden from ROMarr's lists), and
+        History says why. A leftover found later must also be missing from disk
+        by RomM's own account. True when the entry was removed.
+        """
+        cfg, backend = entry
+        check = getattr(backend, "rom_attachments", None)
+        delete = getattr(backend, "delete_rom_entry", None)
+        if not callable(check) or not callable(delete):
+            return False
+        found = check(rom_id)
+        if found is None or (require_missing and not found["missing"]):
+            return False
+        label = str(cfg.get("name") or "RomM")
+        if found["attached"]:
+            held = ", ".join(f"{count} {kind}" for kind, count in sorted(found["attached"].items()))
+            self.store.record(Event(kind="cleaned", game=game, platform=slug, library=label, release=name,
+                                    detail=f"kept RomM's entry for {name}: it holds {held}"))
+            return False
+        if not delete(rom_id):
+            return False
+        self.store.record(Event(kind="cleaned", game=game, platform=slug, library=label, release=name,
+                                detail=f"removed RomM's entry for {name}, replaced by a verified file"))
+        return True
 
     #: Retired files remembered for hiding RomM's leftover entries.
     MAX_RETIRED_FILES = 5000
