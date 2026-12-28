@@ -6,6 +6,28 @@ the browser or expose it in a shared Compose file. For Compose, pass the key
 from a private `.env` file through the optional environment entry. For a native
 or LXC install, set it in the service's environment.
 
+## RetroAchievements compatibility
+
+One switch in **Settings → Media Management**, **RetroAchievements
+compatibility** (`retroachievements_compatibility`, off by default), keeps
+your cartridge games on releases RetroAchievements supports:
+
+- **Downloads.** A finished download on a cartridge platform ROMarr can hash
+  is imported only if it is a supported release your preferences allow. See
+  [Require a supported release for downloads](#require-a-supported-release-for-downloads).
+- **Repairs.** **Wanted → Repairs** appears, listing the library files
+  RetroAchievements does not support, each with a one-click repair. See
+  [Repairs](#repairs).
+- **Revision advice.** **Health → Revision Upgrades** never advises a
+  supported release away. See [Revision advice](#revision-advice).
+
+**Release preferences**, under the switch, rank and filter the supported
+releases wherever ROMarr lists them. The import rule from earlier versions,
+`import_require_retroachievements`, is part of the switch: an install that had
+it on starts with the switch on, and setting either through the API sets both.
+The game page's **Check RetroAchievements** and an expected hash on Manual
+Import or a patch work without the switch, as below.
+
 Open a local cartridge game on a platform listed below, or a PlayStation game, and select **Check RetroAchievements**.
 ROMarr reads the exact local game once per check, compares its platform-specific
 hash with the official game catalogue, and shows a link to the supported
@@ -99,8 +121,7 @@ offered; the hash check before writing still decides.
 Two rules apply the same check to finished downloads, just before ROMarr files
 each ROM, whether it arrived loose or inside an archive:
 
-- **Refuse cartridge downloads that are not a RetroAchievements-supported release
-  meeting the criteria** (Media Management, off by default). ROMarr hashes the
+- **RetroAchievements compatibility** (Media Management, off by default). ROMarr hashes the
   file, looks the hash up in the cached catalogue, and imports it only if it is
   a supported release your criteria allow. It needs the server's key.
 - **Required hashes on a Wanted entry.** `POST /api/v1/wanted/required-hashes`
@@ -126,7 +147,7 @@ applies as before.
 
 ## Repairs
 
-**Wanted → Repairs** lists, case by case, the library files RetroAchievements
+With **RetroAchievements compatibility** on, **Wanted → Repairs** lists, case by case, the library files RetroAchievements
 does not support, each with the supported releases that would replace it,
 ranked by your criteria. Cases come from two places:
 
@@ -222,8 +243,9 @@ and also reads `replaced` events in History.
 ## Revision advice
 
 **Health → Revision Upgrades** normally recommends a newer revision by its
-name, so it prefers `Rev 1` over the original. With the server's key, the scan
-also checks each cartridge file ROMarr can hash. A file RetroAchievements supports
+name, so it prefers `Rev 1` over the original. With **RetroAchievements
+compatibility** on and the server's key, the scan also checks each cartridge
+file ROMarr can hash. A file RetroAchievements supports
 is not listed, because changing it would lose its achievements. An unsupported
 file whose set ROMarr can find by title is listed with a target: the supported
 release your criteria rank first, even when that is an older revision. Among

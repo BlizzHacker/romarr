@@ -32,6 +32,7 @@ def served(tmp_path, monkeypatch):
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "config.json"), "ROMARR_API_KEY": "k",
                       "ROMARR_RETROACHIEVEMENTS_API_KEY": "never-return-this-key",
                       "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(media)})
+    service.store.update_settings({"retroachievements_compatibility": True})
     library_id = str(service.game_libraries[0][0]["id"])
     rows = []
     for gid, (name, data) in owned.items():

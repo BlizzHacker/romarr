@@ -2138,7 +2138,13 @@ _DOWNLOAD_ONLY_NAV_GROUPS = frozenset({"Wanted"})
 _DOWNLOAD_ONLY_NAV_PAGES = frozenset({"queue", "blocklist", "indexers", "clients", "cloud"})
 
 
-def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False) -> str:
+#: Pages that RetroAchievements compatibility shows; hidden, not dropped, so
+#: turning it on in Media Management shows them without a reload.
+_RETROACHIEVEMENTS_NAV_PAGES = frozenset({"repairs"})
+
+
+def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False,
+              retroachievements: bool = False) -> str:
     """Render native category disclosures, subgroups, and canonical route links."""
     out = []
     for group, raw_items in NAV:
@@ -2188,8 +2194,10 @@ def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False) -> str
                         f'{escape(title)}</div>'
                     )
             badge = f'<b class="ct" data-ct="{count}"></b>' if count else ""
+            hidden = (' hidden' if page in _RETROACHIEVEMENTS_NAV_PAGES and not retroachievements
+                      else '')
             out.append(
-                f'<a id="nav-{page}" class="nav" href="#{page}" data-page="{page}">'
+                f'<a id="nav-{page}" class="nav" href="#{page}" data-page="{page}"{hidden}>'
                 f'<span class="lbl">{escape(label)}</span>{badge}</a>'
             )
         if subgroup_open:
@@ -5841,12 +5849,16 @@ RENDER.repairs=async()=>{
   $('#page').innerHTML='<div class="empty">Checking the library for repairs&hellip;</div>';
   const d=await j('/api/v1/repairs').catch(()=>null);
   if(version!==pageVersion||activePage!=='repairs')return;
+  if(d&&d.enabled===false){
+    $('#page').innerHTML='<div class="card"><h3>Repairs</h3><p class="help">Repairs lists the library files RetroAchievements does not support, with the supported releases that would replace them. Turn on <b>RetroAchievements compatibility</b> under <a href="#media">Settings &rarr; Media Management</a> to use it.</p></div>';
+    return;
+  }
   if(!d||!Array.isArray(d.cases)){$('#page').innerHTML='<div class="empty">Repairs could not be loaded. Try again.</div>';return;}
   const STATE={open:'Open',requested:'Requested','both-present':'A supported copy is already in the library',confirmed:'Confirmed',missing:'Not in this library'};
   const ENGLISH={explicit:'English (tagged)',region:'English (region)'};
   const h=d.handoff||{};
   const handoff=h.loaded?`RAChecker handoff: ${esc(fmt(h.items))} file(s)${h.skipped?`, ${esc(fmt(h.skipped))} skipped`:''}, saved ${esc(fmtDate(h.saved_at))}.`
-    :(h.error?esc(h.error):'No RAChecker handoff saved.');
+    :(h.error?esc(h.error):'');
   const s=d.summary||{};
   const ra=d.retroachievements==='available'
     ?`${esc(fmt(s.files||0))} file(s) checked${s.deferred?`; ${esc(fmt(s.deferred))} more on the next visit`:''}.`
@@ -5879,9 +5891,12 @@ RENDER.repairs=async()=>{
   };
   $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair with this release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
-      <span class="help" style="margin:0">${ra} ${handoff}</span>
+      <span class="help" style="margin:0">${ra} ${handoff}</span></div>
+    <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add cases from a RAChecker report (optional)</summary>
+      <p class="help">ROMarr finds cases by itself. A RAChecker handoff JSON can add files it reports, matched to the library by RetroAchievements hash.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
       <label class="btn ghost" style="cursor:pointer">Import a RAChecker handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
-      ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the handoff</button>':''}</div>
+      ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the handoff</button>':''}</div></details>
     ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
   const send=async(url,body)=>{
     const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -11938,6 +11953,10 @@ async function editItem(kind, item, afterSave){
 }
 
 /* ---------------- settings ---------------- */
+function syncRetroNav(){
+  const link=document.getElementById('nav-repairs');
+  if(link) link.hidden=!SETTINGS.retroachievements_compatibility;
+}
 function settingsPage(title, help, body, after){
   $('#page').innerHTML=`<div class="card"><h3>${title}</h3>
     <p class="help">${help}</p>${body}
@@ -11967,6 +11986,7 @@ function settingsPage(title, help, body, after){
     if(saved.error){toast(saved.error);return;}
     const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
     SETTINGS=saved;
+    syncRetroNav();
     if(relang) await loadI18n();
     toast(t('Saved'));
   };
@@ -12048,13 +12068,16 @@ RENDER.media=()=>settingsPage('Media Management',
      +'&lt;root&gt;/&lt;platform&gt;/&lt;rom&gt;; Structure B adds a roms/ level. '
      +'Per-library overrides live on the Libraries page.')
   +chk('import_require_verified','Refuse cartridge downloads that do not verify against a loaded DAT for their platform',SETTINGS.import_require_verified)
-  +chk('import_require_retroachievements','Refuse cartridge downloads that are not a RetroAchievements-supported release meeting the criteria below (SNES, NES, Game Boy, Game Boy Color, Game Boy Advance, Master System, Game Gear, Genesis; needs the server\'s RetroAchievements key)',SETTINGS.import_require_retroachievements)
+  +chk('retroachievements_compatibility','RetroAchievements compatibility',SETTINGS.retroachievements_compatibility)
+  +'<p class="dim">Keeps your cartridge games on releases RetroAchievements supports: a download is imported only if it is one (SNES, NES, Game Boy, Game Boy Color, Game Boy Advance, Master System, Game Gear, Genesis), Wanted &rarr; Repairs lists the library files it does not support with a one-click repair, and revision advice never advises a supported release away. Needs <code>ROMARR_RETROACHIEVEMENTS_API_KEY</code> in the server environment.</p>'
+  +'<details class="ra-criteria"><summary>Release preferences</summary>'
   +chk('retroachievements_other_languages','RetroAchievements releases: offer other languages after English ones',SETTINGS.retroachievements_other_languages)
   +sel('retroachievements_prefer','RetroAchievements releases: among English releases',
      [['retail','Prefer a retail release, then a patched one'],['patch','Prefer a patched release, then a retail one']],
      SETTINGS.retroachievements_prefer||'retail',
      'Applies wherever ROMarr lists the releases a RetroAchievements set supports. The hash check before writing is unchanged.')
   +chk('retroachievements_tagged_releases','RetroAchievements releases: include MSU-1, hack and subset releases',SETTINGS.retroachievements_tagged_releases)
+  +'</details>'
   +chk('rename_on_import','Use DAT names for verified single-file imports (disc-set filenames stay intact)',SETTINGS.rename_on_import)
   +chk('prefer_hardlinks','Prefer hardlinks; copy when unavailable (unchanged files only)',SETTINGS.prefer_hardlinks)
   +`<p class="dim">Hardlinks share file contents with the download. Editing either file changes both. Archive members are extracted normally. Shared library read permissions are required; ROMarr never changes source permissions.</p>`
@@ -20895,7 +20918,7 @@ JS += _SEND_TO_JS
 
 
 def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
-         download_plugin_required: bool = False) -> str:
+         download_plugin_required: bool = False, retroachievements: bool = False) -> str:
     """Render the shared web, desktop and mobile interface."""
     # Installers mark their own backend so packaged guidance is explicit.
     update_method = ""
@@ -20919,7 +20942,7 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
 <input id="sidebar-native-toggle" type="checkbox" aria-label="Toggle navigation" aria-controls="rail">
 <nav id="rail" aria-label="Main navigation"><div id="brand">{BRAND_ICON_SVG}ROM<span>arr</span></div>
 <button id="sidebar-close" type="button" aria-label="Close navigation">×</button>
-<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled, local_ios=app_store_mode and not downloads_enabled and not download_plugin_required)}</div>
+<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled, local_ios=app_store_mode and not downloads_enabled and not download_plugin_required, retroachievements=retroachievements)}</div>
 {_theme_control_html()}</nav>
 <div id="sidebar-scrim" hidden></div>
 <label id="sidebar-native-scrim" for="sidebar-native-toggle" aria-hidden="true"></label>

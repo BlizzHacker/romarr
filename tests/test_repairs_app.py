@@ -43,6 +43,7 @@ def library(tmp_path, monkeypatch):
     old_ct.write_bytes(b"\x05" * 8192)
     svc = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "k",
                   "ROMARR_RETROACHIEVEMENTS_API_KEY": "never-return-this-key"})
+    svc.store.update_settings({"retroachievements_compatibility": True})
     config = {"id": "folder1", "name": "ROMs", "path": str(root)}
     svc.game_libraries = [(config, FolderLibrary(FolderConfig(root=str(root))))]
     rows = [Game(str(p), p.stem, platform="snes", library_id="folder1", source="ROMs",

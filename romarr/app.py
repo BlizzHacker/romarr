@@ -17831,6 +17831,10 @@ class ROMarr:
         game = getattr(queue_item, "game", "") if queue_item is not None else ""
         return self.store.required_hashes(game, platform.slug) if game else []
 
+    def retroachievements_compatibility(self) -> bool:
+        """Whether RetroAchievements compatibility is on: the import rule, Repairs, and RA-aware advice."""
+        return bool(self.store.settings.get("retroachievements_compatibility", False))
+
     def _retroachievements_import_check(self, platform, queue_item):
         """A `staged_check` hook enforcing RetroAchievements requirements, or None.
 
@@ -17844,7 +17848,7 @@ class ROMarr:
         required = self._required_hashes_for(platform, queue_item)
         game = getattr(queue_item, "game", "") if queue_item is not None else ""
         bases = self.store.base_hashes(game, platform.slug) if required and game else []
-        rule = (bool(self.store.settings.get("import_require_retroachievements", False))
+        rule = (self.retroachievements_compatibility()
                 and platform.slug in retroachievements.CARTRIDGES)
         if not required and not rule:
             return None
@@ -20663,6 +20667,7 @@ def make_handler(service: ROMarr):
                     200,
                     ui_page(
                         downloads_enabled=service.downloads_allowed(),
+                        retroachievements=service.retroachievements_compatibility(),
                         app_store_mode=service.app_store_mode,
                         download_plugin_required=service.downloads_disabled_by_policy and not service.ios_local,
                     ).encode("utf-8"),
@@ -21483,7 +21488,8 @@ def make_handler(service: ROMarr):
                 library_rows = list((getattr(service, "_library_cache", None) or (None,))[0] or [])
                 ra_support, ra_summary = (
                     service.revision_retroachievements(library_rows)
-                    if (query.get("retroachievements") or [""])[0] in ("1", "true") else (None, None))
+                    if ((query.get("retroachievements") or [""])[0] in ("1", "true")
+                        and service.retroachievements_compatibility()) else (None, None))
                 shelf_rows = [
                     {
                         "id": getattr(g, "id", ""),
@@ -21507,7 +21513,10 @@ def make_handler(service: ROMarr):
                          int((time.monotonic() - started) * 1000))
                 return self._json(200, report)
             if route.path == "/api/v1/repairs":
-                return self._json(200, service.repair_cases())
+                if not service.retroachievements_compatibility():
+                    # Off: nothing is hashed or looked up, and the page says how to turn it on.
+                    return self._json(200, {"enabled": False, "cases": []})
+                return self._json(200, {"enabled": True, **service.repair_cases()})
             if route.path == "/api/v1/upgrades/compare":
                 cur = (query.get("current") or [""])[0]
                 cand = (query.get("candidate") or [""])[0]
@@ -22863,6 +22872,9 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/repairs/handoff/clear":
                 return self._json(200, service.clear_repairs_handoff())
             if route.path == "/api/v1/repairs/repair":
+                if not service.retroachievements_compatibility():
+                    return self._json(409, {"ok": False, "error": "Turn on RetroAchievements compatibility "
+                                                                   "in Media Management to repair files."})
                 code, result = service.repair_case(body.get("key"), body.get("hash"))
                 return self._json(code, result)
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):

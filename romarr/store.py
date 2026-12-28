@@ -345,7 +345,7 @@ def normalize_legacy_update_toggles(settings: dict[str, Any]) -> list[str]:
 def _validate_retroachievements_criteria(settings: dict[str, Any]) -> None:
     """Refuse criteria the release ranking cannot apply."""
     for key in ("retroachievements_other_languages", "retroachievements_tagged_releases",
-                "import_require_retroachievements"):
+                "import_require_retroachievements", "retroachievements_compatibility"):
         if key in settings and not isinstance(settings[key], bool):
             raise ValueError(f"{key} must be true or false")
     if "retroachievements_prefer" in settings and settings["retroachievements_prefer"] not in ("retail", "patch"):
@@ -463,13 +463,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # arcade romsets keep importing unverified, where exact matching is not
     # always possible; platforms with no DAT loaded are never gated.
     "import_require_verified": True,
-    # RetroAchievements release criteria (docs/RETROACHIEVEMENTS.md). They
-    # rank and filter a set's supported releases wherever ROMarr lists them.
-    # The defaults show every supported release, English first.
-    # Import a finished download on a platform ROMarr can hash only when it is
-    # a RetroAchievements-supported release that meets the criteria below.
+    # RetroAchievements compatibility (docs/RETROACHIEVEMENTS.md): one switch
+    # that imports a finished download on a cartridge platform ROMarr can hash
+    # only when it is a supported release meeting the criteria below, shows
+    # Wanted -> Repairs, and keeps supported releases in revision advice.
     # Needs the server's RetroAchievements key. Off by default.
+    "retroachievements_compatibility": False,
+    # The import rule alone, from before the switch; read once into it.
     "import_require_retroachievements": False,
+    # Release criteria. They rank and filter a set's supported releases
+    # wherever ROMarr lists them. The defaults show every supported release,
+    # English first.
     "retroachievements_other_languages": True,
     "retroachievements_prefer": "retail",
     "retroachievements_tagged_releases": True,
@@ -1022,9 +1026,13 @@ class Store:
     def _adopt(self, raw: dict, events: list[Event] | None = None) -> None:
         """Make a state document's content the state in memory."""
         with self._lock:
-            settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
+            stored = raw.get("settings") or {}
+            settings = {**copy.deepcopy(DEFAULT_SETTINGS), **stored}
             for key in normalize_legacy_update_toggles(settings):
                 log.warning("Invalid stored setting %s; disabled it", key)
+            if "retroachievements_compatibility" not in stored and stored.get("import_require_retroachievements") is True:
+                # The import rule became part of the one compatibility switch.
+                settings["retroachievements_compatibility"] = True
             events = _rows(raw.get("events"), Event) if events is None else events
             wanted = _rows(raw.get("wanted"), WantedItem)
             queue = _rows(_with_queue_ids(raw.get("queue")), QueueItem)
@@ -2095,6 +2103,13 @@ class Store:
         """
         _validate_update_toggles(patch)
         _validate_retroachievements_criteria(patch)
+        # The old import rule and the compatibility switch move together, so
+        # an API client that sets either is understood and turning the switch
+        # off cannot leave the old rule on.
+        if "retroachievements_compatibility" in patch:
+            patch = dict(patch, import_require_retroachievements=patch["retroachievements_compatibility"])
+        elif "import_require_retroachievements" in patch:
+            patch = dict(patch, retroachievements_compatibility=patch["import_require_retroachievements"])
         # Validate before changing any settings: a rejected mapping must not
         # commit unrelated fields from the same API request.
         mapping = (validate_dat_catalog_platforms(patch["dat_catalog_platforms"])
