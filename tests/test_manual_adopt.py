@@ -350,13 +350,12 @@ def test_a_different_release_is_refused_even_when_forced(service, tmp_path):
     assert path.exists(), "the source is left where it was"
 
 
-def test_an_expected_hash_needs_a_loose_rom_it_can_hash(service, tmp_path):
-    import zipfile
+def test_an_expected_hash_needs_a_rom_it_can_hash(service, tmp_path):
     svc, lib = service
-    archive = tmp_path / "incoming" / "Alien 3 (USA).zip"
+    # A zip holding one SNES ROM can be hashed (tests/test_retroachievements_zip_app.py); a 7z cannot.
+    archive = tmp_path / "incoming" / "Alien 3 (USA).7z"
     archive.parent.mkdir(exist_ok=True)
-    with zipfile.ZipFile(archive, "w") as bundle:
-        bundle.writestr("Alien 3 (USA).sfc", SNES_ROM)
+    archive.write_bytes(b"7z\xbc\xaf\x27\x1c" + SNES_ROM)
     cases = [(archive, "snes", _ra_md5(SNES_ROM), "cannot compute a RetroAchievements hash"),
              (drop(tmp_path, "Game.nes"), "nes", "0" * 32, "cannot compute a RetroAchievements hash"),
              (drop(tmp_path, "Game.sfc", SNES_ROM), "snes", "not-a-hash", "32 hexadecimal")]

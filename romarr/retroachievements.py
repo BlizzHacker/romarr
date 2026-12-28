@@ -6,6 +6,7 @@ import json
 import re
 import threading
 import time
+import zlib
 from pathlib import Path
 
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -129,9 +130,42 @@ def _copier_header(size):
     """SNES copier headers are 512 bytes beyond a multiple of 8 KiB."""
     return 512 if size % 0x2000 == 512 else 0
 
+def _zip_hash(path):
+    """Hash the single SNES ROM in a zip, streamed in bounded chunks and never extracted."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            roms = [info for info in archive.infolist()
+                    if not info.is_dir() and Path(info.filename).suffix.lower() in FORMATS["snes"]]
+            if len(roms) != 1:
+                return None
+            info = roms[0]
+            if info.flag_bits & 0x1 or info.file_size > LIMIT + 512:
+                return None
+            skip = _copier_header(info.file_size)
+            if info.file_size <= skip:
+                return None
+            left = min(info.file_size - skip, LIMIT)
+            digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
+            with archive.open(info) as member:
+                if skip and len(member.read(skip)) != skip:
+                    return None
+                while left:
+                    data = member.read(min(left, 256 << 10))
+                    if not data:
+                        return None
+                    digest.update(data)
+                    left -= len(data)
+            return digest.hexdigest()
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError):
+        return None
+
 def hashes_loose(platform, name):
     """Whether ROMarr can compute the official hash of this loose cartridge file."""
     return platform in CARTRIDGES and Path(name).suffix.lower() in FORMATS[platform]
+
+def hashes_file(platform, name):
+    """Whether ROMarr can compute the official hash of this library file, zipped or loose."""
+    return hashes_loose(platform, name) or (platform in CARTRIDGES and Path(name).suffix.lower() == ".zip")
 
 def content_hash(data, platform, name):
     """Return the official hash of cartridge bytes in memory, or None when unsupported."""
@@ -148,6 +182,8 @@ def rom_hash(path, platform, root):
     try:
         root = root.resolve(strict=True)
         path = _inside(path, root)
+        if platform == "snes" and path.suffix.lower() == ".zip":
+            return _zip_hash(path)
         if path.suffix.lower() not in FORMATS.get(platform, ()):
             return None
         digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
@@ -386,22 +422,40 @@ def _tagged_release(name):
     return name[:1] in "[~" or "[Subset" in name
 
 
-def rank_releases(releases, *, other_languages=True, prefer="retail", tagged=True):
+_REGION_WORDS = frozenset({
+    "usa", "europe", "japan", "world", "australia", "brazil", "canada", "china", "france",
+    "germany", "hong kong", "italy", "korea", "netherlands", "spain", "sweden", "taiwan",
+    "united kingdom", "uk", "asia", "scandinavia", "russia", "unknown"})
+
+
+def _regions(name):
+    """The No-Intro region group of a release or file name, as lowercase words."""
+    for group in re.findall(r"\(([^()]*)\)", str(name or "")):
+        words = {word.strip().lower() for word in group.split(",")}
+        if words and words <= _REGION_WORDS:
+            return words
+    return set()
+
+
+def rank_releases(releases, *, other_languages=True, prefer="retail", tagged=True, owned=""):
     """Apply the operator's criteria to a set's supported releases.
 
     English releases (an explicit En tag or an English-speaking region) come
     first, retail before patched or the reverse as preferred, then other
     languages when allowed. Tagged releases go last in their group or are left
-    out. Returns the kept releases and how many the criteria hid.
+    out. Among otherwise equal releases, those sharing the region of the
+    `owned` file come first. Returns the kept releases and how many the
+    criteria hid.
     """
     kept = [row for row in releases
             if (other_languages or row["english"]) and (tagged or not _tagged_release(row["name"]))]
+    home = _regions(owned)
 
     def order(row):
         patched = bool(row["patch_url"])
         return (not row["english"], _tagged_release(row["name"]),
                 patched if prefer == "retail" else not patched,
-                row["english"] != "explicit", row["name"].lower())
+                row["english"] != "explicit", not (home & _regions(row["name"])), row["name"].lower())
 
     return sorted(kept, key=order), len(releases) - len(kept)
 

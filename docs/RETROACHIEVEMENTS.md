@@ -15,9 +15,12 @@ RetroAchievements HTTPS API but sends **neither your ROMs nor their hashes**.
 Console catalogues are cached in memory for a day; API errors are not treated
 as missing achievements. No online credential is needed to browse Games.
 
-Supported: SNES `.sfc` and `.smc` (including a 512-byte copier header); PS1
-ISO9660 `.iso`, ordinary track-one `.bin` and `.cue`/BIN. Remote-only games,
-CHD, archives, unusual discs, and other systems are not checked. This does
+Supported: SNES `.sfc` and `.smc` (including a 512-byte copier header), loose
+or as the only ROM in a `.zip`; PS1 ISO9660 `.iso`, ordinary track-one `.bin`
+and `.cue`/BIN. A zip is read in memory, never extracted, and has no hash when
+it holds no ROM or several, or its ROM is encrypted, damaged, or larger than
+64 MiB. Remote-only games, CHD, other archives, unusual discs, and other
+systems are not checked. This does
 not yet scan the whole library, filter Games, or affect collection selection.
 
 Synthetic SNES, ISO, and raw CUE/BIN fixtures were compared with
@@ -38,8 +41,8 @@ needs no API key, and sends nothing to RetroAchievements.
 - **Manual Import:** after a scan, enter it in the optional
   **RetroAchievements hash** field beside **Import**, or send
   `expected_retroachievements_hash` with the path and platform to
-  `POST /api/v1/manualimport`. The field appears for loose `.sfc` and `.smc`
-  files, and a scan row's `retroachievements_hash_check` says whether it
+  `POST /api/v1/manualimport`. The field appears for `.sfc` and `.smc`
+  files and SNES zips, and a scan row's `retroachievements_hash_check` says whether it
   applies. ROMarr hashes the file after any scanner staging, just before filing.
 
 With the key set, **Choose from RetroAchievements** (on the game page) or
@@ -100,6 +103,15 @@ release, so the download is kept for a retry. A file ROMarr cannot hash, such
 as a disc set while only SNES is supported, cannot meet a requirement and is
 refused.
 
+A matching RetroAchievements hash satisfies DAT verification. A download for
+a request with required hashes is not held to **Refuse cartridge downloads
+that do not verify against a loaded DAT**, because the required hash is
+checked on every staged ROM and fails closed. That lets a supported patched
+release, which No-Intro does not list, import. Manual Import with an expected
+hash works the same way once the hash matches, and a DAT "bad dump" verdict
+then needs no **Force**. Without required or expected hashes, the DAT rule
+applies as before.
+
 ## Revision advice
 
 **Health → Revision Upgrades** normally recommends a newer revision by its
@@ -107,7 +119,8 @@ name, so it prefers `Rev 1` over the original. With the server's key, the scan
 also checks each SNES file ROMarr can hash. A file RetroAchievements supports
 is not listed, because changing it would lose its achievements. An unsupported
 file whose set ROMarr can find by title is listed with a target: the supported
-release your criteria rank first, even when that is an older revision. One
+release your criteria rank first, even when that is an older revision. Among
+otherwise equal releases, the one from the owned file's region comes first. One
 scan fetches up to 50 release lists, and the catalogue keeps each for a day, so
 scanning again covers the rest.
 

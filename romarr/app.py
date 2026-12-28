@@ -8040,7 +8040,8 @@ class ROMarr:
                 listed["releases"],
                 other_languages=settings.get("retroachievements_other_languages", True),
                 prefer=settings.get("retroachievements_prefer", "retail"),
-                tagged=settings.get("retroachievements_tagged_releases", True))
+                tagged=settings.get("retroachievements_tagged_releases", True),
+                owned=str(getattr(g, "file_name", "") or g.name))
             out[str(g.id)] = {"supported": False, "releases": [row["name"] for row in kept]}
         return out, summary
 
@@ -9043,7 +9044,7 @@ class ROMarr:
             if hollow:
                 row["hollow"] = hollow
             # Lets the page offer an expected RetroAchievements hash on import.
-            row["retroachievements_hash_check"] = retroachievements.hashes_loose(
+            row["retroachievements_hash_check"] = retroachievements.hashes_file(
                 row.get("platform", ""), row.get("filename", ""))
             if patch_roots and Path(row["path"]).suffix.lower() in rom_patches.ROM_SUFFIXES:
                 try:
@@ -9198,9 +9199,9 @@ class ROMarr:
 
         if expected_ra and not retroachievements.HASH.fullmatch(expected_ra):
             return ra_refusal("The expected RetroAchievements hash must be 32 hexadecimal characters.")
-        if expected_ra and not (source.is_file() and retroachievements.hashes_loose(platform.slug, source.name)):
+        if expected_ra and not (source.is_file() and retroachievements.hashes_file(platform.slug, source.name)):
             return ra_refusal("ROMarr cannot compute a RetroAchievements hash for this platform or "
-                              "file type. Choose a loose ROM.")
+                              "file type. Choose a loose ROM, or a zip holding one.")
         if platform.slug == "xbox360" and is_xbox360_add_on(str(source)):
             # Inside a full release the content-type folder marks DLC; picked
             # on its own, its files look like a bare XBLA game.
@@ -9268,7 +9269,9 @@ class ROMarr:
                             f"{expected_ra}. Nothing was imported.", ra_hash)
                 outcomes = import_rom(staged_source, import_platform, self.library_root(target_cfg),
                                       dats=self.dats,
-                                      require_verified=require_verified,
+                                      # A matched RetroAchievements hash names the exact
+                                      # release, which outranks any DAT verdict.
+                                      require_verified=require_verified and not ra_hash,
                                       disc_client=self._disc_match_client(platform.slug),
                                       rename=bool(self.store.settings.get("rename_on_import", True)),
                         prefer_hardlinks=staged_source == source and bool(self.store.settings.get("prefer_hardlinks", False)),
@@ -9296,7 +9299,7 @@ class ROMarr:
             # state for homebrew, translations, and anything newer than your
             # DAT. It is not evidence of a problem and never needs forcing.
             # Only BAD_DUMP -- a hash mismatch against a known ROM -- does.
-            if status == BAD_DUMP and not force:
+            if status == BAD_DUMP and not force and not ra_hash:
                 refused.append({
                     "file": outcome.destination and str(outcome.destination)
                             or source.name,
@@ -17285,6 +17288,11 @@ class ROMarr:
 
         return scan_staged
 
+    def _required_hashes_for(self, platform, queue_item) -> list[str]:
+        """The RetroAchievements hashes the Wanted entry behind a download requires, or []."""
+        game = getattr(queue_item, "game", "") if queue_item is not None else ""
+        return self.store.required_hashes(game, platform.slug) if game else []
+
     def _retroachievements_import_check(self, platform, queue_item):
         """A `staged_check` hook enforcing RetroAchievements requirements, or None.
 
@@ -17295,8 +17303,7 @@ class ROMarr:
         is the release's fault, so failed download handling replaces it; an
         unreachable catalogue keeps the download for a retry.
         """
-        game = getattr(queue_item, "game", "") if queue_item is not None else ""
-        required = self.store.required_hashes(game, platform.slug) if game else []
+        required = self._required_hashes_for(platform, queue_item)
         rule = (bool(self.store.settings.get("import_require_retroachievements", False))
                 and platform.slug in retroachievements.CARTRIDGES)
         if not required and not rule:
@@ -18225,7 +18232,10 @@ class ROMarr:
                 outcomes = import_rom(
                     path, platform, self.library_root(target_cfg),
                     dats=self.dats,
-                    require_verified=self._require_verified_import(platform),
+                    # Required RetroAchievements hashes are checked on every staged
+                    # ROM and fail closed, so they stand in for DAT verification.
+                    require_verified=(self._require_verified_import(platform)
+                                      and not self._required_hashes_for(platform, queue_item)),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
                     # A private unpack folder is linked, not copied: nothing else

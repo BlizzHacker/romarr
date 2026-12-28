@@ -81,8 +81,8 @@ def test_scan_with_the_flag_recommends_the_supported_release(served):
     assert out["retroachievements"]["status"] == "available"
     assert out["retroachievements_checked"] == 2 and out["retroachievements_supported"] == 1
     [alien] = out["opportunities"]
-    # Equally ranked English retail releases keep the criteria's name order.
-    assert alien["id"] == "1" and alien["target_release"] == "Alien 3 (Europe)", "the criteria's first release"
+    # Equally ranked English retail releases prefer the owned file's region.
+    assert alien["id"] == "1" and alien["target_release"] == "Alien 3 (USA)", "the owned file is a USA release"
     assert calls == [273], "only the unsupported file needs a release list"
     assert "never-return-this-key" not in res.text
 

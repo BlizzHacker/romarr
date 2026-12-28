@@ -654,3 +654,106 @@ def test_criteria_are_on_the_media_management_page():
     media = media[:media.index("RENDER.", 10)]
     for key in ("retroachievements_other_languages", "retroachievements_prefer", "retroachievements_tagged_releases"):
         assert f"'{key}'" in media, key
+
+
+# -- SNES ROMs inside zip archives ------------------------------------------------
+
+def _zip_members(path, members, *, method=None):
+    import zipfile
+    with zipfile.ZipFile(path, "w", compression=method or zipfile.ZIP_DEFLATED) as bundle:
+        for name, data in members:
+            bundle.writestr(name, data)
+    return path
+
+
+ZIP_ROM = bytes(range(256)) * 64
+
+
+def test_a_zip_holding_one_snes_rom_hashes_like_the_loose_file(tmp_path):
+    loose = tmp_path / "Game (USA).sfc"
+    loose.write_bytes(ZIP_ROM)
+    bundle = _zip_members(tmp_path / "Game (USA).zip", [("Game (USA).sfc", ZIP_ROM), ("readme.txt", b"hello")])
+    assert ra.rom_hash(bundle, "snes", tmp_path) == ra.rom_hash(loose, "snes", tmp_path) == _md5(ZIP_ROM)
+
+
+def test_a_zipped_rom_skips_a_copier_header_and_reads_stored_members(tmp_path):
+    import zipfile
+    headed = b"\0" * 512 + ZIP_ROM
+    bundle = _zip_members(tmp_path / "Game.zip", [("Game.SMC", headed)], method=zipfile.ZIP_STORED)
+    assert ra.rom_hash(bundle, "snes", tmp_path) == _md5(ZIP_ROM), "header skipped by the member's size"
+
+
+@pytest.mark.parametrize("case", ["two roms", "no rom", "folder only", "corrupt", "outside root"])
+def test_an_ambiguous_or_unreadable_zip_has_no_hash(tmp_path, case):
+    root = tmp_path / "lib"
+    root.mkdir()
+    bundle = root / "Game.zip"
+    if case == "two roms":
+        _zip_members(bundle, [("Game (USA).sfc", ZIP_ROM), ("Game (USA) (Rev 1).sfc", ZIP_ROM[::-1])])
+    elif case == "no rom":
+        _zip_members(bundle, [("Game.txt", ZIP_ROM)])
+    elif case == "folder only":
+        _zip_members(bundle, [("Game.sfc/", b"")])
+    elif case == "corrupt":
+        bundle.write_bytes(b"PK\x03\x04 not really a zip")
+    else:
+        bundle = _zip_members(tmp_path / "Game.zip", [("Game.sfc", ZIP_ROM)])
+    assert ra.rom_hash(bundle, "snes", root) is None, case
+
+
+def test_an_encrypted_zip_member_has_no_hash(tmp_path):
+    bundle = _zip_members(tmp_path / "Game.zip", [("Game.sfc", ZIP_ROM)])
+    data = bytearray(bundle.read_bytes())
+    # Set the "encrypted" flag (bit 0) on the local and central headers.
+    for signature in (b"PK\x03\x04", b"PK\x01\x02"):
+        at = data.find(signature)
+        flag = at + (6 if signature == b"PK\x03\x04" else 8)
+        data[flag] |= 1
+    bundle.write_bytes(bytes(data))
+    assert ra.rom_hash(bundle, "snes", tmp_path) is None
+
+
+def test_an_oversized_zip_member_is_not_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(ra, "LIMIT", 4096)
+    bundle = _zip_members(tmp_path / "Game.zip", [("Game.sfc", b"\1" * 8192)])
+    assert ra.rom_hash(bundle, "snes", tmp_path) is None, "a member beyond the limit is refused, not truncated"
+
+
+def test_zips_hash_only_for_snes_and_hashes_file_says_so(tmp_path):
+    bundle = _zip_members(tmp_path / "Game.zip", [("Game.bin", ZIP_ROM)])
+    assert ra.rom_hash(bundle, "psx", tmp_path) is None
+    assert ra.hashes_file("snes", "Game (USA).zip") and ra.hashes_file("snes", "Game.SFC")
+    assert not ra.hashes_file("snes", "Game.7z") and not ra.hashes_file("psx", "Game.zip")
+    assert ra.hashes_loose("snes", "Game.sfc") and not ra.hashes_loose("snes", "Game.zip"), "loose stays loose"
+
+
+def test_a_truncated_zip_member_has_no_hash(tmp_path, monkeypatch):
+    import zipfile
+    bundle = _zip_members(tmp_path / "Game.zip", [("Game.sfc", ZIP_ROM)])
+
+    def ended_early(self, *args):
+        raise EOFError("Compressed file ended before the end-of-stream marker was reached")
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", ended_early)
+    assert ra.rom_hash(bundle, "snes", tmp_path) is None
+
+
+def _row(name, english="region", patch_url=""):
+    return {"name": name, "hash": _md5(name.encode()), "labels": [], "patch_url": patch_url, "english": english}
+
+
+def test_equal_releases_prefer_the_owned_files_region():
+    rows = [_row("Alien 3 (Europe)"), _row("Alien 3 (USA)")]
+    assert [r["name"] for r in ra.rank_releases(rows)[0]] == ["Alien 3 (Europe)", "Alien 3 (USA)"], "by name"
+    ranked, _ = ra.rank_releases(rows, owned="Alien 3 (USA) (Rev 1).zip")
+    assert [r["name"] for r in ranked] == ["Alien 3 (USA)", "Alien 3 (Europe)"], "the owned region first"
+    world, _ = ra.rank_releases([_row("Game (Europe)"), _row("Game (USA, Europe)")], owned="Game (USA).sfc")
+    assert world[0]["name"] == "Game (USA, Europe)", "a shared region counts"
+
+
+def test_the_region_only_breaks_ties():
+    rows = [_row("Game (USA)", english=""), _row("Game (Europe) (En)", english="explicit"),
+            _row("Game (Japan) (En) (Patch)", english="explicit", patch_url="https://example.org/p.zip")]
+    ranked, _ = ra.rank_releases(rows, owned="Game (Japan).sfc")
+    assert [r["name"] for r in ranked] == ["Game (Europe) (En)", "Game (Japan) (En) (Patch)", "Game (USA)"], \
+        "English and retail-first still decide; the Japan region does not jump ahead"
