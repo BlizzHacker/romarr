@@ -138,14 +138,24 @@ def test_console_releases_in_pc_iso_and_pc_games_require_explicit_platform_evide
     assert judge(Release("Demon's Souls (USA).pkg", 5 * 1024 * 1024 * 1024, 0, (4020,), "https://api.nzbgeek.info/getnzb/15", "usenet"), "Demon's Souls", ps3).points < 0
     assert judge(Release("Sonic Adventure [Dreamcast] RePack by xatab", 650 * 1024 * 1024, 0, (4020,), "https://api.nzbgeek.info/getnzb/16", "usenet"), "Sonic Adventure", dc).points < 0
 
-    # Ambiguous shared .nib extension in category 4050 must not infer Windows.
+    # Ambiguous shared .nib extension in category 4050 must not infer Windows,
+    # while generic disc image .img in 4050 still infers Windows.
     nib_rel = Release("Karateka (USA).nib", 256 * 1024, 0, (4050,), "https://api.nzbgeek.info/getnzb/17", "usenet")
     assert selection.infer_platform(nib_rel) is None
+    img_rel = Release("Half-Life (USA).img", 700 * 1024 * 1024, 0, (4050,), "https://api.nzbgeek.info/getnzb/18", "usenet")
+    assert selection.infer_platform(img_rel).slug == "win"
+
+    # Requested-title exemption: "Rune Factory" in PC/ISO (4020) for NDS passes despite scene group RUNE,
+    # while an extra scene marker ("Rune Factory [NDS]-RUNE" or "-CODEX") is still refused.
+    nds = platforms.resolve("nds")
+    assert nds is not None
+    assert judge(Release("Rune Factory (USA) [NDS].nds", 64 * 1024 * 1024, 0, (4020,), "u_rf1", "usenet"), "Rune Factory", nds).points > 0
+    assert judge(Release("Rune Factory (USA) [NDS]-CODEX", 64 * 1024 * 1024, 0, (4020,), "u_rf2", "usenet"), "Rune Factory", nds).points < 0
 
 
 def test_frozen_ranking_pc_iso_and_foreign_platform_conflicts():
     """Exact ranking over frozen real-world titles: single-title Dreamcast wins over
-    compilations/PC/repacks, and [3DO] / (Apple II) foreign labels are refused on PS1/C64.
+    compilations/PC/repacks, and [3DO] / (Apple II) / [ZX Spectrum] foreign labels are refused.
     """
     dc = platforms.resolve("dc")
     psx = platforms.resolve("psx")
@@ -175,8 +185,13 @@ def test_frozen_ranking_pc_iso_and_foreign_platform_conflicts():
     assert judge(ps1_good, "Road Rash", psx).points > 0
     assert judge(ps1_3do, "Road Rash", psx).points < 0
 
-    # (Apple II) .nib on C64 request must be refused while unlabelled C64 .nib is accepted.
+    # (Apple II) .nib and [ZX Spectrum] .tap on C64 request must be refused while C64 passes.
     c64_good = Release("Menace (USA, Europe).nib", 340 * 1024, 0, (1000,), "c1", "usenet")
     c64_apple2 = Release("Menace (USA) (Apple II).nib", 340 * 1024, 0, (1000,), "c2", "usenet")
     assert judge(c64_good, "Menace", c64).points > 0
     assert judge(c64_apple2, "Menace", c64).points < 0
+
+    c64_tap = Release("Manic Miner (Europe).tap", 64 * 1024, 0, (1000,), "c3", "usenet")
+    c64_zxs = Release("Manic Miner (Europe) [ZX Spectrum].tap", 64 * 1024, 0, (4020,), "c4", "usenet")
+    assert judge(c64_tap, "Manic Miner", c64).points > 0
+    assert judge(c64_zxs, "Manic Miner", c64).points < 0

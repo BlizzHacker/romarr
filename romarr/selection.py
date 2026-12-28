@@ -109,6 +109,7 @@ FOREIGN_PLATFORM_MARKERS = {
     "pc", "windows", "steam", "gog", "repack",
     "dreamcast", "saturn", "psvr",
     "3do", "3do interactive", "panasonic 3do", "apple ii", "apple 2",
+    "zx spectrum", "speccy", "amstrad cpc", "cpc",
     # Repackaged for a console that is not this one. A Wii Virtual Console WAD
     # of a Genesis game is not a Genesis cartridge: it cannot be played as one,
     # and it cannot even be imported, since no Genesis extension appears among
@@ -582,7 +583,7 @@ _AMBIGUOUS_PC_EXTENSIONS = frozenset({
 })
 
 
-def _has_explicit_console_evidence(release: Release, platform) -> bool:
+def _has_explicit_console_evidence(release: Release, platform, *, wanted: str = "") -> bool:
     """Whether a release's title explicitly proves a non-PC console platform.
 
     Used for console disc images filed under PC (4000), PC/ISO (4020), or
@@ -597,7 +598,7 @@ def _has_explicit_console_evidence(release: Release, platform) -> bool:
     spaced = re.sub(r"[._\-]+", " ", lowered)
     if any(_mentions(spaced, m) for m in _NOT_A_GAME_MARKERS):
         return False
-    if any(_mentions(lowered, marker) for marker in (*PC_RELEASE_MARKERS, *_PC_REPACKERS)):
+    if any(_mentions_beyond_title(lowered, wanted, marker) for marker in (*PC_RELEASE_MARKERS, *_PC_REPACKERS)):
         return False
     console_exts = tuple(e for e in _evidence_extensions(platform) if e.lower() not in _AMBIGUOUS_PC_EXTENSIONS)
     if console_exts and _has_extension(lowered, console_exts):
@@ -610,7 +611,7 @@ def _has_explicit_console_evidence(release: Release, platform) -> bool:
     )
 
 
-def other_has_rom_evidence(release: Release, platform) -> bool:
+def other_has_rom_evidence(release: Release, platform, *, wanted: str = "") -> bool:
     """Whether an "Other" release's title proves it is a ROM for `platform`.
 
     A ROM extension of that platform, its name or a scoring alias, or a
@@ -624,7 +625,7 @@ def other_has_rom_evidence(release: Release, platform) -> bool:
     if any(_mentions(spaced, m) for m in _NOT_A_GAME_MARKERS):
         return False
     if any(c in PC_GENERIC_CATEGORIES for c in release.categories) and platform.slug != "win":
-        return _has_explicit_console_evidence(release, platform)
+        return _has_explicit_console_evidence(release, platform, wanted=wanted)
     if platform.slug == "win":
         if any(_mentions(spaced, m) for m in _OTHER_OS_MARKERS):
             return False
@@ -1534,11 +1535,11 @@ def judge(release: Release, wanted: str,
         if refusal:
             return Judgement(-900, verdict=refusal)
     if not is_game_release(release) and not (
-            is_other_release(release) and other_has_rom_evidence(release, platform)):
+            is_other_release(release) and other_has_rom_evidence(release, platform, wanted=wanted)):
         return Judgement(-1000, verdict="not a game release (wrong category)")
     if platform is not None and platform.media != "digital" and release.categories:
         if all(4000 <= c < 5000 for c in release.categories):
-            if not _has_explicit_console_evidence(release, platform):
+            if not _has_explicit_console_evidence(release, platform, wanted=wanted):
                 return Judgement(-300, verdict="a PC release (PC categories)")
     packaged = platform is not None and platform.slug in PACKAGE_PLATFORMS
     named = matched_title(release.title, wanted, aliases, packaged=packaged)
@@ -2059,9 +2060,13 @@ def infer_platform(release: Release) -> Platform | None:
 
     # Shared non-PC ROM extensions (e.g. `.nib` owned by C64 and Apple II)
     # are ambiguous between those systems and must not fall through to Windows
-    # solely because an indexer filed them under a PC category.
+    # solely because an indexer filed them under a PC category. Generic disc
+    # image extensions (`.img`, `.ccd`) stay eligible for PC fallback.
     if any(_has_extension(text, (ext,)) for ext, owners in ext_owners.items()
-           if len(owners) > 1 and "win" not in {p.slug for p in owners}):
+           if len(owners) > 1
+           and ext not in _AMBIGUOUS_PC_EXTENSIONS
+           and ext != ".ccd"
+           and "win" not in {p.slug for p in owners}):
         return None
 
     # 4. PC repack / scene markers or PC Torznab category (4050)
