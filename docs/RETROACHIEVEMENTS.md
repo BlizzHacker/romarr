@@ -6,7 +6,7 @@ the browser or expose it in a shared Compose file. For Compose, pass the key
 from a private `.env` file through the optional environment entry. For a native
 or LXC install, set it in the service's environment.
 
-Open a local SNES, Game Boy Advance, or PlayStation game and select **Check RetroAchievements**.
+Open a local cartridge game on a platform listed below, or a PlayStation game, and select **Check RetroAchievements**.
 ROMarr reads the exact local game once per check, compares its platform-specific
 hash with the official game catalogue, and shows a link to the supported
 achievement set when that exact dump matches. Similar names and artwork do not
@@ -15,9 +15,21 @@ RetroAchievements HTTPS API but sends **neither your ROMs nor their hashes**.
 Console catalogues are cached in memory for a day; API errors are not treated
 as missing achievements. No online credential is needed to browse Games.
 
-Supported: SNES `.sfc` and `.smc` (including a 512-byte copier header) and
-Game Boy Advance `.gba` (hashed whole), loose or as the only ROM in a `.zip`; PS1 ISO9660 `.iso`, ordinary track-one `.bin`
-and `.cue`/BIN. A zip is read in memory, never extracted, and has no hash when
+Supported cartridges, loose or as the only ROM in a `.zip`, hashed as
+RetroAchievements' rcheevos does:
+
+| Platform | Files | Hash |
+| --- | --- | --- |
+| SNES | `.sfc`, `.smc` | the ROM, after a 512-byte copier header if present |
+| NES | `.nes` | the ROM, after a 16-byte iNES header if present |
+| Game Boy, Game Boy Color | `.gb`, `.gbc` | the whole file |
+| Game Boy Advance | `.gba` | the whole file |
+| Master System | `.sms` | the whole file |
+| Game Gear | `.gg` | the whole file |
+| Genesis / Mega Drive | `.md`, `.gen`, `.bin` (not interleaved `.smd`) | the whole file |
+
+And PS1 ISO9660 `.iso`, ordinary track-one `.bin` and `.cue`/BIN. Famicom Disk
+System `.fds` files are not hashed. RomM's platform name `genesis` is read as Genesis / Mega Drive. A zip is read in memory, never extracted, and has no hash when
 it holds no ROM or several, or its ROM is encrypted, damaged, or larger than
 64 MiB. Remote-only games, CHD, other archives, unusual discs, and other
 systems are not checked. This does
@@ -87,7 +99,7 @@ offered; the hash check before writing still decides.
 Two rules apply the same check to finished downloads, just before ROMarr files
 each ROM, whether it arrived loose or inside an archive:
 
-- **Refuse SNES and Game Boy Advance downloads that are not a RetroAchievements-supported release
+- **Refuse cartridge downloads that are not a RetroAchievements-supported release
   meeting the criteria** (Media Management, off by default). ROMarr hashes the
   file, looks the hash up in the cached catalogue, and imports it only if it is
   a supported release your criteria allow. It needs the server's key.
@@ -100,8 +112,8 @@ A wrong file is refused and counted as the release's fault, so failed download
 handling can replace it while the game stays on Wanted. If ROMarr cannot reach
 the catalogue, or the key is missing, the import is refused without blaming the
 release, so the download is kept for a retry. A file ROMarr cannot hash, such
-as a disc set while only SNES and Game Boy Advance are supported, cannot meet a
-requirement and is refused.
+as a disc set while only the cartridge platforms below are supported, cannot meet
+a requirement and is refused.
 
 A matching RetroAchievements hash satisfies DAT verification. A download for
 a request with required hashes is not held to **Refuse cartridge downloads
@@ -118,7 +130,7 @@ applies as before.
 does not support, each with the supported releases that would replace it,
 ranked by your criteria. Cases come from two places:
 
-- **ROMarr's own check.** Each SNES and Game Boy Advance file ROMarr can hash, loose or zipped, is
+- **ROMarr's own check.** Each cartridge file ROMarr can hash, loose or zipped, is
   looked up. An unsupported file whose set the title names becomes a case. One
   visit fetches up to 50 release lists; the rest follow on later visits.
   File hashes are cached by path, size, and modification time, in memory and in
@@ -207,7 +219,7 @@ and also reads `replaced` events in History.
 
 **Health → Revision Upgrades** normally recommends a newer revision by its
 name, so it prefers `Rev 1` over the original. With the server's key, the scan
-also checks each SNES and Game Boy Advance file ROMarr can hash. A file RetroAchievements supports
+also checks each cartridge file ROMarr can hash. A file RetroAchievements supports
 is not listed, because changing it would lose its achievements. An unsupported
 file whose set ROMarr can find by title is listed with a target: the supported
 release your criteria rank first, even when that is an older revision. Among

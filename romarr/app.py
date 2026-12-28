@@ -2877,8 +2877,19 @@ class ROMarr:
         return None
 
     def library_for(self, platform_slug: str) -> tuple[dict, object] | None:
-        """Which library a request for this platform is filed into."""
-        cfg = route_library([c for c, _ in self.game_libraries], platform_slug)
+        """Which library a request for this platform is filed into.
+
+        A backend's own platform name, such as RomM's `genesis`, routes like
+        ROMarr's (`genesis-slash-megadrive`) unless an entry lists it as given.
+        """
+        configs = [c for c, _ in self.game_libraries]
+        listed = {str(p).strip() for c in configs for p in (
+            c.get("platforms") if isinstance(c.get("platforms"), list)
+            else str(c.get("platforms") or "").split(","))}
+        if platform_slug and platform_slug not in listed:
+            plat = resolve(platform_slug)
+            platform_slug = plat.slug if plat is not None else platform_slug
+        cfg = route_library(configs, platform_slug)
         if cfg is None:
             return None
         for candidate, backend in self.game_libraries:
@@ -8130,10 +8141,12 @@ class ROMarr:
             named = self._ra_catalogue.games_named(slug, key, str(getattr(g, "file_name", "") or g.name))
             if named.get("status") != "available" or len(named["games"]) != 1:
                 continue
-            if lookups >= self.REVISION_RELEASE_LOOKUPS:
-                summary["deferred"] += 1
-                continue
-            lookups += 1
+            # Only a list that is not cached costs a request, so only those count.
+            if not self._ra_catalogue.has_releases(named["games"][0]["game_id"]):
+                if lookups >= self.REVISION_RELEASE_LOOKUPS:
+                    summary["deferred"] += 1
+                    continue
+                lookups += 1
             listed = self._ra_catalogue.releases(slug, key, named["games"][0]["game_id"])
             if listed.get("status") != "available":
                 summary["skipped"] += 1
@@ -8293,11 +8306,14 @@ class ROMarr:
             named = self._ra_catalogue.games_named(f["platform"], key, f["name"])
             if named.get("status") != "available" or len(named["games"]) != 1:
                 continue
-            if lookups >= self.REVISION_RELEASE_LOOKUPS:
-                summary["deferred"] += 1
-                continue
-            lookups += 1
             game = named["games"][0]
+            # Only a list that is not cached costs a request, so only those
+            # count against one visit's limit; the rest follow on later visits.
+            if not self._ra_catalogue.has_releases(game["game_id"]):
+                if lookups >= self.REVISION_RELEASE_LOOKUPS:
+                    summary["deferred"] += 1
+                    continue
+                lookups += 1
             listed = self._ra_catalogue.releases(f["platform"], key, game["game_id"])
             if listed.get("status") != "available":
                 summary["skipped"] += 1

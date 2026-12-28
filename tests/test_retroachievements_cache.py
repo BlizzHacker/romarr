@@ -57,3 +57,13 @@ def test_without_a_cache_folder_nothing_is_written(tmp_path, monkeypatch):
     _fake_api(monkeypatch, ALIEN_HASHES, [])
     assert ra.Catalogue().releases("snes", KEY, 273)["status"] == "available"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_has_releases_says_whether_a_read_costs_a_request(tmp_path, monkeypatch):
+    calls = []
+    _fake_api(monkeypatch, ALIEN_HASHES, calls)
+    cat = ra.Catalogue(tmp_path / "ra")
+    assert cat.has_releases(273) is False
+    cat.releases("snes", KEY, 273)
+    assert cat.has_releases(273) is True
+    assert ra.Catalogue(tmp_path / "ra").has_releases(273) is True, "a saved list counts after a restart"

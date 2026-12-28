@@ -14,13 +14,25 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import zipfile
 
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
-SYSTEMS = {"snes": 3, "psx": 12, "gba": 5}
-FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue"}, "gba": {".gba"}}
+SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
+           "genesis-slash-megadrive": 1}
+FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue"}, "gba": {".gba"}, "nes": {".nes"},
+           "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
+           # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
+           "genesis-slash-megadrive": {".md", ".gen", ".bin"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
 HASH = re.compile(r"[0-9a-f]{32}")
-CARTRIDGES = {"snes", "gba"}  # platforms content_hash can identify from bytes in memory
+# Platforms content_hash can identify from bytes in memory.
+CARTRIDGES = {"snes", "gba", "nes", "gb", "gbc", "sms", "gamegear", "genesis-slash-megadrive"}
+#: Library backends name some platforms their own way: RomM files Genesis
+#: games under `genesis`, and ROMarr reads a library row's platform as given.
+ALIASES = {"genesis": "genesis-slash-megadrive"}
+for _alias, _slug in ALIASES.items():
+    SYSTEMS[_alias], FORMATS[_alias] = SYSTEMS[_slug], FORMATS[_slug]
+    CARTRIDGES.add(_alias)
+_INES = b"NES\x1a"
 
 def _inside(path, root):
     """Resolve to a regular file confined to the owning library."""
@@ -131,12 +143,18 @@ def _copier_header(size):
     """SNES copier headers are 512 bytes beyond a multiple of 8 KiB."""
     return 512 if size % 0x2000 == 512 else 0
 
-def _header(platform, size):
-    """Bytes before the ROM that RetroAchievements skips: only an SNES copier header.
+def _header(platform, size, head=b""):
+    """Bytes before the ROM that RetroAchievements skips, as rcheevos does.
 
-    A Game Boy Advance ROM is hashed whole.
+    An SNES copier header, found by the file's size, and an NES iNES header,
+    16 bytes found by its signature. Every other cartridge is hashed whole.
+    `head` is the file's first bytes.
     """
-    return _copier_header(size) if platform == "snes" else 0
+    if platform == "snes":
+        return _copier_header(size)
+    if platform == "nes" and head[:4] == _INES:
+        return 16
+    return 0
 
 def _zip_hash(path, platform):
     """Hash the single cartridge ROM in a zip, streamed in bounded chunks and never extracted."""
@@ -149,14 +167,19 @@ def _zip_hash(path, platform):
             info = roms[0]
             if info.flag_bits & 0x1 or info.file_size > LIMIT + 512:
                 return None
-            skip = _header(platform, info.file_size)
-            if info.file_size <= skip:
-                return None
-            left = min(info.file_size - skip, LIMIT)
             digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
             with archive.open(info) as member:
-                if skip and len(member.read(skip)) != skip:
+                head = member.read(min(16, info.file_size))
+                skip = _header(platform, info.file_size, head)
+                if info.file_size <= skip:
                     return None
+                left = min(info.file_size - skip, LIMIT)
+                if skip > len(head):
+                    if len(member.read(skip - len(head))) != skip - len(head):
+                        return None
+                elif skip < len(head):
+                    digest.update(head[skip:skip + left])
+                    left -= len(head[skip:skip + left])
                 while left:
                     data = member.read(min(left, 256 << 10))
                     if not data:
@@ -204,7 +227,7 @@ def content_hash(data, platform, name):
     """Return the official hash of cartridge bytes in memory, or None when unsupported."""
     if not hashes_loose(platform, name):
         return None
-    skip = _header(platform, len(data))
+    skip = _header(platform, len(data), bytes(data[:16]))
     if len(data) <= skip:
         return None
     return hashlib.md5(memoryview(data)[skip:skip + LIMIT],  # nosec B324: public content identifier
@@ -223,7 +246,8 @@ def rom_hash(path, platform, root):
         if platform in CARTRIDGES:
             with path.open("rb") as roma:
                 size = roma.seek(0, 2)
-                skip = _header(platform, size)
+                roma.seek(0)
+                skip = _header(platform, size, roma.read(16))
                 if size <= skip:
                     return None
                 roma.seek(skip)
@@ -414,6 +438,16 @@ class Catalogue:
         games = (plain or games)[:10]
         return {"status": "available", "games": games} if games else {"status": "no_match"}
 
+    def has_releases(self, game_id):
+        """Whether a set's release list is cached and fresh, so reading it costs no request."""
+        now = time.monotonic()
+        if not self._releases_loaded:
+            with self._release_lock:
+                if not self._releases_loaded:
+                    self._load_releases(now)
+        cached = self._releases.get(game_id)
+        return bool(cached) and now < cached[0]
+
     def releases(self, platform, key, game_id):
         """List a set's supported releases, English first, cached for a day per set."""
         entry = self._entry(platform, key)
@@ -496,7 +530,7 @@ class Catalogue:
 
 
 _HASHES_PATH = "/API/API_GetGameHashes.php"
-_RELEASE_CACHE = 256
+_RELEASE_CACHE = 2048
 _GAME_LINK = re.compile(r"https?://(?:www\.)?retroachievements\.org/game/([1-9][0-9]{0,6})(?:[/?#]\S*)?"
                         r"|([1-9][0-9]{0,6})", re.ASCII | re.IGNORECASE)
 _ENGLISH_REGIONS = {"usa", "europe", "world", "uk", "australia", "canada"}

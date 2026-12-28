@@ -421,7 +421,7 @@ def test_release_endpoint_via_authenticated_http(tmp_path, monkeypatch):
         assert ask("keyed", platform="snes", name="Alien 3 (USA).sfc") == {"status": "no_match"}
         assert ask("keyed", platform="snes", game="https://example.org/game/273") == {"status": "invalid"}
         assert ask("keyed", platform="snes") == {"status": "invalid"}
-        assert ask("keyed", platform="nes", game="273") == {"status": "unsupported"}
+        assert ask("keyed", platform="n64", game="273") == {"status": "unsupported"}
         assert ask("plain", platform="snes", game="273") == {"status": "disabled"}
         assert observed == [("releases", "snes", "never-return-this-key", 273),
                             ("named", "snes", "never-return-this-key", "Alien 3 (USA).sfc")]

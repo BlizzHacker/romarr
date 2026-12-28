@@ -56,7 +56,7 @@ def test_gba_is_a_cartridge_platform_with_its_console_id():
     assert "gba" in ra.CARTRIDGES and ra.SYSTEMS["gba"] == 5
     assert ra.hashes_loose("gba", "Game.gba") and ra.hashes_file("gba", "Game.zip")
     assert not ra.hashes_loose("gba", "Game.zip") and not ra.hashes_file("gba", "Game.7z")
-    assert not ra.hashes_file("gb", "Game.gb"), "Game Boy is not hashed yet"
+    assert not ra.hashes_file("n64", "Game.z64"), "N64 is not hashed yet"
 
 
 def test_the_gba_catalogue_is_console_5(monkeypatch):

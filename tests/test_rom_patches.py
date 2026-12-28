@@ -183,7 +183,7 @@ def test_patch_api_upload_sidecar_hashes_history_and_exclusive_output(configured
                     "platform":"nes", "id":str(original), "library_id":"folder1",
                 }, timeout=5).json()
                 assert detail["patchable"] is True
-                assert detail["patch_retroachievements_hash"] is False
+                assert detail["patch_retroachievements_hash"] is True, "NES is hashed"
                 assert [v["filename"] for v in detail["patch_variants"]] == [
                     "Base [Hack].nes", "Base [English].nes",
                 ]
@@ -244,8 +244,10 @@ def test_patched_output_records_its_hash_without_an_expectation(snes_game):
         SNES_TARGET, usedforsecurity=False).hexdigest()
 
 
-def test_expected_retroachievements_hash_refuses_platforms_it_cannot_hash(configured):
+def test_expected_retroachievements_hash_refuses_platforms_it_cannot_hash(configured, monkeypatch):
     service, original, state = configured
+    from romarr import retroachievements as ra
+    monkeypatch.setattr(ra, "CARTRIDGES", ra.CARTRIDGES - {"nes"})
     with pytest.raises(rp.PatchError, match="cannot compute a RetroAchievements hash"):
         service.patch_game({"id": str(original), "library_id": "folder1", "filename": "Hack.ups",
                             "data": base64.b64encode(ups(BASE, TARGET_IPS)).decode(),

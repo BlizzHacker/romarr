@@ -259,3 +259,51 @@ def test_an_unreadable_hash_cache_is_ignored(library):
     assert svc._load_ra_hash_cache() == {}
     path.write_text('{"version": 1, "rows": [["/x", 1, 2, "not-a-hash"]]}')
     assert svc._load_ra_hash_cache() == {}
+
+
+# -- deferred lookups catch up ---------------------------------------------------
+
+def test_deferred_release_lists_are_fetched_on_later_visits(library, monkeypatch, tmp_path):
+    import zipfile
+    from romarr import retroachievements as ra
+    from romarr.libraries import Game as LibraryGame
+    from tests.test_repairs_app import release
+    svc, root, rev1, base, old_ct = library
+    other = root / "snes" / "Batman Returns (USA) (Rev 1).zip"
+    with zipfile.ZipFile(other, "w") as bundle:
+        bundle.writestr("Batman Returns (USA) (Rev 1).sfc", b"\x09" * 8192)
+    rows = list(svc._library_cache[0]) + [LibraryGame(str(other), other.stem, platform="snes", library_id="folder1",
+                                                       source="ROMs", local_path=str(other), file_name=other.name)]
+    svc._library_cache = (rows, 0, "")
+    titles = {273: "Alien 3", 274: "Batman Returns"}
+    monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: next((
+        {"status": "available", "games": [{"game_id": gid, "title": t}]}
+        for gid, t in titles.items() if name.startswith(t)), {"status": "no_match"}))
+    fetched = set()
+
+    def releases(_s, p, k, gid):
+        fetched.add(gid)
+        return {"status": "available", "game_id": gid, "title": titles[gid],
+                "releases": [release(titles[gid] + " (USA)", digest=str(gid) * 8 + "a" * (32 - len(str(gid)) * 8))]}
+    monkeypatch.setattr(ra.Catalogue, "releases", releases)
+    monkeypatch.setattr(ra.Catalogue, "has_releases", lambda _s, gid: gid in fetched)
+    monkeypatch.setattr(svc, "REVISION_RELEASE_LOOKUPS", 1)
+
+    first = svc.repair_cases()
+    assert first["summary"]["deferred"] == 1 and len(fetched) == 1
+    second = svc.repair_cases()
+    assert second["summary"]["deferred"] == 0 and fetched == {273, 274}, "the deferred list follows"
+    assert {c["game_id"] for c in second["cases"]} >= {273, 274}
+
+
+def test_a_backends_platform_name_routes_like_romarrs(tmp_path):
+    from romarr.app import ROMarr
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(tmp_path / "lib"),
+                      "ROMARR_API_KEY": "k"}, defer_dats=True)
+    svc.game_libraries = [({"id": "folder", "name": "Folder", "is_default": True, "platforms": []}, object()),
+                          ({"id": "romm", "name": "RomM", "platforms": ["snes", "genesis-slash-megadrive"]}, object())]
+    assert svc.library_for("genesis")[0]["id"] == "romm", "RomM's name for the platform"
+    assert svc.library_for("genesis-slash-megadrive")[0]["id"] == "romm"
+    assert svc.library_for("nes")[0]["id"] == "folder", "unlisted platforms go to the default"
+    svc.game_libraries[1][0]["platforms"] = ["genesis"]
+    assert svc.library_for("genesis")[0]["id"] == "romm", "a name listed as given still matches"
