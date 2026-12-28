@@ -47,7 +47,8 @@ class _InventoryBudget:
     descriptor_bytes: int = _MAX_DESCRIPTOR_TOTAL_BYTES
     references: int = _MAX_DESCRIPTOR_REFERENCES
     scanned_entries: set[_NamedEntry] | None = None
-    broken_cues_seen: set[tuple[_NamedEntry, tuple[str, ...]]] = field(default_factory=set)
+    broken_cues_seen: dict[tuple[_NamedEntry, tuple[str, ...]], dict] = field(default_factory=dict)
+    classified_entries: set[tuple[Path, str, str, _NamedEntry]] = field(default_factory=set)
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -341,10 +342,22 @@ def _health_score(broken: int, empty: int, duplicates: int, savings: int) -> int
     return max(0, 100 - penalty)
 
 
-_DuplicateUnits = dict[tuple[str, str], dict[str, tuple[str, int]]]
+@dataclass
+class _DuplicateUnit:
+    """A logical game unit and the physical named entries contributing to it."""
+
+    representative: str
+    size: int = 0
+    members: set[_NamedEntry | Path] = field(default_factory=set)
 
 
-def _duplicate_findings(by_platform_title: _DuplicateUnits) -> tuple[list[dict], int, int]:
+_DuplicateUnits = dict[tuple[str, str], dict[str, _DuplicateUnit]]
+_DuplicateSignature = tuple[str, str, frozenset[frozenset[_NamedEntry | Path]]]
+
+
+def _duplicate_findings(
+    by_platform_title: _DuplicateUnits, seen: set[_DuplicateSignature] | None = None,
+) -> tuple[list[dict], int, int]:
     """Report duplicate game units only after their entire library has been scanned."""
     duplicate_groups: list[dict] = []
     duplicate_group_count = 0
@@ -352,16 +365,21 @@ def _duplicate_findings(by_platform_title: _DuplicateUnits) -> tuple[list[dict],
     for (plat, bt), units in by_platform_title.items():
         entries = list(units.values())
         if len(entries) > 1:
+            if seen is not None:
+                signature = (plat, bt, frozenset(frozenset(unit.members) for unit in entries))
+                if signature in seen:
+                    continue
+                seen.add(signature)
             duplicate_group_count += 1
-            entries_sorted = sorted(entries, key=lambda x: x[1], reverse=True)
-            reclaim = sum(sz for _, sz in entries_sorted[1:])
+            entries_sorted = sorted(entries, key=lambda unit: -unit.size)
+            reclaim = sum(unit.size for unit in entries_sorted[1:])
             duplicate_reclaim_bytes += reclaim
             if len(duplicate_groups) < 200:
                 duplicate_groups.append({
                     "platform": plat,
                     "title": bt,
                     "count": len(entries),
-                    "files": [p for p, _ in entries_sorted],
+                    "files": [unit.representative for unit in entries_sorted],
                     "reclaimable_bytes": reclaim,
                 })
     return duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes
@@ -425,6 +443,7 @@ def scan_library_health(
         rel_dir = cur_dir.relative_to(classification_base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
         selected = []
+        selected_count = 0
         descriptors = []
         children = []
         directory_ids: list[tuple[int, int]] = []
@@ -464,22 +483,23 @@ def scan_library_health(
                         # Keep hard links at different names/directories distinct, and
                         # do not conflate a mounted replacement with the hidden file.
                         entry_key = None
+                        counted = True
                         if budget.scanned_entries is not None and directory_ids and info.st_ino:
                             entry_key = (*directory_ids[0], entry.name, info.st_dev, info.st_ino)
-                            if entry_key in budget.scanned_entries or entry_key in selected_keys:
-                                # A shared descriptor still needs resolution in this
-                                # view, even though its bytes were already counted.
-                                if Path(entry.name).suffix.lower() in parsers:
-                                    descriptors.append((entry.name, info, entry_key))
-                                continue
-                        if total_files + len(selected) >= limit:
-                            truncated = True
-                            break
-                        selected.append((entry.name, info))
+                            counted = (entry_key not in budget.scanned_entries
+                                       and entry_key not in selected_keys)
+                        if counted:
+                            if total_files + selected_count >= limit:
+                                truncated = True
+                                break
+                            selected_count += 1
+                            if entry_key is not None:
+                                selected_keys.add(entry_key)
+                        # Every view needs descriptor resolution and duplicate
+                        # classification even when its inventory totals overlap.
+                        selected.append((entry.name, info, entry_key, counted))
                         if Path(entry.name).suffix.lower() in parsers:
                             descriptors.append((entry.name, info, entry_key))
-                        if entry_key is not None:
-                            selected_keys.add(entry_key)
         except (OSError, ValueError) as exc:
             if cur_dir == base:
                 return {"ok": False, "error": "Library folder could not be read.", "health_score": 0}
@@ -544,26 +564,32 @@ def scan_library_health(
                 except (OSError, ValueError) as exc:
                     incomplete(exc)
             if missing and info.st_size:
+                finding = {"cue": str(path.relative_to(base)), "missing_tracks": missing}
                 if entry_key is not None:
                     finding_key = (entry_key, tuple(missing))
-                    if finding_key in budget.broken_cues_seen:
+                    finding["cue"] = str(path)
+                    previous = budget.broken_cues_seen.get(finding_key)
+                    if previous is not None:
+                        previous["cue"] = min(previous["cue"], finding["cue"])
                         continue
-                    budget.broken_cues_seen.add(finding_key)
-                broken_cues.append({"cue": str(path.relative_to(base)), "missing_tracks": missing})
+                    budget.broken_cues_seen[finding_key] = finding
+                broken_cues.append(finding)
 
-        for fname, st in selected:
-            total_files += 1
+        for fname, st, entry_key, counted in selected:
             fpath = cur_dir / fname
             size = int(st.st_size)
-            total_bytes += size
+            if counted:
+                total_files += 1
+                total_bytes += size
             rel = str(fpath.relative_to(base))
             ext = fpath.suffix.lower()
 
             if size == 0:
-                empty_files.append(rel)
+                if counted:
+                    empty_files.append(rel)
                 continue
 
-            if ext in _COMPRESSIBLE_DISC_EXTS and size >= _MIN_COMPRESSIBLE_BYTES:
+            if counted and ext in _COMPRESSIBLE_DISC_EXTS and size >= _MIN_COMPRESSIBLE_BYTES:
                 target_fmt, ratio = _COMPRESSIBLE_DISC_EXTS[ext]
                 saved = int(size * ratio)
                 compressible_disc_count += 1
@@ -596,15 +622,24 @@ def scan_library_health(
                 if not (is_extra_folder or is_arcade_chd or is_multifile_pc_dir or is_switch_extra_tag):
                     dedup_key = _doctor_dedup_key(fname)
                     if dedup_key:
+                        # Duplicate classification is scoped to a logical
+                        # library, separately from the global file totals.
+                        if entry_key is not None:
+                            classification_key = (classification_base, platform, dedup_key, entry_key)
+                            if classification_key in budget.classified_entries:
+                                continue
+                            budget.classified_entries.add(classification_key)
                         units = by_platform_title.setdefault((platform, dedup_key), {})
                         is_structure_b_roms = len(rel_dir.parts) == 2 and rel_dir.parts[1].lower() == "roms"
                         unit_key = (f"dir:{rel_dir}" if (len(rel_dir.parts) >= 2 and not is_structure_b_roms)
                                     else f"file:{fpath.relative_to(classification_base)}")
-                        prev = units.get(unit_key)
-                        if prev is None:
-                            units[unit_key] = (str(fpath) if duplicate_units is not None else rel, size)
-                        else:
-                            units[unit_key] = (prev[0], prev[1] + size)
+                        unit = units.setdefault(
+                            unit_key, _DuplicateUnit(str(fpath) if duplicate_units is not None else rel)
+                        )
+                        member = entry_key if entry_key is not None else fpath
+                        if member not in unit.members:
+                            unit.members.add(member)
+                            unit.size += size
         if truncated:
             break
 
@@ -719,8 +754,9 @@ def scan_configured_libraries(
                       for row in report["broken_cues"][:200 - len(broken)])
         discs.extend({**row, "path": str(root / row["path"])}
                      for row in report["compressible_discs"][:200 - len(discs)])
-    for units in units_by_library.values():
-        groups, count, reclaim = _duplicate_findings(units)
+    seen_groups: set[_DuplicateSignature] = set()
+    for base in sorted(units_by_library):
+        groups, count, reclaim = _duplicate_findings(units_by_library[base], seen_groups)
         summary["duplicate_groups"] += count
         summary["duplicate_reclaimable_bytes"] += reclaim
         duplicates.extend(groups[:200 - len(duplicates)])

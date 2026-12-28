@@ -436,6 +436,7 @@ def test_doctor_deduplicates_identical_broken_cues_across_views(tmp_path, monkey
         assert report["summary"]["broken_cues"] == 1
         assert report["health_score"] == 90
         assert report["broken_cues"][0]["missing_tracks"] == ["missing.bin"]
+        assert report["broken_cues"][0]["cue"] == str(first_path / "Game.cue")
 
 
 def test_doctor_nested_root_preserves_enclosing_descriptor_scope(tmp_path):
@@ -461,3 +462,49 @@ def test_doctor_nested_root_preserves_enclosing_descriptor_scope(tmp_path):
     result = scan_configured_libraries([library, disc])
     assert not result["coverage_complete"]
     assert result["summary"]["broken_cues"] == 0
+
+
+def test_doctor_classifies_shared_file_in_each_mount_view(tmp_path, monkeypatch):
+    """A shared named file must participate in both views' duplicate checks."""
+    import os
+
+    from romarr import library_doctor
+
+    first, second = tmp_path / "a", tmp_path / "b"
+    for root in (first, second):
+        (root / "nes" / "alternate").mkdir(parents=True)
+    common = first / "nes" / "Game (USA).nes"
+    common.write_bytes(b"common")
+    os.link(common, second / "nes" / common.name)
+    alternate = second / "nes" / "alternate" / "Game (Europe).nes"
+    alternate.write_bytes(b"alt")
+    first_path, first_identity = library_doctor._verified_root(first)
+    second_path = second.resolve()
+    real_scandir = library_doctor._scoped_scandir
+    same_alternate = False
+
+    def alias_scandir(base, path, identity, **kwargs):
+        """Both roots expose the same named file, but mount views may differ."""
+        if path == second_path / "nes":
+            return real_scandir(first_path, first_path / "nes", first_identity, **kwargs)
+        if same_alternate and path == second_path / "nes" / "alternate":
+            return real_scandir(first_path, first_path / "nes" / "alternate", first_identity, **kwargs)
+        return real_scandir(base, path, identity, **kwargs)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", alias_scandir)
+    for roots in ([first, second], [second, first]):
+        result = scan_configured_libraries(roots)
+        assert result["coverage_complete"] and result["total_files"] == 2
+        assert result["total_bytes"] == 9
+        assert result["summary"]["duplicate_groups"] == 1
+        assert result["summary"]["duplicate_reclaimable_bytes"] == 3
+        assert set(result["duplicate_groups"][0]["files"]) == {
+            str(second_path / "nes" / common.name), str(alternate.resolve()),
+        }
+    os.link(alternate, first_path / "nes" / "alternate" / alternate.name)
+    same_alternate = True
+    for roots in ([first, second], [second, first]):
+        result = scan_configured_libraries(roots)
+        assert result["coverage_complete"] and result["total_files"] == 2
+        assert result["summary"]["duplicate_groups"] == 1
+        assert result["summary"]["duplicate_reclaimable_bytes"] == 3
