@@ -43,6 +43,7 @@ class _InventoryBudget:
     entries: int = _MAX_SCAN_ENTRIES
     descriptor_bytes: int = _MAX_DESCRIPTOR_TOTAL_BYTES
     references: int = _MAX_DESCRIPTOR_REFERENCES
+    scanned_directories: set[tuple[int, int]] | None = None
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -219,7 +220,8 @@ def _local_directory(path: Path) -> bool:
 
 
 @contextmanager
-def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int]):
+def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int],
+                    *, scanned_directories: set[tuple[int, int]] | None = None):
     """Enumerate through the existing pinned library directory guard."""
     with _PinnedLibrary(base, expected=identity) as pins:
         if folder == base:
@@ -227,11 +229,25 @@ def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int]):
         else:
             descriptor, path, _ = pins.parent((folder.relative_to(base) / ".listing").as_posix())
         pins.validate()
+        directory_id = None
+        if scanned_directories is not None:
+            # Read identity from the actual pinned directory, not its alias path.
+            info = os.stat(path, follow_symlinks=False) if pins.windows else os.fstat(descriptor)
+            if not stat.S_ISDIR(info.st_mode) or _linked(info):
+                raise ValueError("Library directory changed.")
+            if info.st_ino:
+                directory_id = (info.st_dev, info.st_ino)
+                if directory_id in scanned_directories:
+                    yield iter(())
+                    pins.validate()
+                    return
         # Windows uses the validated native directory binding; POSIX can
         # enumerate the descriptor directly.
         with os.scandir(path if pins.windows else descriptor) as entries:
             yield entries
         pins.validate()
+        if scanned_directories is not None and directory_id is not None:
+            scanned_directories.add(directory_id)
 
 
 def _scoped_stat(base: Path, path: Path, identity: tuple[int, int]) -> os.stat_result:
@@ -307,25 +323,45 @@ def _contained_track(base: Path, parent: Path, name: str, identity: tuple[int, i
     return current if current != base else None
 
 
-def scan_library_health(
-    root: Path,
-    *,
-    max_files: int | None = None,
-    on_walk_error: Callable[[OSError], None] | None = None,
-    inventory_budget: _InventoryBudget | None = None,
-) -> dict:
-    """Audit a local folder without modifying its files."""
+def _verified_root(root: Path) -> tuple[Path, tuple[int, int]]:
+    """Resolve a configured directory without accepting a linked or changed root."""
     base = Path(root).absolute()
     if not _local_directory(base):
-        return {"ok": False, "error": f"Library folder could not be checked: {base}", "health_score": 0}
+        raise ValueError(f"Library folder could not be checked: {base}")
     try:
         initial = base.lstat()
         resolved = base.resolve(strict=True)
         if not stat.S_ISDIR(initial.st_mode) or _linked(initial) or not os.path.samestat(initial, resolved.lstat()):
             raise ValueError("Library root changed")
     except (OSError, RuntimeError, ValueError):
-        return {"ok": False, "error": "Library root could not be verified.", "health_score": 0}
-    base, identity = resolved, (initial.st_dev, initial.st_ino)
+        raise ValueError("Library root could not be verified.") from None
+    return resolved, (initial.st_dev, initial.st_ino)
+
+
+def _health_score(broken: int, empty: int, duplicates: int, savings: int) -> int:
+    """Use the existing health-score penalties for the observed findings."""
+    penalty = (min(40, broken * 10) + min(25, empty * 5)
+               + min(20, duplicates * 2) + (10 if savings > 1024 * 1024 * 1024 else 0))
+    return max(0, 100 - penalty)
+
+
+def scan_library_health(
+    root: Path,
+    *,
+    max_files: int | None = None,
+    on_walk_error: Callable[[OSError], None] | None = None,
+    inventory_budget: _InventoryBudget | None = None,
+    exclude_roots: frozenset[Path] = frozenset(),
+    exclude_root_identities: frozenset[tuple[int, int]] = frozenset(),
+    expected_identity: tuple[int, int] | None = None,
+) -> dict:
+    """Audit a local folder without modifying its files."""
+    try:
+        base, identity = _verified_root(root)
+        if expected_identity is not None and identity != expected_identity:
+            raise ValueError("Library root changed.")
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "health_score": 0}
     limit = configured_max_files(max_files)
     budget = inventory_budget if inventory_budget is not None else _InventoryBudget()
     partial = False
@@ -365,7 +401,11 @@ def scan_library_health(
         selected = []
         children = []
         try:
-            with _scoped_scandir(base, cur_dir, identity) as entries:
+            listing = (_scoped_scandir(base, cur_dir, identity)
+                       if budget.scanned_directories is None else
+                       _scoped_scandir(base, cur_dir, identity,
+                                       scanned_directories=budget.scanned_directories))
+            with listing as entries:
                 for entry in entries:
                     if not budget.entries:
                         truncated = True
@@ -377,12 +417,19 @@ def scan_library_health(
                                 and Path(entry.name).suffix.lower() in parsers):
                             # Windows DirEntry.stat() does not provide file IDs.
                             info = _scoped_stat(base, cur_dir / entry.name, identity)
+                        elif (os.name == "nt" and exclude_root_identities and stat.S_ISDIR(info.st_mode)
+                              and not _linked(info) and not info.st_ino):
+                            # Windows DirEntry metadata omits directory file IDs.
+                            info = _scoped_stat(base, cur_dir / entry.name, identity)
                     except (OSError, ValueError) as exc:
                         incomplete(exc)
                         continue
                     if _linked(info):
                         incomplete()
                     elif stat.S_ISDIR(info.st_mode):
+                        if (cur_dir / entry.name in exclude_roots
+                                or (info.st_ino and (info.st_dev, info.st_ino) in exclude_root_identities)):
+                            continue  # This configured subroot has its own scan.
                         if len(children) + len(pending) < budget.directories:
                             children.append(cur_dir / entry.name)
                         else:
@@ -528,13 +575,8 @@ def scan_library_health(
                 })
 
     # Compute transparent 0-100 health score
-    penalty = (
-        min(40, len(broken_cues) * 10)
-        + min(25, len(empty_files) * 5)
-        + min(20, len(duplicate_groups) * 2)
-        + (10 if estimated_savings_bytes > 1024 * 1024 * 1024 else 0)
-    )
-    score = max(0, 100 - penalty)
+    score = _health_score(len(broken_cues), len(empty_files), len(duplicate_groups),
+                          estimated_savings_bytes)
 
     return {
         "ok": True,
@@ -558,4 +600,94 @@ def scan_library_health(
         "empty_files": empty_files[:200],
         "duplicate_groups": duplicate_groups,
         "compressible_discs": compressible_files,
+    }
+
+def scan_configured_libraries(
+    roots: list[Path], *, max_files: int | None = None,
+    on_walk_error: Callable[[OSError], None] | None = None,
+    selection_errors: tuple[tuple[str, str], ...] = (),
+) -> dict:
+    """Scan distinct configured roots with one shared file and inventory budget."""
+    limit = configured_max_files(max_files)
+    budget = _InventoryBudget(scanned_directories=set())
+    selected: dict[Path, tuple[int, int]] = {}
+    identities: set[tuple[int, int]] = set()
+    aliases: set[Path] = set()
+    coverage = [{"path": path, "ok": False, "coverage_complete": False,
+                 "files_checked": None, "error": error}
+                for path, error in selection_errors]
+    seen: set[Path] = set()
+    for root in roots:
+        path = Path(root).absolute()
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            path, identity = _verified_root(path)
+        except ValueError as exc:
+            coverage.append({"path": str(path), "ok": False, "coverage_complete": False,
+                             "files_checked": None, "error": str(exc)})
+            continue
+        if path in selected:
+            continue
+        if identity[1] and identity in identities:
+            aliases.add(path)
+            continue
+        selected[path] = identity
+        identities.add(identity)
+
+    results: list[tuple[Path, dict]] = []
+    total_files = 0
+    truncated = False
+    for root, identity in selected.items():
+        if total_files >= limit or not budget.directories or not budget.entries:
+            truncated = True
+            coverage.append({"path": str(root), "ok": False, "coverage_complete": False,
+                             "files_checked": None, "error": "Scan limit reached."})
+            continue
+        children = frozenset(other for other in (*selected, *aliases) if root in other.parents)
+        other_identities = frozenset(item for item in identities if item[1] and item != identity)
+        report = scan_library_health(root, max_files=limit - total_files,
+                                     on_walk_error=on_walk_error, inventory_budget=budget,
+                                     exclude_roots=children, exclude_root_identities=other_identities,
+                                     expected_identity=identity)
+        if not report["ok"]:
+            coverage.append({"path": str(root), "ok": False, "coverage_complete": False,
+                             "files_checked": None, "error": report["error"]})
+            continue
+        total_files += report["total_files"]
+        truncated = truncated or report["truncated"]
+        coverage.append({"path": str(root), "ok": True,
+                         "coverage_complete": report["coverage_complete"],
+                         "files_checked": report["total_files"]})
+        results.append((root, report))
+
+    if not results:
+        return {"ok": False, "error": "No configured library folder could be scanned.",
+                "roots": coverage, "coverage_complete": False, "truncated": truncated}
+    summary = {key: sum(report["summary"][key] for _, report in results)
+               for key in results[0][1]["summary"]}
+    complete = all(row["coverage_complete"] for row in coverage)
+    # Keep findings scoped to their own library and disambiguate relative paths.
+    empty = []
+    broken = []
+    duplicates = []
+    discs = []
+    for root, report in results:
+        empty.extend(str(root / path) for path in report["empty_files"][:200 - len(empty)])
+        broken.extend({**row, "cue": str(root / row["cue"])}
+                      for row in report["broken_cues"][:200 - len(broken)])
+        duplicates.extend({**row, "files": [str(root / path) for path in row["files"]]}
+                          for row in report["duplicate_groups"][:200 - len(duplicates)])
+        discs.extend({**row, "path": str(root / row["path"])}
+                     for row in report["compressible_discs"][:200 - len(discs)])
+    return {
+        "ok": True, "root": str(results[0][0]), "roots": coverage,
+        "health_score": _health_score(summary["broken_cues"], summary["empty_files"],
+                                      summary["duplicate_groups"], summary["estimated_compression_savings_bytes"]),
+        "total_files": total_files, "max_files": limit,
+        "total_bytes": sum(report["total_bytes"] for _, report in results),
+        "truncated": truncated, "coverage_complete": complete,
+        "summary": summary, "empty_files": empty, "broken_cues": broken,
+        "duplicate_groups": duplicates, "compressible_discs": discs,
     }

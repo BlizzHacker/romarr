@@ -82,7 +82,7 @@ from .indexer_status import GrabPacer, IndexerStatus
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import folder_covers, retro_metadata, retroachievements, scrape_media
 from . import save_sync  # noqa: F401 - game saves across devices
-from .library_doctor import scan_library_health
+from .library_doctor import scan_configured_libraries, scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
     FolderScanError, Game, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
@@ -20463,9 +20463,33 @@ def make_handler(service: ROMarr):
                     walk_incomplete = True
 
                 started = time.monotonic()
-                report = scan_library_health(
-                    Path(service.library), max_files=max_files, on_walk_error=record_walk_error
-                )
+                configs = service.store.list_items("libraries")
+                roots = []
+                selection_errors = []
+                for index, cfg in enumerate(configs, 1):
+                    if cfg.get("enable", True):
+                        try:
+                            roots.append(service.library_root(cfg))
+                        except (OSError, TypeError, ValueError):
+                            selection_errors.append((f"Library {index}", "Library path unavailable."))
+                if not configs:
+                    roots.append(Path(service.library))
+                roots = list(dict.fromkeys(roots))
+                if len(roots) == 1 and not selection_errors:
+                    report = scan_library_health(
+                        roots[0], max_files=max_files, on_walk_error=record_walk_error
+                    )
+                    if configs and report.get("ok") is not True:
+                        report = {**report, "coverage_complete": False, "roots": [{
+                            "path": str(roots[0].absolute()), "ok": False,
+                            "coverage_complete": False, "files_checked": None,
+                            "error": report["error"],
+                        }]}
+                else:
+                    report = scan_configured_libraries(
+                        roots, max_files=max_files, on_walk_error=record_walk_error,
+                        selection_errors=tuple(selection_errors)
+                    )
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 if report.get("ok") is not True:
                     log.warning("Health Library Doctor scan unavailable (%d ms)", elapsed_ms)
