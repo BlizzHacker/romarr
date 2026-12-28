@@ -264,7 +264,11 @@ def _fake_api(monkeypatch, hashes_payload, calls):
                  {"ID": 900, "ConsoleID": 3, "NumAchievements": 0, "Title": "Empty Set",
                   "Hashes": ["f" * 32]},
                  {"ID": 2374, "ConsoleID": 3, "NumAchievements": 38,
-                  "Title": "The Legend of Zelda: A Link to the Past", "Hashes": ["e" * 32]}]
+                  "Title": "The Legend of Zelda: A Link to the Past", "Hashes": ["e" * 32]},
+                 {"ID": 18280, "ConsoleID": 3, "NumAchievements": 5, "Title": "Alien 3 [Subset - Rare Drops]",
+                  "Hashes": ["d" * 32]},
+                 {"ID": 17944, "ConsoleID": 3, "NumAchievements": 9, "Title": "~Hack~ Mana Quest+",
+                  "Hashes": ["c" * 32]}]
 
     class Response(io.BytesIO):
         status = 200
@@ -361,6 +365,8 @@ def test_sets_are_suggested_by_title_only(monkeypatch):
         {"game_id": 2374, "title": "The Legend of Zelda: A Link to the Past"}], "No-Intro article order"
     for name in ("Alien 3 Redux (USA).sfc", "Empty Set (USA).sfc", "(USA).sfc"):
         assert cat.games_named("snes", "k", name) == {"status": "no_match"}, name
+    assert cat.games_named("snes", "k", "Mana Quest (USA).sfc")["games"] == [
+        {"game_id": 17944, "title": "~Hack~ Mana Quest+"}], "a tagged set is offered when no main set matches"
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -566,3 +572,85 @@ def test_manual_import_explains_releases_made_with_a_patch():
     assert "+(release.patch_url?' · patch':'')" in picker, "patch-made releases are marked in the list"
     manual = JS[JS.index("RENDER.manualimport=async()=>{"):]
     assert "{patchNote:true}" in manual[manual.index("const raPick=row.querySelector('.mi-ra-pick');"):][:500]
+
+
+def _row(name, patch="", english=None):
+    return {"name": name, "hash": "0" * 32, "labels": [], "patch_url": patch,
+            "english": ra.english(name) if english is None else english}
+
+
+CRITERIA_ROWS = [
+    _row("Game (Japan).sfc"),
+    _row("Game (Japan) (En) (Fan).sfc", "https://github.com/RetroAchievements/RAPatches/raw/main/x.zip"),
+    _row("Game (USA).sfc"),
+    _row("Game (Europe) (En,Fr,De).sfc"),
+    _row("[MSU-1] Game (USA).sfc", "https://github.com/RetroAchievements/RAPatches/raw/main/m.zip"),
+    _row("Game (Japan) (Es) (Fan).sfc", "https://github.com/RetroAchievements/RAPatches/raw/main/es.zip"),
+]
+
+
+def test_criteria_rank_english_retail_first_by_default():
+    kept, hidden = ra.rank_releases(CRITERIA_ROWS)
+    assert [r["name"] for r in kept] == [
+        "Game (Europe) (En,Fr,De).sfc",      # English retail, explicit tag
+        "Game (USA).sfc",                    # English retail, from the region
+        "Game (Japan) (En) (Fan).sfc",       # English patch
+        "[MSU-1] Game (USA).sfc",            # tagged, last among English
+        "Game (Japan).sfc",                  # other languages after English
+        "Game (Japan) (Es) (Fan).sfc",
+    ] and hidden == 0
+
+
+def test_criteria_can_prefer_patches_and_hide_other_languages_and_tagged_releases():
+    kept, hidden = ra.rank_releases(CRITERIA_ROWS, prefer="patch")
+    assert [r["name"] for r in kept][:3] == [
+        "Game (Japan) (En) (Fan).sfc", "Game (Europe) (En,Fr,De).sfc", "Game (USA).sfc"]
+    kept, hidden = ra.rank_releases(CRITERIA_ROWS, other_languages=False, tagged=False)
+    assert [r["name"] for r in kept] == [
+        "Game (Europe) (En,Fr,De).sfc", "Game (USA).sfc", "Game (Japan) (En) (Fan).sfc"] and hidden == 3
+    japanese_only = [CRITERIA_ROWS[0], CRITERIA_ROWS[1]]
+    assert [r["name"] for r in ra.rank_releases(japanese_only)[0]] == [
+        "Game (Japan) (En) (Fan).sfc", "Game (Japan).sfc"], "a community patch outranks a Japanese-only release"
+
+
+def test_the_release_endpoint_applies_the_operator_criteria(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    monkeypatch.setattr(ra.Catalogue, "releases", lambda _self, platform, key, game_id: {
+        "status": "available", "game_id": game_id, "title": "Game", "releases": list(CRITERIA_ROWS)})
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k",
+                      "ROMARR_RETROACHIEVEMENTS_API_KEY": "ra-key",
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(tmp_path)})
+    got = service.retroachievements_releases("snes", game="1")
+    assert got["releases"][0]["name"] == "Game (Europe) (En,Fr,De).sfc" and got["hidden"] == 0
+    service.store.update_settings({"retroachievements_other_languages": False,
+                                   "retroachievements_tagged_releases": False,
+                                   "retroachievements_prefer": "patch"})
+    got = service.retroachievements_releases("snes", game="1")
+    assert [r["name"] for r in got["releases"]] == [
+        "Game (Japan) (En) (Fan).sfc", "Game (Europe) (En,Fr,De).sfc", "Game (USA).sfc"]
+    assert got["hidden"] == 3
+
+
+@pytest.mark.parametrize("patch", [
+    {"retroachievements_prefer": "newest"},
+    {"retroachievements_other_languages": "yes"},
+    {"retroachievements_tagged_releases": 1},
+])
+def test_criteria_settings_are_validated(tmp_path, patch):
+    from romarr.app import ROMarr
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k",
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(tmp_path)})
+    with pytest.raises(ValueError):
+        service.store.update_settings(patch)
+    assert service.store.settings["retroachievements_prefer"] == "retail"
+
+
+def test_criteria_are_on_the_media_management_page():
+    from romarr.ui import JS
+    media = JS[JS.index("RENDER.media=()=>settingsPage("):]
+    media = media[:media.index("RENDER.", 10)]
+    for key in ("retroachievements_other_languages", "retroachievements_prefer", "retroachievements_tagged_releases"):
+        assert f"'{key}'" in media, key

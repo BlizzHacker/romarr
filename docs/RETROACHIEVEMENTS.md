@@ -65,6 +65,41 @@ patched there.
 `GET /api/v1/retroachievements/releases` takes `platform` and either `game` (a
 link or ID) or `name` (for title suggestions).
 
+**Settings → Media Management** holds your RetroAchievements release criteria.
+They decide which supported releases ROMarr offers and in what order:
+
+- **Offer other languages after English ones** (on by default). Turn it off to
+  list only releases tagged `En` or from an English-speaking region.
+- **Among English releases**, prefer a retail release or a patched one (retail
+  by default). A community English patch of a Japanese-only game still comes
+  before the Japanese release itself.
+- **Include MSU-1, hack and subset releases** (on by default). They are listed
+  last in their group.
+
+The list says how many releases your criteria hid. Criteria only choose what is
+offered; the hash check before writing still decides.
+
+## Require a supported release for downloads
+
+Two rules apply the same check to finished downloads, just before ROMarr files
+each ROM, whether it arrived loose or inside an archive:
+
+- **Refuse SNES downloads that are not a RetroAchievements-supported release
+  meeting the criteria** (Media Management, off by default). ROMarr hashes the
+  file, looks the hash up in the cached catalogue, and imports it only if it is
+  a supported release your criteria allow. It needs the server's key.
+- **Required hashes on a Wanted entry.** `POST /api/v1/wanted/required-hashes`
+  with `game`, `platform` and `hashes` (up to 64) admits only downloads with
+  one of those exact hashes for that request. An empty list clears it. Required
+  hashes take precedence over the rule and need no catalogue lookup.
+
+A wrong file is refused and counted as the release's fault, so failed download
+handling can replace it while the game stays on Wanted. If ROMarr cannot reach
+the catalogue, or the key is missing, the import is refused without blaming the
+release, so the download is kept for a retry. A file ROMarr cannot hash, such
+as a disc set while only SNES is supported, cannot meet a requirement and is
+refused.
+
 If the hash differs, ROMarr imports or writes nothing and reports the hash it
 found. **Import anyway** does not override this check, because it answers a
 DAT verdict, not a choice of release. A successful result and its History

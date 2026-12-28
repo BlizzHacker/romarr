@@ -5352,7 +5352,8 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
         }
       }
     };
-    message.textContent=got.releases.length?'':'This set lists no supported releases.';
+    message.textContent=(got.releases.length?'':'No supported release meets your criteria.')
+      +(got.hidden?' '+got.hidden+' hidden by your RetroAchievements criteria in Media Management.':'');
     box.replaceChildren(pick,set,patch,action,message);
   };
   const askForLink=()=>{
@@ -11960,6 +11961,13 @@ RENDER.media=()=>settingsPage('Media Management',
      +'&lt;root&gt;/&lt;platform&gt;/&lt;rom&gt;; Structure B adds a roms/ level. '
      +'Per-library overrides live on the Libraries page.')
   +chk('import_require_verified','Refuse cartridge downloads that do not verify against a loaded DAT for their platform',SETTINGS.import_require_verified)
+  +chk('import_require_retroachievements','Refuse SNES downloads that are not a RetroAchievements-supported release meeting the criteria below (needs the server\'s RetroAchievements key)',SETTINGS.import_require_retroachievements)
+  +chk('retroachievements_other_languages','RetroAchievements releases: offer other languages after English ones',SETTINGS.retroachievements_other_languages)
+  +sel('retroachievements_prefer','RetroAchievements releases: among English releases',
+     [['retail','Prefer a retail release, then a patched one'],['patch','Prefer a patched release, then a retail one']],
+     SETTINGS.retroachievements_prefer||'retail',
+     'Applies wherever ROMarr lists the releases a RetroAchievements set supports. The hash check before writing is unchanged.')
+  +chk('retroachievements_tagged_releases','RetroAchievements releases: include MSU-1, hack and subset releases',SETTINGS.retroachievements_tagged_releases)
   +chk('rename_on_import','Use DAT names for verified single-file imports (disc-set filenames stay intact)',SETTINGS.rename_on_import)
   +chk('prefer_hardlinks','Prefer hardlinks; copy when unavailable (unchanged files only)',SETTINGS.prefer_hardlinks)
   +`<p class="dim">Hardlinks share file contents with the download. Editing either file changes both. Archive members are extracted normally. Shared library read permissions are required; ROMarr never changes source permissions.</p>`

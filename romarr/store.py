@@ -158,6 +158,10 @@ class WantedItem:
     # A release group to favour for this game (RetroArr's per-game preferred
     # group). Empty means no preference.
     preferred_group: str = ""
+    # RetroAchievements hashes a download for this request must have to be
+    # imported (lowercase MD5). Empty means any release that passes the other
+    # import rules. See docs/RETROACHIEVEMENTS.md.
+    required_hashes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -323,6 +327,16 @@ def normalize_legacy_update_toggles(settings: dict[str, Any]) -> list[str]:
     return disabled
 
 
+def _validate_retroachievements_criteria(settings: dict[str, Any]) -> None:
+    """Refuse criteria the release ranking cannot apply."""
+    for key in ("retroachievements_other_languages", "retroachievements_tagged_releases",
+                "import_require_retroachievements"):
+        if key in settings and not isinstance(settings[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    if "retroachievements_prefer" in settings and settings["retroachievements_prefer"] not in ("retail", "patch"):
+        raise ValueError("retroachievements_prefer must be retail or patch")
+
+
 def _validate_update_toggles(settings: dict[str, Any]) -> None:
     """Prevent a truthy non-boolean value from enabling scheduled work."""
     for key in _UPDATE_TOGGLES:
@@ -434,6 +448,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # arcade romsets keep importing unverified, where exact matching is not
     # always possible; platforms with no DAT loaded are never gated.
     "import_require_verified": True,
+    # RetroAchievements release criteria (docs/RETROACHIEVEMENTS.md). They
+    # rank and filter a set's supported releases wherever ROMarr lists them.
+    # The defaults show every supported release, English first.
+    # Import a finished download on a platform ROMarr can hash only when it is
+    # a RetroAchievements-supported release that meets the criteria below.
+    # Needs the server's RetroAchievements key. Off by default.
+    "import_require_retroachievements": False,
+    "retroachievements_other_languages": True,
+    "retroachievements_prefer": "retail",
+    "retroachievements_tagged_releases": True,
     "prefer_hardlinks": False,
     "switch_attach_extras": True,   # file Switch updates/DLC in <game>/update|dlc
     # Compress each imported Switch .nsp to .nsz through the
@@ -1374,6 +1398,27 @@ class Store:
         self.save()
         return True
 
+    def set_required_hashes(self, game: str, platform: str, hashes: list[str]) -> bool:
+        """Accept only downloads with one of these RetroAchievements hashes; [] clears it.
+
+        False if the entry is not on Wanted.
+        """
+        with self._lock:
+            for item in self.wanted:
+                if item.game.lower() == game.lower() and item.platform == platform:
+                    item.required_hashes = list(hashes)
+                    break
+            else:
+                return False
+        self.save()
+        return True
+
+    def required_hashes(self, game: str, platform: str) -> list[str]:
+        """The RetroAchievements hashes a Wanted entry requires, or []."""
+        with self._lock:
+            return next((list(w.required_hashes) for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), [])
+
     def preferred_group(self, game: str, platform: str) -> str:
         """The release group a Wanted entry favours, or ""."""
         with self._lock:
@@ -1985,6 +2030,7 @@ class Store:
         silently become permanent state that nothing ever reads.
         """
         _validate_update_toggles(patch)
+        _validate_retroachievements_criteria(patch)
         # Validate before changing any settings: a rejected mapping must not
         # commit unrelated fields from the same API request.
         mapping = (validate_dat_catalog_platforms(patch["dat_catalog_platforms"])

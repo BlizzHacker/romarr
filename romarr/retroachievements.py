@@ -247,7 +247,11 @@ class Catalogue:
             return entry
         wanted = _title_key(name)
         games = [{"game_id": game, "title": title} for game, title in entry[2].items()
-                 if wanted and _title_key(title) == wanted][:10]
+                 if wanted and _title_key(title) == wanted]
+        # A plain file most likely belongs to the main set. Offer subsets and
+        # ~Hack~ sets, whose titles fold to the same words, only without one.
+        plain = [game for game in games if not _tagged_set(game["title"])]
+        games = (plain or games)[:10]
         return {"status": "available", "games": games} if games else {"status": "no_match"}
 
     def releases(self, platform, key, game_id):
@@ -375,6 +379,36 @@ def english(name):
         return "explicit" if any("En" in re.split(r"[,+]", group) for group in languages) else ""
     regions = {region.strip().lower() for group in groups for region in group.split(",")}
     return "region" if regions & _ENGLISH_REGIONS else ""
+
+
+def _tagged_release(name):
+    """An MSU-1, hack or subset release rather than an ordinary one."""
+    return name[:1] in "[~" or "[Subset" in name
+
+
+def rank_releases(releases, *, other_languages=True, prefer="retail", tagged=True):
+    """Apply the operator's criteria to a set's supported releases.
+
+    English releases (an explicit En tag or an English-speaking region) come
+    first, retail before patched or the reverse as preferred, then other
+    languages when allowed. Tagged releases go last in their group or are left
+    out. Returns the kept releases and how many the criteria hid.
+    """
+    kept = [row for row in releases
+            if (other_languages or row["english"]) and (tagged or not _tagged_release(row["name"]))]
+
+    def order(row):
+        patched = bool(row["patch_url"])
+        return (not row["english"], _tagged_release(row["name"]),
+                patched if prefer == "retail" else not patched,
+                row["english"] != "explicit", row["name"].lower())
+
+    return sorted(kept, key=order), len(releases) - len(kept)
+
+
+def _tagged_set(title):
+    """A subset or a tagged set such as ~Hack~ rather than the main achievement set."""
+    return title.startswith("~") or "[Subset" in title
 
 
 def _title_key(name):

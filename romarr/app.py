@@ -7970,7 +7970,16 @@ class ROMarr:
             game_id = retroachievements.game_reference(game)
             if game_id is None:
                 return {"status": "invalid"}
-            return self._ra_catalogue.releases(slug, self._ra_key, game_id)
+            listed = self._ra_catalogue.releases(slug, self._ra_key, game_id)
+            if listed.get("status") != "available":
+                return listed
+            settings = self.store.settings
+            kept, hidden = retroachievements.rank_releases(
+                listed["releases"],
+                other_languages=settings.get("retroachievements_other_languages", True),
+                prefer=settings.get("retroachievements_prefer", "retail"),
+                tagged=settings.get("retroachievements_tagged_releases", True))
+            return {**listed, "releases": kept, "hidden": hidden}
         if name.strip():
             return self._ra_catalogue.games_named(slug, self._ra_key, name[:300])
         return {"status": "invalid"}
@@ -17187,6 +17196,62 @@ class ROMarr:
 
         return scan_staged
 
+    def _retroachievements_import_check(self, platform, queue_item):
+        """A `staged_check` hook enforcing RetroAchievements requirements, or None.
+
+        A Wanted entry's required hashes admit only those exact releases.
+        Without them, the import rule admits only a supported release that
+        meets the operator's criteria. Fail closed: a file ROMarr cannot hash,
+        or a catalogue it cannot reach, refuses the import. Only a wrong file
+        is the release's fault, so failed download handling replaces it; an
+        unreachable catalogue keeps the download for a retry.
+        """
+        game = getattr(queue_item, "game", "") if queue_item is not None else ""
+        required = self.store.required_hashes(game, platform.slug) if game else []
+        rule = (bool(self.store.settings.get("import_require_retroachievements", False))
+                and platform.slug in retroachievements.CARTRIDGES)
+        if not required and not rule:
+            return None
+
+        def refuse(detail: str, release_fault: bool):
+            if queue_item is not None and release_fault:
+                queue_item.release_fault = True
+            raise ValueError(detail)
+
+        def check(path: Path) -> None:
+            if not path.is_file() or not retroachievements.hashes_loose(platform.slug, path.name):
+                refuse("RetroAchievements: ROMarr cannot compute a hash for this file, "
+                       "so it cannot confirm a supported release.", True)
+            digest = retroachievements.rom_hash(path, platform.slug, path.parent)
+            if digest is None:
+                refuse("RetroAchievements: ROMarr could not compute this file's hash.", True)
+            if required:
+                if digest not in required:
+                    refuse(f"RetroAchievements hash {digest} is not one this request requires.", True)
+                return
+            key = getattr(self, "_ra_key", "")
+            if not key:
+                refuse("RetroAchievements is not configured, so the import rule cannot be checked.", False)
+            found = self._ra_catalogue.check(platform.slug, key, digest)
+            if found.get("status") == "no_match":
+                refuse(f"RetroAchievements hash {digest} is not a supported release.", True)
+            listed = (self._ra_catalogue.releases(platform.slug, key, found["game_id"])
+                      if found.get("status") == "available" else found)
+            if listed.get("status") != "available":
+                refuse("RetroAchievements could not be checked right now; "
+                       "the download is kept for a retry.", False)
+            settings = self.store.settings
+            kept, _ = retroachievements.rank_releases(
+                listed["releases"],
+                other_languages=settings.get("retroachievements_other_languages", True),
+                prefer=settings.get("retroachievements_prefer", "retail"),
+                tagged=settings.get("retroachievements_tagged_releases", True))
+            if not any(row["hash"] == digest for row in kept):
+                refuse(f"RetroAchievements hash {digest} is a supported release "
+                       "that your criteria exclude.", True)
+
+        return check
+
     @staticmethod
     def _download_stamp(path: Path) -> tuple | None:
         """A cheap mark that changes when a finished download's files do.
@@ -18061,6 +18126,7 @@ class ROMarr:
                     platform_folders=target_folders,
                     member_paths=members,
                     staged_scan=self._extracted_scanner(name, platform, queue_item),
+                    staged_check=self._retroachievements_import_check(platform, queue_item),
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
@@ -23366,6 +23432,20 @@ def make_handler(service: ROMarr):
                     game, platform, monitored=bool(body.get("monitored", True)),
                     search=bool(body.get("search")), parts=body.get("parts"),
                     identity=body.get("identity")))
+            if route.path == "/api/v1/wanted/required-hashes":
+                game = str(body.get("game") or "").strip()
+                platform = resolve(str(body.get("platform") or ""))
+                hashes = body.get("hashes")
+                if not game or platform is None:
+                    return self._json(400, {"error": "game and platform are required"})
+                if (not isinstance(hashes, list) or len(hashes) > 64
+                        or not all(isinstance(h, str) and retroachievements.HASH.fullmatch(h.strip().lower())
+                                   for h in hashes)):
+                    return self._json(400, {"error": "hashes must be a list of up to 64 "
+                                                     "32-character RetroAchievements hashes"})
+                cleaned = list(dict.fromkeys(h.strip().lower() for h in hashes))
+                ok = service.store.set_required_hashes(game, platform.slug, cleaned)
+                return self._json(200 if ok else 404, {"ok": ok, "required_hashes": cleaned})
             if route.path == "/api/v1/wanted/preferred-group":
                 game = str(body.get("game") or "").strip()
                 platform = resolve(str(body.get("platform") or ""))
