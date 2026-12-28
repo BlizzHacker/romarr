@@ -5282,6 +5282,7 @@ function wireGameManual(d,current){
 // Picking a release only fills the field: ROMarr still hashes the file
 // itself before writing, so a stale or wrong list cannot admit other bytes.
 // Release names come from RetroAchievements, so they are set as text only.
+// options.fetch(release, say) downloads and applies a release's listed patch;
 // options.patchNote explains that a patch-made release needs an already patched file.
 async function raChooseRelease(box,input,platform,findGames,options={}){
   const message=document.createElement('span');
@@ -5329,7 +5330,20 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
       if(host){
         patch.href=release.patch_url;
         patch.textContent='Patch on '+host+' ↗';
-        if(options.patchNote){
+        if(options.fetch){
+          const go=document.createElement('button');
+          go.type='button';
+          go.className='btn';
+          go.textContent='Download and apply this patch';
+          go.onclick=async()=>{
+            if(!confirm('Download the patch for '+release.name+' from '+host+' and save a patched copy?\n\n'
+              +'ROMarr saves it only if the result has RetroAchievements hash '+release.hash+'. The original is unchanged.'))return;
+            go.disabled=true;
+            try{await options.fetch(release,text=>{message.textContent=text;});}
+            finally{if(go.isConnected)go.disabled=false;}
+          };
+          action.replaceChildren(go);
+        }else if(options.patchNote){
           const note=document.createElement('span');
           note.className='help';
           note.textContent='This release is made with a patch, so it only matches a file that is already patched. '
@@ -5416,7 +5430,20 @@ function wireGamePatches(d,current){
     if(exact?.status==='available'&&Number.isSafeInteger(exact.game_id))
       return {status:'available',games:[{game_id:exact.game_id,title:''}]};
     return j('/api/v1/retroachievements/releases?'+new URLSearchParams({platform:d.platform,name:it.name||''}));
-  });
+  },{fetch:async(release,say)=>{
+    say('Downloading and applying the patch…');
+    const body={id:d.rom_id,library_id:d.library_id,source:d.source,
+      expected_retroachievements_hash:release.hash,fetch:true};
+    const result=await j('/api/v1/game/patch',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify(body)}).catch(()=>null);
+    if(!current())return;
+    if(!result?.ok){say(result?.error||'The patch could not be fetched or applied.');return;}
+    const row=document.createElement('p');
+    row.textContent='Created '+result.variant.filename;
+    $('#game-patch-variants').prepend(row);
+    say(result.warning||'Saved '+result.variant.filename+'. It matches RetroAchievements hash '
+      +result.variant.retroachievements_hash+'. The original is unchanged.');
+  }});
   form.onsubmit=async e=>{
     e.preventDefault();
     const file=$('#game-patch-file').files?.[0];

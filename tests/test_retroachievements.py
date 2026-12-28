@@ -259,7 +259,8 @@ def obtained_key_not_in(value):
 def _fake_api(monkeypatch, hashes_payload, calls):
     """Serve the console catalogue and one set's hash list by path."""
     catalogue = [{"ID": 273, "ConsoleID": 3, "NumAchievements": 30, "Title": "Alien 3",
-                  "Hashes": ["09120ba8c0052997481117683b4e70db"]},
+                  "Hashes": ["09120ba8c0052997481117683b4e70db", "7f027688341eb52b84c613d452781f2d",
+                             "0f10ec520fbdbb009f97333b59ff8d49"]},
                  {"ID": 900, "ConsoleID": 3, "NumAchievements": 0, "Title": "Empty Set",
                   "Hashes": ["f" * 32]},
                  {"ID": 2374, "ConsoleID": 3, "NumAchievements": 38,
@@ -434,6 +435,127 @@ def test_the_release_picker_sets_names_as_text():
     assert "new Option(release.name+tag,release.hash)" in body
     assert "input.value=release?release.hash:''" in body, "choosing a release only fills the field"
     assert JS.count("raChooseRelease(") == 3, "the game page and Manual Import share the picker"
+
+
+def test_patch_link_is_found_by_the_supported_hash(monkeypatch):
+    _fake_api(monkeypatch, ALIEN_HASHES, [])
+    cat = ra.Catalogue()
+    found = cat.patch_for("snes", "k", "7f027688341eb52b84c613d452781f2d")
+    assert found["status"] == "available" and found["game_id"] == 273
+    assert found["url"].startswith("https://github.com/RetroAchievements/RAPatches/raw/")
+    assert cat.patch_for("snes", "k", "0f10ec520fbdbb009f97333b59ff8d49")["status"] == "no_patch", \
+        "a retail release has no patch"
+    assert cat.patch_for("snes", "k", "c" * 32) == {"status": "no_match"}
+
+
+@pytest.mark.parametrize("url,allowed", [
+    ("https://github.com/RetroAchievements/RAPatches/raw/main/SNES/x.zip", True),
+    ("https://raw.githubusercontent.com/RetroAchievements/RAPatches/main/SNES/x.zip", True),
+    ("https://github.com/RetroAchievements/RAPatches/blob/main/SNES/x.zip", False),
+    ("http://github.com/RetroAchievements/RAPatches/raw/main/x.zip", False),
+    ("https://github.com:8443/RetroAchievements/RAPatches/raw/main/x.zip", False),
+    ("https://user@github.com/RetroAchievements/RAPatches/raw/main/x.zip", False),
+    ("https://example.org/RetroAchievements/RAPatches/raw/main/x.zip", False),
+    ("https://github.com/RetroAchievements/RAPatches/raw/../../evil/x.zip", False),
+    ("https://github.com/RetroAchievements/RAPatches/raw/%2e%2e/x.zip", False),
+    ("", False),
+])
+def test_patch_links_stay_in_the_patch_repository(url, allowed):
+    assert ra.patch_source(url) is allowed
+
+
+def _patch_server(monkeypatch, routes, calls):
+    """Serve fixed responses per (host, path); a tuple of (status, headers, body)."""
+    class Response(io.BytesIO):
+        def __init__(self, status, headers, body):
+            super().__init__(body)
+            self.status, self._headers = status, headers
+
+        read1 = io.BytesIO.read
+
+        def getheader(self, name):
+            return self._headers.get(name)
+
+    class Connection:
+        def __init__(self, host, timeout):
+            self.host = host
+
+        def request(self, method, target, **kwargs):
+            self.target = target
+            calls.append((self.host, target))
+
+        def getresponse(self):
+            return Response(*routes[(self.host, self.target)])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection", Connection)
+
+
+def _zip(members):
+    buffer = io.BytesIO()
+    import zipfile
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members:
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+LINK = "https://github.com/RetroAchievements/RAPatches/raw/main/SNES/Translation/English/1-Game-English.zip"
+RAW = ("raw.githubusercontent.com", "/RetroAchievements/RAPatches/main/SNES/Translation/English/1-Game-English.zip")
+
+
+def test_patch_download_follows_one_redirect_and_returns_only_patches(monkeypatch):
+    calls = []
+    archive = _zip([("readme.txt", b"thanks"), ("Game (En).bps", b"BPS1one"),
+                    ("extra/Game (En) (Alt).IPS", b"PATCHtwo"), ("nested.zip", b"PK")])
+    _patch_server(monkeypatch, {
+        ("github.com", urlsplit(LINK).path): (302, {"Location": "https://" + RAW[0] + RAW[1]}, b""),
+        RAW: (200, {}, archive)}, calls)
+    assert ra.fetch_patches(LINK, {".ips", ".bps", ".ups"}, 1024) == [
+        ("Game (En).bps", b"BPS1one"), ("Game (En) (Alt).IPS", b"PATCHtwo")]
+    assert calls == [("github.com", urlsplit(LINK).path), RAW]
+
+
+def test_patch_download_refuses_links_and_redirects_outside_the_repository(monkeypatch):
+    calls = []
+    _patch_server(monkeypatch, {
+        ("github.com", urlsplit(LINK).path): (302, {"Location": "https://example.org/x.zip"}, b"")}, calls)
+    with pytest.raises(ValueError):
+        ra.fetch_patches(LINK, {".bps"}, 1024)
+    assert calls == [("github.com", urlsplit(LINK).path)], "the outside redirect is never requested"
+    with pytest.raises(ValueError):
+        ra.fetch_patches("https://example.org/RetroAchievements/RAPatches/raw/x.zip", {".bps"}, 1024)
+    assert len(calls) == 1, "an outside link is never requested"
+
+
+def test_patch_download_is_bounded(monkeypatch):
+    archive = _zip([("Game.bps", b"B" * 2048), ("Small.bps", b"BPS1")])
+    _patch_server(monkeypatch, {RAW: (200, {}, archive)}, [])
+    raw_link = "https://" + RAW[0] + RAW[1]
+    assert ra.fetch_patches(raw_link, {".bps"}, 1024) == [("Small.bps", b"BPS1")], "oversized members skipped"
+    monkeypatch.setattr(ra, "PATCH_DOWNLOAD_LIMIT", 100)
+    with pytest.raises(ValueError, match="size budget"):
+        ra.fetch_patches(raw_link, {".bps"}, 1024)
+
+
+def test_a_direct_patch_link_is_one_patch(monkeypatch):
+    path = "/RetroAchievements/RAPatches/main/SNES/Game.bps"
+    _patch_server(monkeypatch, {("raw.githubusercontent.com", path): (200, {}, b"BPS1data")}, [])
+    assert ra.fetch_patches("https://raw.githubusercontent.com" + path, {".bps"}, 1024) == [("Game.bps", b"BPS1data")]
+
+
+def test_the_game_page_picker_fetches_the_patch():
+    from romarr.ui import JS
+    start = JS.index("async function raChooseRelease(")
+    picker = JS[start:JS.index("function gamePatchCard(", start)]
+    assert "if(options.fetch){" in picker and "}else if(options.patchNote){" in picker
+    wiring = JS[JS.index("function wireGamePatches("):]
+    assert "expected_retroachievements_hash:release.hash,fetch:true" in wiring, "the game page fetches"
+    manual = JS[JS.index("RENDER.manualimport=async()=>{"):]
+    manual = manual[manual.index("const raPick=row.querySelector('.mi-ra-pick');"):][:500]
+    assert "fetch" not in manual, "Manual Import only explains; it has no base to patch"
 
 
 def test_manual_import_explains_releases_made_with_a_patch():

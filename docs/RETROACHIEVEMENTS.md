@@ -50,8 +50,18 @@ otherwise asks for the game's RetroAchievements page link or ID. Releases
 tagged `En` come first, then releases from English-speaking regions, then the
 rest; a region alone does not prove the language. A release's patch link, when
 RetroAchievements has one, is shown beside it. ROMarr sends only the set ID and
-your key, caches each list for a day, and never downloads the patch. Picking a
-release only fills in the field: the check below still decides.
+your key and caches each list for a day. Picking a release only fills in the
+field: the check below still decides.
+
+On the game page, **Download and apply this patch** fetches the chosen
+release's patch from RetroAchievements' patch repository on GitHub, then applies
+it as a patched variant. ROMarr follows links only inside
+`github.com/RetroAchievements/RAPatches`, limits the download to 32 MiB, and
+keeps it in memory. From a zip it tries each IPS, BPS or UPS file and saves
+only the output whose hash is the chosen release. If none matches, it writes
+nothing and reports the original's hash. Manual Import imports files as they
+are, so a release made with a patch matches only a file that is already
+patched there.
 `GET /api/v1/retroachievements/releases` takes `platform` and either `game` (a
 link or ID) or `name` (for title suggestions).
 

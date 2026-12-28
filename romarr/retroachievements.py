@@ -1,13 +1,15 @@
 """Exact local ROM hashing for the initial RetroAchievements platforms."""
 import hashlib
 import http.client
+import io
 import json
 import re
 import threading
 import time
 from pathlib import Path
 
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin, urlsplit
+import zipfile
 
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12}
@@ -281,6 +283,25 @@ class Catalogue:
         return {"status": "available", "game_id": game_id, "title": title,
                 "releases": [dict(row) for row in cached[1]]}
 
+    def patch_for(self, platform, key, digest):
+        """Find the patch link RetroAchievements lists for one supported hash."""
+        entry = self._entry(platform, key)
+        if isinstance(entry, dict):
+            return entry
+        hit = entry[1].get(digest)
+        if hit is None:
+            return {"status": "no_match"}
+        listed = self.releases(platform, key, hit[0])
+        if listed.get("status") != "available":
+            return listed
+        release = next((row for row in listed["releases"] if row["hash"] == digest), None)
+        if release is None:
+            return {"status": "no_match"}
+        if not patch_source(release["patch_url"]):
+            return {"status": "no_patch", "game_id": hit[0], "name": release["name"]}
+        return {"status": "available", "game_id": hit[0], "name": release["name"],
+                "url": release["patch_url"]}
+
     @staticmethod
     def _download(system, key):
         """Read the console catalogue: supported hashes and the titles of sets with achievements."""
@@ -394,3 +415,88 @@ def _releases(payload):
     # Within a tier, ordinary releases before tagged ones such as [MSU-1] or ~Hack~.
     return tuple(sorted(result, key=lambda row: (order[row["english"]], row["name"][:1] in "[~",
                                                  row["name"].lower())))
+
+
+# RetroAchievements publishes its patches in one GitHub repository. A link
+# there redirects once, from github.com to raw.githubusercontent.com.
+_PATCH_ORIGINS = {"github.com": "/RetroAchievements/RAPatches/raw/",
+                  "raw.githubusercontent.com": "/RetroAchievements/RAPatches/"}
+PATCH_DOWNLOAD_LIMIT = 32 << 20
+_PATCH_MEMBERS = 32
+
+
+def patch_source(url):
+    """Whether a link points into RetroAchievements' patch repository."""
+    if not isinstance(url, str) or len(url) > 500:
+        return False
+    parts = urlsplit(url)
+    prefix = _PATCH_ORIGINS.get(parts.hostname or "")
+    return (parts.scheme == "https" and prefix is not None and parts.port is None
+            and not parts.username and not parts.password and parts.netloc == parts.hostname
+            and parts.path.startswith(prefix) and ".." not in parts.path
+            and not re.search(r"%(2e|2f|5c)", parts.path, re.IGNORECASE))
+
+
+def fetch_patches(url, suffixes, limit):
+    """Download one RetroAchievements patch link; return its (name, bytes) patches.
+
+    A zip yields every member with a patch suffix; the caller decides which
+    one, if any, produces the expected output. Nothing is written to disk.
+    """
+    data = _download_patch(url)
+    if data[:4] == b"PK\x03\x04":
+        found, total = [], 0
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                members = [info for info in archive.infolist() if not info.is_dir()
+                           and Path(info.filename.replace("\\", "/")).suffix.lower() in suffixes]
+                for info in members[:_PATCH_MEMBERS]:
+                    if not 0 < info.file_size <= limit or total + info.file_size > 2 * PATCH_DOWNLOAD_LIMIT:
+                        continue
+                    try:
+                        with archive.open(info) as member:
+                            blob = member.read(limit + 1)
+                    except (RuntimeError, NotImplementedError, zipfile.BadZipFile, OSError):
+                        continue  # encrypted, unsupported or corrupt member
+                    if 0 < len(blob) <= limit:
+                        total += len(blob)
+                        found.append((Path(info.filename.replace("\\", "/")).name, blob))
+        except zipfile.BadZipFile as exc:
+            raise ValueError("Invalid patch archive") from exc
+        return found
+    name = Path(urlsplit(url).path).name
+    if Path(name).suffix.lower() in suffixes and 0 < len(data) <= limit:
+        return [(name, data)]
+    return []
+
+
+def _download_patch(url):
+    """GET a patch link, following at most two redirects inside the patch repository."""
+    deadline = time.monotonic() + 30
+    for _ in range(3):
+        if not patch_source(url):
+            raise ValueError("Patch link is outside RetroAchievements' patch repository")
+        parts = urlsplit(url)
+        connection = http.client.HTTPSConnection(parts.hostname, timeout=10)
+        try:
+            connection.request("GET", parts.path + (f"?{parts.query}" if parts.query else ""),
+                               headers={"User-Agent": "ROMarr (RetroAchievements patch)"})
+            with connection.getresponse() as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    url = urljoin(url, response.getheader("Location") or "")
+                    continue
+                if response.status != 200:
+                    raise ValueError("Patch download failed")
+                data = bytearray()
+                while True:
+                    if time.monotonic() > deadline:
+                        raise ValueError("Patch download exceeds time budget")
+                    chunk = response.read1(65536)
+                    if not chunk:
+                        return bytes(data)
+                    if len(data) + len(chunk) > PATCH_DOWNLOAD_LIMIT:
+                        raise ValueError("Patch download exceeds size budget")
+                    data.extend(chunk)
+        finally:
+            connection.close()
+    raise ValueError("Too many patch redirects")

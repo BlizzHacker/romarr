@@ -16,6 +16,7 @@ import requests
 
 from romarr.app import ROMarr, make_handler
 from romarr import rom_patches as rp
+from romarr import retroachievements as ra
 from romarr.libraries import FolderConfig, FolderLibrary, Game
 from romarr.store import Store
 
@@ -441,3 +442,104 @@ def test_manual_patch_is_off_by_default_and_scanner_can_refuse(manual_patch_http
                             headers=auth, timeout=3)
     assert refused.status_code == 400 and "scanner refused" in refused.json()["error"]
     assert not list(lib.rglob("*.nes"))
+
+
+SNES_OTHER = SNES_BASE[:100] + b"ESPANOL" + SNES_BASE[107:]
+FETCH_URL = "https://github.com/RetroAchievements/RAPatches/raw/main/SNES/Translation/English/1-Base-English.zip"
+
+
+@pytest.fixture
+def fetching(snes_game, monkeypatch):
+    service, original, state, body = snes_game
+    service._ra_key = "operator-key"
+    wanted = hashlib.md5(SNES_TARGET, usedforsecurity=False).hexdigest()
+    looked_up, downloaded = [], []
+    status = {"status": "available", "game_id": 1, "name": "Base (En).sfc", "url": FETCH_URL}
+    patches = [("Base (Es).ups", ups(SNES_BASE, SNES_OTHER)), ("readme.bps", b"BPS1 not a patch"),
+               ("Base (En).ups", ups(SNES_BASE, SNES_TARGET))]
+
+    def patch_for(_self, platform, key, digest):
+        looked_up.append((platform, key, digest))
+        return dict(status)
+
+    def fetch_patches(url, suffixes, limit):
+        downloaded.append(url)
+        if isinstance(patches, Exception):
+            raise patches
+        return list(patches)
+
+    monkeypatch.setattr(ra.Catalogue, "patch_for", patch_for)
+    monkeypatch.setattr(ra, "fetch_patches", fetch_patches)
+    request = {"id": body["id"], "library_id": "folder1", "expected_retroachievements_hash": wanted, "fetch": True}
+    return service, original, state, request, wanted, looked_up, downloaded, status, patches
+
+
+def test_fetch_applies_the_one_downloaded_patch_that_makes_the_release(fetching):
+    service, original, state, request, wanted, looked_up, downloaded, _, _ = fetching
+    saved = service.patch_game(request)
+    variant = saved["variant"]
+    assert variant["patch_filename"] == "Base (En).ups", "the matching patch is chosen, not the first"
+    assert variant["retroachievements_hash"] == wanted and variant["patch_url"] == FETCH_URL
+    assert original.with_name(variant["filename"]).read_bytes() == SNES_TARGET
+    assert original.read_bytes() == SNES_BASE
+    assert looked_up == [("snes", "operator-key", wanted)] and downloaded == [FETCH_URL]
+    detail = [e for e in service.store.events if e.kind == "patched"][-1].detail
+    assert f"Patch source: {FETCH_URL}" in detail and f"RetroAchievements hash: {wanted}" in detail
+
+
+def test_fetch_accepts_ips_because_the_output_hash_is_checked(fetching):
+    service, original, _, request, wanted, _, _, _, patches = fetching
+    ips = b"PATCH" + (100).to_bytes(3, "big") + (7).to_bytes(2, "big") + b"ENGLISH" + b"EOF"
+    patches[:] = [("Base (En).ips", ips)]
+    saved = service.patch_game(request)
+    assert original.with_name(saved["variant"]["filename"]).read_bytes() == SNES_TARGET
+
+
+def test_fetch_writes_nothing_when_no_patch_makes_the_release(fetching):
+    service, original, _, request, wanted, _, _, _, patches = fetching
+    patches[:] = [("Base (Es).ups", ups(SNES_BASE, SNES_OTHER))]
+    base_hash = hashlib.md5(SNES_BASE, usedforsecurity=False).hexdigest()
+    with pytest.raises(rp.PatchError) as refused:
+        service.patch_game(request)
+    assert wanted in str(refused.value) and base_hash in str(refused.value)
+    assert list(original.parent.iterdir()) == [original]
+
+
+def test_fetch_refusals(fetching):
+    service, original, _, request, _, looked_up, downloaded, status, patches = fetching
+    cases = [({**request, "data": "AAAA"}, "one patch source"),
+             ({**request, "beside": True}, "one patch source"),
+             ({**request, "expected_retroachievements_hash": ""}, "Choose a RetroAchievements release")]
+    for body, message in cases:
+        with pytest.raises(rp.PatchError, match=message):
+            service.patch_game(body)
+    assert looked_up == [] and downloaded == [], "nothing is looked up or downloaded for a bad request"
+    for kind, message in (("no_patch", "lists no patch"), ("no_match", "does not list this hash"),
+                          ("unavailable", "could not be reached")):
+        status["status"] = kind
+        with pytest.raises(rp.PatchError, match=message):
+            service.patch_game(request)
+    status["status"] = "busy"
+    with pytest.raises(BlockingIOError):
+        service.patch_game(request)
+    assert downloaded == []
+    status["status"] = "available"
+    patches[:] = []
+    with pytest.raises(rp.PatchError, match="contains no IPS, BPS or UPS"):
+        service.patch_game(request)
+    service._ra_key = ""
+    with pytest.raises(rp.PatchError, match="not configured"):
+        service.patch_game(request)
+    assert list(original.parent.iterdir()) == [original]
+
+
+def test_fetch_download_failures_are_refused_without_writing(fetching, monkeypatch):
+    service, original, _, request, *_ = fetching
+
+    def broken(url, suffixes, limit):
+        raise OSError("https://github.com/... connection reset")
+
+    monkeypatch.setattr(ra, "fetch_patches", broken)
+    with pytest.raises(rp.PatchError, match="could not be downloaded"):
+        service.patch_game(request)
+    assert list(original.parent.iterdir()) == [original]

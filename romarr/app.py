@@ -2918,7 +2918,19 @@ class ROMarr:
         expected_ra = expected_ra.strip().lower()
         if expected_ra and not retroachievements.HASH.fullmatch(expected_ra):
             raise rom_patches.PatchError("The expected RetroAchievements hash must be 32 hexadecimal characters.")
-        patch_name = rom_patches.patch_name(name)
+        fetch = body.get("fetch") is True
+        if fetch:
+            # Download the patch RetroAchievements lists for the expected hash.
+            # The expected hash is what makes this safe: no fetched patch can
+            # write anything other than that exact supported release.
+            if "data" in body or "beside" in body:
+                raise rom_patches.PatchError("Choose one patch source: upload, beside the ROM, or fetch.")
+            if not expected_ra:
+                raise rom_patches.PatchError("Choose a RetroAchievements release to fetch its patch.")
+            if not getattr(self, "_ra_key", ""):
+                raise rom_patches.PatchError("RetroAchievements is not configured.")
+        else:
+            patch_name = rom_patches.patch_name(name)
         games = self._library_cache[0] or ()
         matches = [g for g in games if str(g.id) == game_id
                    and (g.library_id == library_id if library_id else g.source == source)]
@@ -2926,13 +2938,17 @@ class ROMarr:
             raise rom_patches.PatchError("The base game does not identify one library entry.")
         game = matches[0]
         base_path = self._patch_base(game)
-        if body.get("beside") is not True and not isinstance(body.get("data"), str):
+        if fetch:
+            fetched, patch_url = self._fetch_retroachievements_patches(self._slug_of(game), expected_ra)
+        elif body.get("beside") is not True and not isinstance(body.get("data"), str):
             raise rom_patches.PatchError("Upload a patch or name a patch beside the ROM.")
         if not rom_patches.SLOT.acquire(blocking=False):
             raise BlockingIOError("Another patch is already being applied.")
         try:
             with rom_patches.patch_directory(base_path) as folder_fd:
-                if body.get("beside") is True:
+                if fetch:
+                    patch = b""
+                elif body.get("beside") is True:
                     if "data" in body:
                         raise rom_patches.PatchError("Choose an upload or a patch beside the ROM, not both.")
                     patch = rom_patches.read_file(base_path.with_name(patch_name.name), rom_patches.MAX_PATCH, folder_fd)
@@ -2945,7 +2961,11 @@ class ROMarr:
                     except (ValueError, binascii.Error) as exc:
                         raise rom_patches.PatchError("Invalid patch upload.") from exc
                 base = rom_patches.read_file(base_path, rom_patches.MAX_ROM, folder_fd)
-                result = rom_patches.apply(base, patch, patch_name.suffix.lower(), sha.strip())
+                if fetch:
+                    patch_name, patch, result = self._matching_fetched_patch(
+                        fetched, base, sha.strip(), self._slug_of(game), base_path.name, expected_ra)
+                else:
+                    result = rom_patches.apply(base, patch, patch_name.suffix.lower(), sha.strip())
                 ra_hash = retroachievements.content_hash(result, self._slug_of(game), base_path.name)
                 if expected_ra and ra_hash is None:
                     raise rom_patches.PatchError(
@@ -2968,6 +2988,9 @@ class ROMarr:
             if ra_hash:
                 info["retroachievements_hash"] = ra_hash
                 detail += f"; RetroAchievements hash: {ra_hash}"
+            if fetch:
+                info["patch_url"] = patch_url
+                detail += f"; Patch source: {patch_url}"
             warning = ""
             try:
                 self.store.record(Event("patched", game.name, self._slug_of(game),
@@ -2978,6 +3001,52 @@ class ROMarr:
             return {"ok": True, "variant": info, "warning": warning}
         finally:
             rom_patches.SLOT.release()
+
+    def _fetch_retroachievements_patches(self, slug: str, expected_ra: str) -> tuple[list, str]:
+        """Download the patch RetroAchievements lists for one supported hash."""
+        if slug not in retroachievements.CARTRIDGES:
+            raise rom_patches.PatchError(
+                "ROMarr cannot compute a RetroAchievements hash for this platform or file type.")
+        found = self._ra_catalogue.patch_for(slug, self._ra_key, expected_ra)
+        status = found.get("status")
+        if status == "busy":
+            raise BlockingIOError("RetroAchievements is busy. Try again in a moment.")
+        if status == "no_match":
+            raise rom_patches.PatchError("RetroAchievements does not list this hash as a supported release.")
+        if status == "no_patch":
+            raise rom_patches.PatchError(
+                "RetroAchievements lists no patch for this release. Upload the patch instead.")
+        if status != "available":
+            raise rom_patches.PatchError("RetroAchievements could not be reached right now.")
+        try:
+            fetched = retroachievements.fetch_patches(found["url"], rom_patches.FORMATS, rom_patches.MAX_PATCH)
+        except (OSError, ValueError, http_client.HTTPException) as exc:
+            raise rom_patches.PatchError("The patch could not be downloaded from RetroAchievements' link.") from exc
+        if not fetched:
+            raise rom_patches.PatchError("The RetroAchievements download contains no IPS, BPS or UPS patch.")
+        return fetched, found["url"]
+
+    @staticmethod
+    def _matching_fetched_patch(fetched: list, base: bytes, sha: str, slug: str, base_name: str,
+                                expected_ra: str) -> tuple[Path, bytes, bytearray]:
+        """Return the one downloaded patch that turns this base into the expected release."""
+        # IPS has no base checksum of its own. Here the expected output hash is
+        # the stronger check, so a missing base SHA-256 is not required.
+        base_sha = sha or hashlib.sha256(base).hexdigest()
+        for name, patch in fetched:
+            label = re.sub(r"[/\\:\x00-\x1f\x7f]", "_", name).strip().lstrip(".")
+            stem, suffix = Path(label).stem[:150], Path(label).suffix.lower()
+            try:
+                patch_name = rom_patches.patch_name((stem or "RetroAchievements patch") + suffix)
+                result = rom_patches.apply(base, patch, suffix, base_sha)
+            except rom_patches.PatchError:
+                continue
+            if retroachievements.content_hash(result, slug, base_name) == expected_ra:
+                return patch_name, patch, result
+        actual = retroachievements.content_hash(base, slug, base_name)
+        raise rom_patches.PatchError(
+            f"No patch in the RetroAchievements download turns this ROM into {expected_ra}. "
+            f"This ROM has RetroAchievements hash {actual}. Nothing was written.")
 
     def _manual_patch_roots(self) -> list[str]:
         from .path_guard import env_roots, usable_root

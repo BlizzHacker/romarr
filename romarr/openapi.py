@@ -697,7 +697,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                                    "and install the companion "
                                                    "Mister Download Manager "
                                                    "binaries locally."),
-    "/api/v1/game/patch": ("POST", "Apply an IPS, BPS or UPS patch to a cached local folder game; specify id, library_id or source, filename, data (base64) or beside=true, and base_sha256 for IPS. Optional expected_retroachievements_hash refuses to write unless the patched SNES ROM has that RetroAchievements hash. Writes a new sibling without overwriting."),
+    "/api/v1/game/patch": ("POST", "Apply an IPS, BPS or UPS patch to a cached local folder game; specify id, library_id or source, filename, data (base64) or beside=true, and base_sha256 for IPS. Optional expected_retroachievements_hash refuses to write unless the patched SNES ROM has that RetroAchievements hash; with fetch=true instead of filename and data, ROMarr downloads the patch RetroAchievements lists for that hash. Writes a new sibling without overwriting."),
     "/api/v1/game/nfo": ("GET", "Read a bounded same-stem NFO for a cached local folder game; unsupported platforms fail closed."),
     "/api/v1/library": ("GET", "Configured library servers."),
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),

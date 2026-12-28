@@ -19,6 +19,13 @@ API key and sends nothing to RetroAchievements. Older ROMarr versions ignore the
 field, so an API client should confirm that `variant.retroachievements_hash` in
 the response equals the hash it asked for.
 
+With the server's RetroAchievements key, send `"fetch": true` with
+`expected_retroachievements_hash` instead of `data` or `beside`. ROMarr downloads
+the patch RetroAchievements lists for that hash and saves the result only when it
+has that hash. IPS needs no base SHA-256 in this mode, because the output hash
+is checked. The response and History record `patch_url`. See
+[RetroAchievements](RETROACHIEVEMENTS.md).
+
 ROMarr writes a sibling named `Base [Patch title].extension`. If that name
 exists, the request is refused. It doesn't unpack archives, change the base,
 or apply patches automatically. The game page shows the variants recorded in
