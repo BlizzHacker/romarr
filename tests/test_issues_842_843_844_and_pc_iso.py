@@ -131,3 +131,52 @@ def test_console_releases_in_pc_iso_and_pc_games_require_explicit_platform_evide
     # Console .exe releases remain blocked, while MS-DOS .exe is allowed (never disguised .iso.exe).
     assert judge(Release("Sonic Adventure [Dreamcast].exe", 650 * 1024 * 1024, 0, (4020,), "https://api.nzbgeek.info/getnzb/13", "usenet"), "Sonic Adventure", dc).points < 0
     assert judge(Release("Sonic Adventure [Dreamcast].gdi.exe", 650 * 1024 * 1024, 0, (4020,), "https://api.nzbgeek.info/getnzb/14", "usenet"), "Sonic Adventure", dc).points < 0
+
+    # .pkg alone in PC/ISO is ambiguous with macOS installers, and _PC_REPACKERS like xatab are refused.
+    ps3 = platforms.resolve("ps3")
+    assert ps3 is not None
+    assert judge(Release("Demon's Souls (USA).pkg", 5 * 1024 * 1024 * 1024, 0, (4020,), "https://api.nzbgeek.info/getnzb/15", "usenet"), "Demon's Souls", ps3).points < 0
+    assert judge(Release("Sonic Adventure [Dreamcast] RePack by xatab", 650 * 1024 * 1024, 0, (4020,), "https://api.nzbgeek.info/getnzb/16", "usenet"), "Sonic Adventure", dc).points < 0
+
+    # Ambiguous shared .nib extension in category 4050 must not infer Windows.
+    nib_rel = Release("Karateka (USA).nib", 256 * 1024, 0, (4050,), "https://api.nzbgeek.info/getnzb/17", "usenet")
+    assert selection.infer_platform(nib_rel) is None
+
+
+def test_frozen_ranking_pc_iso_and_foreign_platform_conflicts():
+    """Exact ranking over frozen real-world titles: single-title Dreamcast wins over
+    compilations/PC/repacks, and [3DO] / (Apple II) foreign labels are refused on PS1/C64.
+    """
+    dc = platforms.resolve("dc")
+    psx = platforms.resolve("psx")
+    c64 = platforms.resolve("c64")
+    assert dc is not None and psx is not None and c64 is not None
+
+    dc_candidates = [
+        Release("Sonic Adventure (USA) [Dreamcast].gdi", 700 * 1024 * 1024, 0, (4020,), "u1", "usenet"),
+        Release("Sonic Adventure (USA) [Dreamcast]", 700 * 1024 * 1024, 0, (4020,), "u2", "usenet"),
+        Release("Sonic Adventure + Sonic Adventure 2 Collection [Dreamcast]", 1400 * 1024 * 1024, 0, (4020,), "u3", "usenet"),
+        Release("Sonic Adventure (USA).iso", 700 * 1024 * 1024, 0, (4020,), "u4", "usenet"),
+        Release("Sonic Adventure Dreamcast Collection-CODEX", 700 * 1024 * 1024, 0, (4020,), "u5", "usenet"),
+    ]
+    ranked_dc = sorted(dc_candidates, key=lambda r: judge(r, "Sonic Adventure", dc).points, reverse=True)
+    assert [r.title for r in ranked_dc[:2]] == [
+        "Sonic Adventure (USA) [Dreamcast].gdi",
+        "Sonic Adventure (USA) [Dreamcast]",
+    ]
+    assert judge(ranked_dc[0], "Sonic Adventure", dc).points > judge(ranked_dc[1], "Sonic Adventure", dc).points > 0
+    assert judge(dc_candidates[2], "Sonic Adventure", dc).points < judge(dc_candidates[1], "Sonic Adventure", dc).points
+    assert judge(dc_candidates[3], "Sonic Adventure", dc).points < 0
+    assert judge(dc_candidates[4], "Sonic Adventure", dc).points < 0
+
+    # [3DO] .chd on PlayStation request must be refused while real PS1 .chd wins.
+    ps1_good = Release("Road Rash (USA).chd", 400 * 1024 * 1024, 0, (1000,), "p1", "usenet")
+    ps1_3do = Release("Road Rash (USA) [3DO].chd", 400 * 1024 * 1024, 0, (4020,), "p2", "usenet")
+    assert judge(ps1_good, "Road Rash", psx).points > 0
+    assert judge(ps1_3do, "Road Rash", psx).points < 0
+
+    # (Apple II) .nib on C64 request must be refused while unlabelled C64 .nib is accepted.
+    c64_good = Release("Menace (USA, Europe).nib", 340 * 1024, 0, (1000,), "c1", "usenet")
+    c64_apple2 = Release("Menace (USA) (Apple II).nib", 340 * 1024, 0, (1000,), "c2", "usenet")
+    assert judge(c64_good, "Menace", c64).points > 0
+    assert judge(c64_apple2, "Menace", c64).points < 0

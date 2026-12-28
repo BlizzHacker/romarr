@@ -108,6 +108,7 @@ FOREIGN_PLATFORM_MARKERS = {
     "android", "apk", "ios",
     "pc", "windows", "steam", "gog", "repack",
     "dreamcast", "saturn", "psvr",
+    "3do", "3do interactive", "panasonic 3do", "apple ii", "apple 2",
     # Repackaged for a console that is not this one. A Wii Virtual Console WAD
     # of a Genesis game is not a Genesis cartridge: it cannot be played as one,
     # and it cannot even be imported, since no Genesis extension appears among
@@ -577,7 +578,7 @@ def is_other_release(release: Release) -> bool:
 
 
 _AMBIGUOUS_PC_EXTENSIONS = frozenset({
-    ".iso", ".bin", ".img", ".cue", ".gz", ".zip", ".7z", ".rar", ".tar", ".dmg", ".exe",
+    ".iso", ".bin", ".img", ".cue", ".gz", ".zip", ".7z", ".rar", ".tar", ".dmg", ".exe", ".pkg",
 })
 
 
@@ -587,8 +588,8 @@ def _has_explicit_console_evidence(release: Release, platform) -> bool:
     Used for console disc images filed under PC (4000), PC/ISO (4020), or
     PC/Games (4050) on indexers such as NZBGeek that lack dedicated console
     subcategories. Requires an explicit platform name/alias or a non-generic
-    console ROM/disc extension (never bare `.iso`/`.bin`/`.zip`), and refuses
-    any release carrying PC scene/repack markers or non-game markers.
+    console ROM/disc extension (never bare `.iso`/`.bin`/`.zip`/`.pkg`), and
+    refuses any release carrying PC scene/repack markers or non-game markers.
     """
     if platform is None or platform.slug == "win":
         return False
@@ -596,7 +597,7 @@ def _has_explicit_console_evidence(release: Release, platform) -> bool:
     spaced = re.sub(r"[._\-]+", " ", lowered)
     if any(_mentions(spaced, m) for m in _NOT_A_GAME_MARKERS):
         return False
-    if any(_mentions(lowered, marker) for marker in PC_RELEASE_MARKERS):
+    if any(_mentions(lowered, marker) for marker in (*PC_RELEASE_MARKERS, *_PC_REPACKERS)):
         return False
     console_exts = tuple(e for e in _evidence_extensions(platform) if e.lower() not in _AMBIGUOUS_PC_EXTENSIONS)
     if console_exts and _has_extension(lowered, console_exts):
@@ -2055,6 +2056,13 @@ def infer_platform(release: Release) -> Platform | None:
     if any(_has_extension(text, (ext,)) for ext, owners in ext_owners.items()
            if {p.slug for p in owners} == {"switch", "switch-2"}):
         return resolve("switch")
+
+    # Shared non-PC ROM extensions (e.g. `.nib` owned by C64 and Apple II)
+    # are ambiguous between those systems and must not fall through to Windows
+    # solely because an indexer filed them under a PC category.
+    if any(_has_extension(text, (ext,)) for ext, owners in ext_owners.items()
+           if len(owners) > 1 and "win" not in {p.slug for p in owners}):
+        return None
 
     # 4. PC repack / scene markers or PC Torznab category (4050)
     if any(_mentions(lowered, marker) for marker in PC_RELEASE_MARKERS):
