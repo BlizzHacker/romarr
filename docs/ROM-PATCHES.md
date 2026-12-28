@@ -8,6 +8,17 @@ the result CRC32. An IPS file does not identify the base: enter the SHA-256
 from the patch author's instructions or another trusted record of the right
 revision. An optional SHA-256 is also checked for BPS and UPS.
 
+For SNES, ROMarr also computes the RetroAchievements hash of the patched ROM,
+ignoring a 512-byte copier header as RetroAchievements does, and records it with
+the variant. To require a specific supported release, enter its hash from the
+game's **Supported Game Files** page on RetroAchievements under **Expected
+RetroAchievements hash**, or send `expected_retroachievements_hash` to
+`POST /api/v1/game/patch`. If the patched bytes have a different hash, ROMarr
+writes nothing and reports the hash it got. The check needs no RetroAchievements
+API key and sends nothing to RetroAchievements. Older ROMarr versions ignore the
+field, so an API client should confirm that `variant.retroachievements_hash` in
+the response equals the hash it asked for.
+
 ROMarr writes a sibling named `Base [Patch title].extension`. If that name
 exists, the request is refused. It doesn't unpack archives, change the base,
 or apply patches automatically. The game page shows the variants recorded in

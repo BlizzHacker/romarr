@@ -68,6 +68,8 @@ BASE = b"NES\x1a" + bytes(12) + b"ORIGINAL GAME\0" + bytes(range(256)) * 4
 SHA = hashlib.sha256(BASE).hexdigest()
 IPS = (b"PATCH" + (16).to_bytes(3, "big") + b"\0\x0b" + b"TRANSLATION"
        + (40).to_bytes(3, "big") + b"\0\0\0\x05!" + b"EOF")
+SNES_BASE = bytes(range(256)) * 32
+SNES_TARGET = SNES_BASE[:100] + b"ENGLISH" + SNES_BASE[107:]
 TARGET_IPS = BASE[:16] + b"TRANSLATION" + BASE[27:40] + b"!!!!!" + BASE[45:]
 
 
@@ -180,6 +182,7 @@ def test_patch_api_upload_sidecar_hashes_history_and_exclusive_output(configured
                     "platform":"nes", "id":str(original), "library_id":"folder1",
                 }, timeout=5).json()
                 assert detail["patchable"] is True
+                assert detail["patch_retroachievements_hash"] is False
                 assert [v["filename"] for v in detail["patch_variants"]] == [
                     "Base [Hack].nes", "Base [English].nes",
                 ]
@@ -193,6 +196,63 @@ def test_patch_api_upload_sidecar_hashes_history_and_exclusive_output(configured
     assert events[1]["patch"]["patch_sha256"] == hashlib.sha256(IPS).hexdigest()
     assert events[1]["patch"]["output_sha256"] == hashlib.sha256(TARGET_IPS).hexdigest()
     assert "Base SHA-256" in events[1]["detail"]
+
+
+@pytest.fixture
+def snes_game(tmp_path):
+    """One loose SNES ROM in a folder library, as the patch form sees it."""
+    root = tmp_path / "roms"
+    root.mkdir()
+    original = root / "Base.sfc"
+    original.write_bytes(SNES_BASE)
+    state = tmp_path / "state.json"
+    service = ROMarr({"ROMARR_DATA": str(state), "ROMARR_API_KEY": "patch-test-only"})
+    config = {"id": "folder1", "name": "ROMs", "path": str(root)}
+    service.game_libraries = [(config, FolderLibrary(FolderConfig(root=str(root))))]
+    service._library_cache = ([Game(str(original), "Base", platform="snes", library_id="folder1",
+                                    source="ROMs", local_path=str(original), file_name=original.name)],
+                              0, "")
+    body = {"id": str(original), "library_id": "folder1", "filename": "English.ups",
+            "data": base64.b64encode(ups(SNES_BASE, SNES_TARGET)).decode()}
+    return service, original, state, body
+
+
+def test_expected_retroachievements_hash_gates_the_patched_output(snes_game):
+    service, original, state, body = snes_game
+    wanted = hashlib.md5(SNES_TARGET, usedforsecurity=False).hexdigest()
+    with pytest.raises(rp.PatchError, match="32 hexadecimal"):
+        service.patch_game({**body, "expected_retroachievements_hash": "not-a-hash"})
+    with pytest.raises(rp.PatchError, match=wanted):
+        service.patch_game({**body, "expected_retroachievements_hash": "0" * 32})
+    assert list(original.parent.iterdir()) == [original]
+    result = service.patch_game({**body, "expected_retroachievements_hash": "  " + wanted.upper()})
+    assert result["variant"]["retroachievements_hash"] == wanted
+    assert original.with_name("Base [English].sfc").read_bytes() == SNES_TARGET
+    assert original.read_bytes() == SNES_BASE
+    event = Store(state).history(10, "patched")[0]
+    assert event["patch"]["retroachievements_hash"] == wanted
+    assert f"RetroAchievements hash: {wanted}" in event["detail"]
+
+
+def test_patched_output_records_its_hash_without_an_expectation(snes_game):
+    service, original, state, body = snes_game
+    detail = service.game_detail("snes", str(original), "", "", "folder1")
+    assert detail["patchable"] is True and detail["patch_retroachievements_hash"] is True
+    result = service.patch_game(body)
+    assert result["variant"]["retroachievements_hash"] == hashlib.md5(
+        SNES_TARGET, usedforsecurity=False).hexdigest()
+
+
+def test_expected_retroachievements_hash_refuses_platforms_it_cannot_hash(configured):
+    service, original, state = configured
+    with pytest.raises(rp.PatchError, match="cannot compute a RetroAchievements hash"):
+        service.patch_game({"id": str(original), "library_id": "folder1", "filename": "Hack.ups",
+                            "data": base64.b64encode(ups(BASE, TARGET_IPS)).decode(),
+                            "expected_retroachievements_hash": "0" * 32})
+    assert list(original.parent.iterdir()) == [original]
+    result = service.patch_game({"id": str(original), "library_id": "folder1", "filename": "Hack.ups",
+                                 "data": base64.b64encode(ups(BASE, TARGET_IPS)).decode()})
+    assert "retroachievements_hash" not in result["variant"]
 
 
 def test_path_controls_refuse_traversal_symlinks_and_non_folder_games(configured):

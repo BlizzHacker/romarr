@@ -5278,6 +5278,98 @@ function wireGameManual(d,current){
   });
 }
 
+// Fills an expected-hash field from RetroAchievements' supported releases.
+// Picking a release only fills the field: ROMarr still hashes the file
+// itself before writing, so a stale or wrong list cannot admit other bytes.
+// Release names come from RetroAchievements, so they are set as text only.
+// options.patchNote explains that a patch-made release needs an already patched file.
+async function raChooseRelease(box,input,platform,findGames,options={}){
+  const message=document.createElement('span');
+  message.className='help';
+  message.setAttribute('role','status');
+  box.replaceChildren(message);
+  const problem=status=>({
+    disabled:'RetroAchievements is not configured.',
+    unsupported:'ROMarr cannot list releases for this platform.',
+    invalid:'Enter a RetroAchievements game link or ID.',
+    busy:'RetroAchievements is busy. Try again in a moment.',
+    no_match:'No RetroAchievements set with achievements matched.'
+  })[status]||'RetroAchievements could not be reached right now.';
+  const showReleases=async game=>{
+    message.textContent='Listing supported releases…';
+    const q=new URLSearchParams({platform,game:String(game)});
+    const got=await j('/api/v1/retroachievements/releases?'+q).catch(()=>null);
+    if(!box.isConnected)return;
+    if(got?.status!=='available'||!Array.isArray(got.releases)){message.textContent=problem(got?.status);return;}
+    const pick=document.createElement('select');
+    pick.setAttribute('aria-label','Supported RetroAchievements release');
+    pick.add(new Option('Choose a supported release',''));
+    for(const release of got.releases){
+      const tag=(release.english==='explicit'?' — English':release.english==='region'?' — English region':'')
+        +(release.patch_url?' · patch':'');
+      pick.add(new Option(release.name+tag,release.hash));
+    }
+    const set=document.createElement('a');
+    set.href='https://retroachievements.org/game/'+Number(got.game_id);
+    set.target='_blank';
+    set.rel='noopener noreferrer';
+    set.textContent=String(got.title||'Set')+' ↗';
+    const patch=document.createElement('a');
+    patch.target='_blank';
+    patch.rel='noopener noreferrer';
+    patch.hidden=true;
+    const action=document.createElement('span');
+    pick.onchange=()=>{
+      action.replaceChildren();
+      const release=got.releases.find(r=>r.hash===pick.value);
+      input.value=release?release.hash:'';
+      let host='';
+      try{host=release?.patch_url?new URL(release.patch_url).host:'';}catch(_){host='';}
+      patch.hidden=!host;
+      if(host){
+        patch.href=release.patch_url;
+        patch.textContent='Patch on '+host+' ↗';
+        if(options.patchNote){
+          const note=document.createElement('span');
+          note.className='help';
+          note.textContent='This release is made with a patch, so it only matches a file that is already patched. '
+            +'To patch the original, import it, then use Apply a translation or hack on its game page.';
+          action.replaceChildren(note);
+        }
+      }
+    };
+    message.textContent=got.releases.length?'':'This set lists no supported releases.';
+    box.replaceChildren(pick,set,patch,action,message);
+  };
+  const askForLink=()=>{
+    const link=document.createElement('input');
+    link.placeholder='RetroAchievements game link or ID';
+    link.setAttribute('aria-label','RetroAchievements game link or ID');
+    const go=document.createElement('button');
+    go.type='button';
+    go.className='btn ghost';
+    go.textContent='List releases';
+    go.onclick=()=>link.value.trim()?showReleases(link.value.trim()):(message.textContent=problem('invalid'));
+    box.replaceChildren(link,go,message);
+  };
+  message.textContent='Looking up the RetroAchievements set…';
+  const found=await findGames().catch(()=>null);
+  if(!box.isConnected)return;
+  const games=found?.status==='available'&&Array.isArray(found.games)?found.games:[];
+  if(games.length===1)return showReleases(games[0].game_id);
+  if(games.length>1){
+    const which=document.createElement('select');
+    which.setAttribute('aria-label','RetroAchievements set');
+    which.add(new Option('Choose the RetroAchievements set',''));
+    for(const game of games)which.add(new Option(game.title+' (#'+game.game_id+')',String(game.game_id)));
+    which.onchange=()=>{if(which.value)showReleases(which.value);};
+    box.replaceChildren(which,message);
+    message.textContent='Several sets share this title.';
+    return;
+  }
+  askForLink();
+  message.textContent=found&&found.status!=='no_match'?problem(found.status):'No set matched by title. Paste the game page link.';
+}
 function gamePatchCard(d){
   if(!d.patchable)return '';
   const variants=d.patch_variants||[];
@@ -5301,6 +5393,12 @@ function gamePatchCard(d){
           <label for="game-patch-sha">Expected base SHA-256 (required for IPS)</label>
           <input id="game-patch-sha" maxlength="64" pattern="[a-fA-F0-9]{64}" placeholder="64 hex characters">
         </div>
+        ${d.patch_retroachievements_hash?`<div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-ra">Expected RetroAchievements hash (optional)</label>
+          <input id="game-patch-ra" maxlength="32" pattern="[a-fA-F0-9]{32}" placeholder="32 hex characters">
+          ${d.retroachievements_check?'<button type="button" class="btn ghost" id="game-patch-ra-pick">Choose from RetroAchievements</button>':''}
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap" id="game-patch-ra-list"></div>`:''}
         <button type="submit" class="btn ghost">Apply patch</button>
         <p id="game-patch-result" class="help" role="status"></p>
       </form>
@@ -5309,6 +5407,16 @@ function gamePatchCard(d){
 function wireGamePatches(d,current){
   const form=$('#game-patch-form');
   if(!form)return;
+  const raPick=$('#game-patch-ra-pick');
+  if(raPick)raPick.onclick=()=>raChooseRelease($('#game-patch-ra-list'),$('#game-patch-ra'),d.platform,async()=>{
+    // The exact current file names its set; fall back to the title.
+    const it=d.item||{};
+    const q=new URLSearchParams({platform:d.platform,id:String(it.id||''),source:d.source||'',library_id:d.library_id||''});
+    const exact=await j('/api/v1/game/retroachievements?'+q).catch(()=>null);
+    if(exact?.status==='available'&&Number.isSafeInteger(exact.game_id))
+      return {status:'available',games:[{game_id:exact.game_id,title:''}]};
+    return j('/api/v1/retroachievements/releases?'+new URLSearchParams({platform:d.platform,name:it.name||''}));
+  });
   form.onsubmit=async e=>{
     e.preventDefault();
     const file=$('#game-patch-file').files?.[0];
@@ -5325,6 +5433,8 @@ function wireGamePatches(d,current){
     status.textContent='Checking and applying the patch…';
     try{
       const body={id:d.rom_id,library_id:d.library_id,source:d.source,filename,base_sha256:sha};
+      const expectedRa=$('#game-patch-ra')?.value.trim()||'';
+      if(expectedRa)body.expected_retroachievements_hash=expectedRa;
       if(file){
         body.data=await new Promise((resolve,reject)=>{
           const reader=new FileReader();
@@ -5341,7 +5451,9 @@ function wireGamePatches(d,current){
       const row=document.createElement('p');
       row.textContent='Created '+result.variant.filename;
       $('#game-patch-variants').prepend(row);
-      status.textContent=result.warning||'Patched variant saved. The original is unchanged.';
+      const raHash=result.variant.retroachievements_hash;
+      const raNote=raHash?(body.expected_retroachievements_hash?' It matches the expected RetroAchievements hash.':' RetroAchievements hash: '+raHash+'.'):'';
+      status.textContent=result.warning||'Patched variant saved. The original is unchanged.'+raNote;
       form.reset();
     }catch(_){if(current())status.textContent='Patch result could not be read.';}
     finally{if(current())controls.forEach(control=>control.disabled=false);}
@@ -16181,20 +16293,29 @@ RENDER.manualimport=async()=>{
   async function adopt(row, force){
     const btn=row.querySelector('.mi-go');
     const st=row.querySelector('.mi-st');
+    const raInput=row.querySelector('.mi-ra');
+    const expectedRa=raInput?raInput.value.trim():'';
+    if(expectedRa&&!/^[a-f0-9]{32}$/i.test(expectedRa)){
+      st.textContent='Enter a 32-character RetroAchievements hash, or leave it empty.'; return;
+    }
     btn.disabled=true; st.textContent='Importing…';
+    const req={path:row.dataset.path,
+      platform:row.querySelector('.mi-pf').value, force:!!force};
+    if(expectedRa)req.expected_retroachievements_hash=expectedRa;
     const d=await j('/api/v1/manualimport',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({path:row.dataset.path,
-        platform:row.querySelector('.mi-pf').value, force:!!force})})
+      body:JSON.stringify(req)})
       .catch(()=>({ok:false,refused:[{reason:'request failed'}]}));
 
     if(d.ok){
       const one=d.imported[0]||{};
       st.innerHTML=(one.forced
         ? '<span style="color:var(--warn)">imported (forced)</span>'
-        : '<span style="color:var(--ok)">imported</span>')+headerPill(d);
+        : '<span style="color:var(--ok)">imported</span>')+headerPill(d)
+        +(one.retroachievements_hash?'<br>RetroAchievements hash matched':'');
       btn.remove();
       row.querySelector('.mi-pf').disabled=true;
+      if(raInput)raInput.disabled=true;
       return;
     }
     const bad=(d.refused||[])[0]||{};
@@ -16301,6 +16422,12 @@ RENDER.manualimport=async()=>{
            +'<td class="help" style="margin:0">'+esc(x.reason)+'</td>'
            +'<td>'+(x.hollow?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="'+esc(x.hollow)+'">EMPTY FILE</span><br>':'')+verdict(x.verdict)+headerPill(x)+'</td>'
            +'<td><button class="btn mi-go">Import</button>'
+           +(x.retroachievements_hash_check
+             ?'<div><input class="mi-ra" aria-label="Expected RetroAchievements hash (optional)" '
+              +'maxlength="32" pattern="[a-fA-F0-9]{32}" placeholder="RetroAchievements hash (optional)">'
+              +(d.retroachievements_releases?' <button type="button" class="btn ghost mi-ra-pick">Choose</button>'
+                +'<div class="row mi-ra-list" style="gap:8px;flex-wrap:wrap"></div>':'')+'</div>'
+             :'')
            +((x.patch_sidecars||[]).length
              ?'<div><select class="mi-sidecar" aria-label="Matching patch">'
               +x.patch_sidecars.map(name=>'<option value="'+esc(name)+'">'+esc(name)+'</option>').join('')
@@ -16324,6 +16451,10 @@ RENDER.manualimport=async()=>{
       };
       const patch=row.querySelector('.mi-patch');
       if(patch)patch.onclick=()=>patchImport(row);
+      const raPick=row.querySelector('.mi-ra-pick');
+      if(raPick)raPick.onclick=()=>raChooseRelease(row.querySelector('.mi-ra-list'),row.querySelector('.mi-ra'),
+        row.querySelector('.mi-pf').value,()=>j('/api/v1/retroachievements/releases?'+new URLSearchParams({
+          platform:row.querySelector('.mi-pf').value,name:row.querySelector('td').textContent})),{patchNote:true});
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{

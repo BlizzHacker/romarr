@@ -133,6 +133,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/game/manual/search": ("GET", "Search the installed Game Manuals plugin for an exact library game."),
     "/api/v1/game/manual/pdf": ("GET", "Read an attached sibling PDF or download it under the ES-DE or RetroBat naming convention."),
     "/api/v1/game/retroachievements": ("GET", "Check exact local game media against the RetroAchievements catalogue."),
+    "/api/v1/retroachievements/releases": ("GET", "List a RetroAchievements set's supported releases by game link or ID, or suggest sets by file name. Needs the server's RetroAchievements key."),
     "/api/v1/game/detail": ("GET", "Read a game, library versions, metadata, wanted entry, queue and history. Use platform and id or title, with an optional library_id to select the exact library."),
     "/api/v1/wanted/add": ("POST", "Save a game/platform with boolean monitored (default true) and search (default false). Wishlist entries use monitored=false and are skipped by automatic searches. On platforms whose games have updates and DLC (PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360, PC), entries may add parts, a list of base, update and dlc (default: the game). An optional identity object (title, summary, rating, genres, source) from a catalogue pick is kept so the import is named from it; artwork and the platform's release date are looked up by the server at import."),
     "/api/v1/wanted/preferred-group": ("POST", "Favour releases by one release group for an existing game/platform on Wanted (whole-word match in the release title, +50); an empty group clears it."),
@@ -696,7 +697,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                                    "and install the companion "
                                                    "Mister Download Manager "
                                                    "binaries locally."),
-    "/api/v1/game/patch": ("POST", "Apply an IPS, BPS or UPS patch to a cached local folder game; specify id, library_id or source, filename, data (base64) or beside=true, and base_sha256 for IPS. Writes a new sibling without overwriting."),
+    "/api/v1/game/patch": ("POST", "Apply an IPS, BPS or UPS patch to a cached local folder game; specify id, library_id or source, filename, data (base64) or beside=true, and base_sha256 for IPS. Optional expected_retroachievements_hash refuses to write unless the patched SNES ROM has that RetroAchievements hash. Writes a new sibling without overwriting."),
     "/api/v1/game/nfo": ("GET", "Read a bounded same-stem NFO for a cached local folder game; unsupported platforms fail closed."),
     "/api/v1/library": ("GET", "Configured library servers."),
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),

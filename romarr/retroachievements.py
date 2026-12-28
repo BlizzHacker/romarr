@@ -15,6 +15,8 @@ FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
+HASH = re.compile(r"[0-9a-f]{32}")
+CARTRIDGES = {"snes"}  # platforms content_hash can identify from bytes in memory
 
 def _inside(path, root):
     """Resolve to a regular file confined to the owning library."""
@@ -121,6 +123,24 @@ class _Disc:
             start, size = found
         return (start, size) if start else None
 
+def _copier_header(size):
+    """SNES copier headers are 512 bytes beyond a multiple of 8 KiB."""
+    return 512 if size % 0x2000 == 512 else 0
+
+def hashes_loose(platform, name):
+    """Whether ROMarr can compute the official hash of this loose cartridge file."""
+    return platform in CARTRIDGES and Path(name).suffix.lower() in FORMATS[platform]
+
+def content_hash(data, platform, name):
+    """Return the official hash of cartridge bytes in memory, or None when unsupported."""
+    if not hashes_loose(platform, name):
+        return None
+    skip = _copier_header(len(data))
+    if len(data) <= skip:
+        return None
+    return hashlib.md5(memoryview(data)[skip:skip + LIMIT],  # nosec B324: public content identifier
+                       usedforsecurity=False).hexdigest()
+
 def rom_hash(path, platform, root):
     """Return the official local content hash, or None for unsupported media."""
     try:
@@ -132,7 +152,7 @@ def rom_hash(path, platform, root):
         if platform == "snes":
             with path.open("rb") as roma:
                 size = roma.seek(0, 2)
-                skip = 512 if size % 0x2000 == 512 else 0
+                skip = _copier_header(size)
                 if size <= skip:
                     return None
                 roma.seek(skip)
@@ -180,9 +200,12 @@ class Catalogue:
         self._retry = {}
         self._locks = {system: threading.Lock() for system in SYSTEMS.values()}
         self.hash_slots = threading.BoundedSemaphore(2)
+        self._releases = {}
+        self._release_retry = {}
+        self._release_lock = threading.Lock()
 
-    def check(self, platform, key, digest):
-        """Return only the exact hash result, or an explicit transient status."""
+    def _entry(self, platform, key):
+        """Return the cached (expiry, hashes, titles) entry, or a transient status."""
         system = SYSTEMS[platform]
         now = time.monotonic()
         entry = self._data.get(system)
@@ -196,59 +219,178 @@ class Catalogue:
                     if now < self._retry.get(system, 0):
                         return {"status": "unavailable"}
                     try:
-                        entry = (now + 86400, self._download(system, key))
+                        entry = (now + 86400, *self._download(system, key))
                     except (OSError, ValueError, http.client.HTTPException):
                         self._retry[system] = time.monotonic() + 300
                         return {"status": "unavailable"}  # never log an exception containing the key
                     self._data[system] = entry
             finally:
                 lock.release()
+        return entry
+
+    def check(self, platform, key, digest):
+        """Return only the exact hash result, or an explicit transient status."""
+        entry = self._entry(platform, key)
+        if isinstance(entry, dict):
+            return entry
         hit = entry[1].get(digest)
         if hit is None:
             return {"status": "no_match"}
         return {"status": "available", "game_id": hit[0], "achievements": hit[1]}
 
+    def games_named(self, platform, key, name):
+        """Suggest sets whose title matches a file name; a suggestion, never evidence."""
+        entry = self._entry(platform, key)
+        if isinstance(entry, dict):
+            return entry
+        wanted = _title_key(name)
+        games = [{"game_id": game, "title": title} for game, title in entry[2].items()
+                 if wanted and _title_key(title) == wanted][:10]
+        return {"status": "available", "games": games} if games else {"status": "no_match"}
+
+    def releases(self, platform, key, game_id):
+        """List a set's supported releases, English first, cached for a day per set."""
+        entry = self._entry(platform, key)
+        if isinstance(entry, dict):
+            return entry
+        title = entry[2].get(game_id)
+        if title is None:
+            return {"status": "no_match"}
+        now = time.monotonic()
+        cached = self._releases.get(game_id)
+        if not cached or now >= cached[0]:
+            if not self._release_lock.acquire(blocking=False):
+                return {"status": "busy"}
+            try:
+                cached = self._releases.get(game_id)
+                if not cached or now >= cached[0]:
+                    if now < self._release_retry.get(game_id, 0):
+                        return {"status": "unavailable"}
+                    try:
+                        rows = _releases(_fetch(_HASHES_PATH, {"y": key, "i": game_id}, 1 << 20))
+                    except (OSError, ValueError, http.client.HTTPException):
+                        if len(self._release_retry) >= _RELEASE_CACHE:
+                            self._release_retry.clear()
+                        self._release_retry[game_id] = time.monotonic() + 300
+                        return {"status": "unavailable"}  # never log an exception containing the key
+                    while len(self._releases) >= _RELEASE_CACHE:
+                        self._releases.pop(next(iter(self._releases)))
+                    cached = self._releases[game_id] = (now + 86400, rows)
+            finally:
+                self._release_lock.release()
+        return {"status": "available", "game_id": game_id, "title": title,
+                "releases": [dict(row) for row in cached[1]]}
+
     @staticmethod
     def _download(system, key):
-        """Read only the fixed HTTPS catalogue, with redirect, timeout and size limits."""
-        data = bytearray()
-        deadline = time.monotonic() + 12
-        # The official endpoint takes its key in the query string, so do not
-        # send this through clients that log every URL when LOG_LEVEL=DEBUG.
-        # HTTPSConnection never follows redirects; keep debuglevel at zero.
-        connection = http.client.HTTPSConnection(_HOST, timeout=3)
-        try:
-            query = urlencode({"y": key, "i": system, "f": 1, "h": 1})
-            connection.request("GET", _PATH + "?" + query,
-                               headers={"User-Agent": "ROMarr (RetroAchievements availability)"})
-            with connection.getresponse() as response:
-                if response.status != 200:
-                    raise ValueError("Catalogue unavailable")
-                while True:
-                    if time.monotonic() > deadline:
-                        raise ValueError("Catalogue exceeds time budget")
-                    chunk = response.read1(32768)
-                    if not chunk:
-                        break
-                    if len(data) + len(chunk) > (16 << 20):
-                        raise ValueError("Catalogue exceeds size budget")
-                    data.extend(chunk)
-        finally:
-            connection.close()
-        rows = json.loads(data)
+        """Read the console catalogue: supported hashes and the titles of sets with achievements."""
+        rows = _fetch(_PATH, {"y": key, "i": system, "f": 1, "h": 1}, 16 << 20)
         if not isinstance(rows, list):
             raise ValueError("Invalid catalogue")
-        result = {}
+        result, titles = {}, {}
         for row in rows:
             if not isinstance(row, dict) or row.get("ConsoleID") != system:
                 continue
             game, count, hashes = row.get("ID"), row.get("NumAchievements"), row.get("Hashes")
             if type(game) is not int or game <= 0 or type(count) is not int or count <= 0:
                 continue
+            if isinstance(row.get("Title"), str) and row["Title"].strip():
+                titles[game] = row["Title"].strip()[:200]
             if isinstance(hashes, list):
                 for value in hashes:
                     if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{32}", value, re.ASCII):
                         result.setdefault(value.lower(), (game, count))
         if not result:
             raise ValueError("No valid catalogue hashes")
-        return result
+        return result, titles
+
+
+_HASHES_PATH = "/API/API_GetGameHashes.php"
+_RELEASE_CACHE = 256
+_GAME_LINK = re.compile(r"https?://(?:www\.)?retroachievements\.org/game/([1-9][0-9]{0,6})(?:[/?#]\S*)?"
+                        r"|([1-9][0-9]{0,6})", re.ASCII | re.IGNORECASE)
+_ENGLISH_REGIONS = {"usa", "europe", "world", "uk", "australia", "canada"}
+
+
+def _fetch(path, query, limit):
+    """GET one fixed RetroAchievements API path with redirect, timeout and size limits."""
+    data = bytearray()
+    deadline = time.monotonic() + 12
+    # The official endpoint takes its key in the query string, so do not
+    # send this through clients that log every URL when LOG_LEVEL=DEBUG.
+    # HTTPSConnection never follows redirects; keep debuglevel at zero.
+    connection = http.client.HTTPSConnection(_HOST, timeout=3)
+    try:
+        connection.request("GET", path + "?" + urlencode(query),
+                           headers={"User-Agent": "ROMarr (RetroAchievements availability)"})
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise ValueError("RetroAchievements API unavailable")
+            while True:
+                if time.monotonic() > deadline:
+                    raise ValueError("Response exceeds time budget")
+                chunk = response.read1(32768)
+                if not chunk:
+                    break
+                if len(data) + len(chunk) > limit:
+                    raise ValueError("Response exceeds size budget")
+                data.extend(chunk)
+    finally:
+        connection.close()
+    return json.loads(data)
+
+
+def game_reference(value):
+    """Return the set ID in a RetroAchievements game link or a bare ID, else None."""
+    found = _GAME_LINK.fullmatch(str(value or "").strip())
+    return int(found.group(1) or found.group(2)) if found else None
+
+
+def english(name):
+    """'explicit' for an En language tag, 'region' for an English-speaking region only."""
+    groups = [group.strip() for group in re.findall(r"\(([^()]*)\)", name)]
+    languages = [group for group in groups if re.fullmatch(r"[A-Z][a-z](?:[,+][A-Z][a-z])*", group)]
+    if languages:
+        return "explicit" if any("En" in re.split(r"[,+]", group) for group in languages) else ""
+    regions = {region.strip().lower() for group in groups for region in group.split(",")}
+    return "region" if regions & _ENGLISH_REGIONS else ""
+
+
+def _title_key(name):
+    """Fold a No-Intro file name or a set title to comparable words."""
+    stem = re.sub(r"\.[A-Za-z0-9]{1,4}$", "", str(name or ""))
+    stem = re.sub(r"\([^()]*\)|\[[^\[\]]*\]|~[^~]*~", " ", stem).strip()
+    stem = re.sub(r"^(.*), (The|A|An)\b", r"\2 \1", stem)
+    return " ".join(re.findall(r"[a-z0-9]+", stem.lower()))
+
+
+def _releases(payload):
+    """Keep well-formed supported releases, explicit English, then English regions, then others."""
+    rows = payload.get("Results") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("Invalid hash list")
+    result, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        digest, name = row.get("MD5"), row.get("Name")
+        if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-fA-F]{32}", digest, re.ASCII)
+                and isinstance(name, str) and name.strip()) or digest.lower() in seen:
+            continue
+        seen.add(digest.lower())
+        labels = row.get("Labels") if isinstance(row.get("Labels"), list) else []
+        patch = row.get("PatchUrl")
+        name = name.strip()[:255]
+        result.append({
+            "name": name,
+            "hash": digest.lower(),
+            "labels": [label for label in labels[:10]
+                       if isinstance(label, str) and re.fullmatch(r"[a-z0-9_-]{1,32}", label)],
+            "patch_url": patch if isinstance(patch, str) and len(patch) <= 500
+            and re.fullmatch(r"https://[^\s<>\"']+", patch) else "",
+            "english": english(name),
+        })
+    order = {"explicit": 0, "region": 1, "": 2}
+    # Within a tier, ordinary releases before tagged ones such as [MSU-1] or ~Hack~.
+    return tuple(sorted(result, key=lambda row: (order[row["english"]], row["name"][:1] in "[~",
+                                                 row["name"].lower())))

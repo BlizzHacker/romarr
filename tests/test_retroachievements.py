@@ -79,6 +79,19 @@ def test_snes_header(tmp_path):
     assert ra.rom_hash(copier, "snes", tmp_path) == _md5(data)
 
 
+def test_content_hash_matches_file_hash_for_patched_bytes(tmp_path):
+    """Bytes in memory hash like the same file, so a patch can be checked before writing."""
+    data = b"cd" * 4096
+    for raw, name in ((data, "clean.sfc"), (b"x" * 512 + data, "copier.SMC")):
+        (tmp_path / name).write_bytes(raw)
+        assert ra.content_hash(raw, "snes", name) == ra.rom_hash(tmp_path / name, "snes", tmp_path)
+        assert ra.content_hash(raw, "snes", name) == _md5(data)
+    assert ra.content_hash(data, "snes", "game.zip") is None
+    assert ra.content_hash(data, "nes", "game.sfc") is None
+    assert ra.content_hash(data, "psx", "game.bin") is None
+    assert ra.content_hash(b"x" * 512, "snes", "header-only.sfc") is None
+
+
 @pytest.mark.parametrize("fallback", [False, True])
 def test_ps1_iso(tmp_path, fallback):
     """The primary executable and filename determine the hash, not the whole disc."""
@@ -241,3 +254,193 @@ def test_exact_library_row_via_authenticated_http(tmp_path, monkeypatch):
 def obtained_key_not_in(value):
     """Confirm a fake credential is never serialized to the caller."""
     return "never-return-this-key" not in value
+
+
+def _fake_api(monkeypatch, hashes_payload, calls):
+    """Serve the console catalogue and one set's hash list by path."""
+    catalogue = [{"ID": 273, "ConsoleID": 3, "NumAchievements": 30, "Title": "Alien 3",
+                  "Hashes": ["09120ba8c0052997481117683b4e70db"]},
+                 {"ID": 900, "ConsoleID": 3, "NumAchievements": 0, "Title": "Empty Set",
+                  "Hashes": ["f" * 32]},
+                 {"ID": 2374, "ConsoleID": 3, "NumAchievements": 38,
+                  "Title": "The Legend of Zelda: A Link to the Past", "Hashes": ["e" * 32]}]
+
+    class Response(io.BytesIO):
+        status = 200
+        read1 = io.BytesIO.read
+
+    class Connection:
+        def __init__(self, host, timeout):
+            assert host == "retroachievements.org" and timeout == 3
+
+        def request(self, method, target, **kwargs):
+            self.path = urlsplit(target).path
+            calls.append((method, target))
+
+        def getresponse(self):
+            if self.path == "/API/API_GetGameList.php":
+                return Response(json.dumps(catalogue).encode())
+            if isinstance(hashes_payload, Exception):
+                raise hashes_payload
+            return Response(json.dumps(hashes_payload).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection", Connection)
+
+
+ALIEN_HASHES = {"Results": [
+    {"Name": "Alien 3 (USA) (Es) (v1.0) (MMM).sfc", "MD5": "7F027688341EB52B84C613D452781F2D",
+     "Labels": ["nointro", "rapatches"],
+     "PatchUrl": "https://github.com/RetroAchievements/RAPatches/raw/main/SNES/Translation/Spanish/273-Alien3.zip"},
+    {"Name": "Alien 3 (Europe).sfc", "MD5": "0f10ec520fbdbb009f97333b59ff8d49", "Labels": ["nointro"],
+     "PatchUrl": None},
+    {"Name": "Alien 3 (Japan) (En) (Fan).sfc", "MD5": "1" * 32, "Labels": ["Bad Label!"],
+     "PatchUrl": "javascript:alert(1)"},
+    {"Name": "Alien 3 (USA).sfc", "MD5": "09120ba8c0052997481117683b4e70db", "Labels": ["nointro"],
+     "PatchUrl": None},
+    {"Name": "[MSU-1] Alien 3 (USA) (Conn & PepilloPev).sfc", "MD5": "69b9d3dd018e52f17f10aa92b7c2fc51",
+     "Labels": ["nointro", "msu1"], "PatchUrl": None},
+    {"Name": "Not a hash.sfc", "MD5": "xyz", "Labels": []},
+    {"Name": "Duplicate.sfc", "MD5": "1" * 32, "Labels": []},
+]}
+
+
+def test_release_list_puts_explicit_english_first_and_is_cached(monkeypatch):
+    calls = []
+    _fake_api(monkeypatch, ALIEN_HASHES, calls)
+    cat = ra.Catalogue()
+    got = cat.releases("snes", "operator-key", 273)
+    assert got["status"] == "available" and got["game_id"] == 273 and got["title"] == "Alien 3"
+    assert [(r["name"], r["english"]) for r in got["releases"]] == [
+        ("Alien 3 (Japan) (En) (Fan).sfc", "explicit"),
+        ("Alien 3 (Europe).sfc", "region"),
+        ("Alien 3 (USA).sfc", "region"),
+        ("[MSU-1] Alien 3 (USA) (Conn & PepilloPev).sfc", "region"),
+        ("Alien 3 (USA) (Es) (v1.0) (MMM).sfc", ""),
+    ], "explicit English, then English regions (tagged hacks last), then other languages; "\
+       "malformed and duplicate rows dropped"
+    spanish = got["releases"][4]
+    assert spanish["hash"] == "7f027688341eb52b84c613d452781f2d", "hashes are normalized to lowercase"
+    assert spanish["patch_url"].startswith("https://github.com/RetroAchievements/RAPatches/")
+    fan = got["releases"][0]
+    assert fan["patch_url"] == "" and fan["labels"] == [], "unsafe links and labels are dropped"
+    got["releases"].clear()
+    assert len(cat.releases("snes", "operator-key", 273)["releases"]) == 5, "callers cannot change the cache"
+    paths = [urlsplit(target) for _, target in calls]
+    assert [uri.path for uri in paths] == ["/API/API_GetGameList.php", "/API/API_GetGameHashes.php"]
+    assert parse_qs(paths[1].query) == {"y": ["operator-key"], "i": ["273"]}, "only the set ID is sent"
+
+
+def test_release_list_needs_a_set_with_achievements(monkeypatch):
+    calls = []
+    _fake_api(monkeypatch, ALIEN_HASHES, calls)
+    cat = ra.Catalogue()
+    for game in (900, 12345):
+        assert cat.releases("snes", "operator-key", game) == {"status": "no_match"}
+    assert all("GetGameHashes" not in target for _, target in calls), "unknown sets are never queried"
+
+
+def test_release_list_failure_is_unavailable_backs_off_and_hides_the_key(monkeypatch):
+    calls = []
+    _fake_api(monkeypatch, OSError("https://retroachievements.org/?y=private-key"), calls)
+    cat = ra.Catalogue()
+    for _ in range(2):
+        assert cat.releases("snes", "private-key", 273) == {"status": "unavailable"}
+    assert sum("GetGameHashes" in target for _, target in calls) == 1, "a failure waits before retrying"
+
+
+def test_sets_are_suggested_by_title_only(monkeypatch):
+    _fake_api(monkeypatch, ALIEN_HASHES, [])
+    cat = ra.Catalogue()
+    assert cat.games_named("snes", "k", "Alien 3 (USA) (Rev 1).sfc") == {
+        "status": "available", "games": [{"game_id": 273, "title": "Alien 3"}]}
+    assert cat.games_named("snes", "k", "Legend of Zelda, The - A Link to the Past (USA).sfc")["games"] == [
+        {"game_id": 2374, "title": "The Legend of Zelda: A Link to the Past"}], "No-Intro article order"
+    for name in ("Alien 3 Redux (USA).sfc", "Empty Set (USA).sfc", "(USA).sfc"):
+        assert cat.games_named("snes", "k", name) == {"status": "no_match"}, name
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("2374", 2374), (" https://retroachievements.org/game/2374 ", 2374),
+    ("https://www.retroachievements.org/game/273/hashes", 273),
+    ("https://example.org/game/2374", None), ("0", None), ("12a", None), ("", None),
+])
+def test_game_reference(value, expected):
+    assert ra.game_reference(value) == expected
+
+
+def test_release_endpoint_via_authenticated_http(tmp_path, monkeypatch):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import requests
+
+    from romarr.app import ROMarr, make_handler
+
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    observed = []
+
+    def releases(_self, platform, key, game_id):
+        observed.append(("releases", platform, key, game_id))
+        return {"status": "available", "game_id": game_id, "title": "Alien 3", "releases": []}
+
+    def games_named(_self, platform, key, name):
+        observed.append(("named", platform, key, name))
+        return {"status": "no_match"}
+
+    monkeypatch.setattr(ra.Catalogue, "releases", releases)
+    monkeypatch.setattr(ra.Catalogue, "games_named", games_named)
+    services = {}
+    for label, extra in (("keyed", {"ROMARR_RETROACHIEVEMENTS_API_KEY": "never-return-this-key"}), ("plain", {})):
+        services[label] = ROMarr({"ROMARR_DATA": str(tmp_path / f"{label}.json"), "ROMARR_API_KEY": "romarr-http-check",
+                                  "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(tmp_path), **extra})
+    servers = {label: ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc)) for label, svc in services.items()}
+    threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers.values()]
+    for thread in threads:
+        thread.start()
+    url = {label: f"http://127.0.0.1:{s.server_port}/api/v1/retroachievements/releases" for label, s in servers.items()}
+    headers = {"X-Api-Key": "romarr-http-check"}
+
+    def ask(label, **params):
+        response = requests.get(url[label], params=params, headers=headers, timeout=2)
+        assert obtained_key_not_in(response.text)
+        return response.json()
+
+    try:
+        assert requests.get(url["keyed"], params={"platform": "snes", "game": "273"}, timeout=2).status_code == 401
+        assert ask("keyed", platform="snes", game="https://retroachievements.org/game/273")["title"] == "Alien 3"
+        assert ask("keyed", platform="snes", name="Alien 3 (USA).sfc") == {"status": "no_match"}
+        assert ask("keyed", platform="snes", game="https://example.org/game/273") == {"status": "invalid"}
+        assert ask("keyed", platform="snes") == {"status": "invalid"}
+        assert ask("keyed", platform="nes", game="273") == {"status": "unsupported"}
+        assert ask("plain", platform="snes", game="273") == {"status": "disabled"}
+        assert observed == [("releases", "snes", "never-return-this-key", 273),
+                            ("named", "snes", "never-return-this-key", "Alien 3 (USA).sfc")]
+    finally:
+        for server in servers.values():
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join(timeout=2)
+
+
+def test_the_release_picker_sets_names_as_text():
+    from romarr.ui import JS
+    start = JS.index("async function raChooseRelease(")
+    body = JS[start:JS.index("function gamePatchCard(", start)]
+    assert "innerHTML" not in body, "release names come from RetroAchievements"
+    assert "new Option(release.name+tag,release.hash)" in body
+    assert "input.value=release?release.hash:''" in body, "choosing a release only fills the field"
+    assert JS.count("raChooseRelease(") == 3, "the game page and Manual Import share the picker"
+
+
+def test_manual_import_explains_releases_made_with_a_patch():
+    from romarr.ui import JS
+    start = JS.index("async function raChooseRelease(")
+    picker = JS[start:JS.index("function gamePatchCard(", start)]
+    assert "if(options.patchNote){" in picker and "only matches a file that is already patched" in picker
+    assert "+(release.patch_url?' · patch':'')" in picker, "patch-made releases are marked in the list"
+    manual = JS[JS.index("RENDER.manualimport=async()=>{"):]
+    assert "{patchNote:true}" in manual[manual.index("const raPick=row.querySelector('.mi-ra-pick');"):][:500]
