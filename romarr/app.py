@@ -7992,6 +7992,58 @@ class ROMarr:
         finally:
             catalogue.hash_slots.release()
 
+    #: Release lists one revision scan may fetch from RetroAchievements. The
+    #: catalogue caches each for a day, so a later scan picks up the rest.
+    REVISION_RELEASE_LOOKUPS = 50
+
+    def revision_retroachievements(self, games) -> tuple[dict, dict]:
+        """What RetroAchievements says about each library file, for revision advice.
+
+        Per game id: whether the owned file's hash is supported, and, for an
+        unsupported file whose set the title names unambiguously, the set's
+        supported releases ranked by the criteria. Only files ROMarr can hash
+        are checked, through `retroachievements_check`. Returns the mapping and
+        a summary with what was skipped and why.
+        """
+        summary = {"status": "available", "skipped": 0, "deferred": 0}
+        key = getattr(self, "_ra_key", "")
+        if not key:
+            return {}, {"status": "disabled"}
+        settings = self.store.settings
+        out: dict[str, dict] = {}
+        lookups = 0
+        for g in games:
+            slug = self._slug_of(g)
+            if slug not in retroachievements.CARTRIDGES:
+                continue
+            found = self.retroachievements_check(slug, str(getattr(g, "id", "")),
+                                                 getattr(g, "source", ""), getattr(g, "library_id", ""))
+            status = found.get("status")
+            if status == "available":
+                out[str(g.id)] = {"supported": True, "releases": []}
+                continue
+            if status != "no_match":
+                summary["skipped"] += 1
+                continue
+            named = self._ra_catalogue.games_named(slug, key, str(getattr(g, "file_name", "") or g.name))
+            if named.get("status") != "available" or len(named["games"]) != 1:
+                continue
+            if lookups >= self.REVISION_RELEASE_LOOKUPS:
+                summary["deferred"] += 1
+                continue
+            lookups += 1
+            listed = self._ra_catalogue.releases(slug, key, named["games"][0]["game_id"])
+            if listed.get("status") != "available":
+                summary["skipped"] += 1
+                continue
+            kept, _ = retroachievements.rank_releases(
+                listed["releases"],
+                other_languages=settings.get("retroachievements_other_languages", True),
+                prefer=settings.get("retroachievements_prefer", "retail"),
+                tagged=settings.get("retroachievements_tagged_releases", True))
+            out[str(g.id)] = {"supported": False, "releases": [row["name"] for row in kept]}
+        return out, summary
+
     def retroachievements_releases(self, slug: str, game: str = "", name: str = "") -> dict:
         """Supported releases of one set, or sets whose title matches a file name.
 
@@ -20697,6 +20749,10 @@ def make_handler(service: ROMarr):
                     steam_appid=appid_q,
                 ))
             if route.path == "/api/v1/upgrades/revisions":
+                library_rows = list((getattr(service, "_library_cache", None) or (None,))[0] or [])
+                ra_support, ra_summary = (
+                    service.revision_retroachievements(library_rows)
+                    if (query.get("retroachievements") or [""])[0] in ("1", "true") else (None, None))
                 shelf_rows = [
                     {
                         "id": getattr(g, "id", ""),
@@ -20704,11 +20760,14 @@ def make_handler(service: ROMarr):
                         "file_name": getattr(g, "file_name", ""),
                         "platform": getattr(g, "platform", ""),
                     }
-                    for g in ((getattr(service, "_library_cache", None) or (None,))[0] or [])
+                    for g in library_rows
                 ]
                 started = time.monotonic()
                 try:
-                    report = scan_upgrade_candidates(shelf_rows)
+                    report = scan_upgrade_candidates(
+                        shelf_rows, **({"retroachievements": ra_support} if ra_support is not None else {}))
+                    if ra_summary is not None:
+                        report["retroachievements"] = ra_summary
                 except Exception:
                     log.warning("Health Revision Upgrades scan failed (%d ms)",
                                 int((time.monotonic() - started) * 1000))
@@ -20721,7 +20780,25 @@ def make_handler(service: ROMarr):
                 cand = (query.get("candidate") or [""])[0]
                 if not cur or not cand:
                     return self._json(400, {"ok": False, "error": "current and candidate query params are required"})
-                return self._json(200, compare_upgrade(cur, cand))
+                game = (query.get("game") or [""])[0]
+                if not game:
+                    return self._json(200, compare_upgrade(cur, cand))
+                # With a RetroAchievements set (ID or game page link), support decides.
+                chosen = resolve((query.get("platform") or [""])[0])
+                slug = chosen.slug if chosen is not None else ""
+                game_id = retroachievements.game_reference(game)
+                if slug not in retroachievements.CARTRIDGES or game_id is None:
+                    return self._json(400, {"ok": False, "error": "game needs a platform ROMarr can hash "
+                                                                  "and a RetroAchievements game ID or link"})
+                if not getattr(service, "_ra_key", ""):
+                    return self._json(200, {**compare_upgrade(cur, cand),
+                                            "retroachievements_status": "disabled"})
+                listed = service._ra_catalogue.releases(slug, service._ra_key, game_id)
+                if listed.get("status") != "available":
+                    return self._json(200, {**compare_upgrade(cur, cand),
+                                            "retroachievements_status": listed.get("status")})
+                return self._json(200, compare_upgrade(
+                    cur, cand, supported=[row["name"] for row in listed["releases"]]))
             if route.path == "/api/v1/doctor/scan":
                 raw_max = (query.get("max_files") or [""])[0].strip()
                 max_files = None

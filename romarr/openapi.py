@@ -717,8 +717,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
     "/api/v1/backlog/insights": ("GET", "Backlog completion stats, 6-month burn-down, play-time streak, and explainable recommended-next picks."),
     "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title; pass live=1 for cached ProtonDB tier and Steam Deck Verified status."),
-    "/api/v1/upgrades/revisions": ("GET", "Scan the library for ROM tier and revision upgrade opportunities (Beta/Proto -> Retail, Rev 1 -> Rev 2)."),
-    "/api/v1/upgrades/compare": ("GET", "Compare two ROM filenames to check whether a candidate is a strict quality or revision upgrade."),
+    "/api/v1/upgrades/revisions": ("GET", "Scan the library for ROM tier and revision upgrade opportunities (Beta/Proto -> Retail, Rev 1 -> Rev 2). With retroachievements=1 and the server's RetroAchievements key, a file RetroAchievements supports is kept and an unsupported one gets the supported release the criteria rank first as target_release."),
+    "/api/v1/upgrades/compare": ("GET", "Compare two ROM filenames to check whether a candidate is a strict quality or revision upgrade. With platform and game (a RetroAchievements game ID or link), RetroAchievements support decides: a supported release is never advised away."),
     "/api/v1/doctor/scan": ("GET", "Run a read-only Library Doctor health and storage savings audit (broken .cue sets, empty files, duplicates, CHD/RVZ savings)."),
     "/api/v1/hub/status": ("GET", "Whether ROM Hub is installed and reachable, plus connection status for the optional Discord bot."),
     "/api/v1/moonlight": ("GET", "The configured Moonlight host (Wolf, "

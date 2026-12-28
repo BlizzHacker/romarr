@@ -16994,7 +16994,7 @@ RENDER.health=async()=>{
       +(s.duplicate_reclaimable_bytes?'<p class="help health-result">Possible duplicate savings: ~'+esc(fmtBytes(s.duplicate_reclaimable_bytes))+'.</p>':'')
       +scannedMeta()+compressionPanel+broken+duplicates+empty+root;
   });
-  bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions','Revision Scan Failed',(out,u)=>{
+  bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions?retroachievements=1','Revision Scan Failed',(out,u)=>{
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
         ||!Number.isInteger(u.upgradeable_count)||u.upgradeable_count<0
         ||u.upgradeable_count>u.scanned||!Array.isArray(u.opportunities)
@@ -17007,12 +17007,16 @@ RENDER.health=async()=>{
     }
     const shown=u.opportunities.slice(0,25);
     const tierLabel=tier=>{const value=String(tier||'');return t(value?value[0].toUpperCase()+value.slice(1):'Unknown');};
-    const rows=shown.map(o=>`<li><div class="health-revision-game"><b>${esc(o.title)}</b><span>${esc(o.platform||'-')}</span></div><span class="health-revision-transition"><span class="pill queued">${esc(tierLabel(o.current_tier))}</span> → <span class="pill">${esc(t('Retail'))}</span></span></li>`).join('');
+    const rows=shown.map(o=>o.target_release
+      ?`<li><div class="health-revision-game"><b>${esc(o.title)}</b><span>${esc(o.platform||'-')}</span></div><span class="health-revision-transition"><span class="pill queued">${esc(o.current_revision||tierLabel(o.current_tier))}</span> → <span class="pill" title="${esc(t('Supported by RetroAchievements'))}">${esc(o.target_release)}</span></span></li>`
+      :`<li><div class="health-revision-game"><b>${esc(o.title)}</b><span>${esc(o.platform||'-')}</span></div><span class="health-revision-transition"><span class="pill queued">${esc(tierLabel(o.current_tier))}</span> → <span class="pill">${esc(t('Retail'))}</span></span></li>`).join('');
+    const ra=u.retroachievements&&u.retroachievements.status==='available'&&Number.isInteger(u.retroachievements_checked)
+      ?`<p class="help">${esc(t('RetroAchievements: {checked} files checked, {supported} supported.').replace('{checked}',()=>fmt(u.retroachievements_checked)).replace('{supported}',()=>fmt(u.retroachievements_supported||0)))}${u.retroachievements.deferred?' '+esc(t('Scan again for the rest.')):''}</p>`:'';
     const limit=u.upgradeable_count>shown.length?`<p class="help">${esc(t('Showing {shown} of {total} candidates.').replace('{shown}',()=>fmt(shown.length)).replace('{total}',()=>fmt(u.upgradeable_count)))}</p>`:'';
     out.innerHTML=`<div class="status-metrics revision-summary">
       <div><b>${esc(fmt(u.scanned))}</b><span>${esc(t('Games Checked'))}</span></div>
       <div><b${u.upgradeable_count>0?' style="color:var(--warn)"':''}>${esc(fmt(u.upgradeable_count))}</b><span>${esc(t('Potential Upgrades'))}</span></div>
-    </div>${scannedMeta()}${rows?`<ul class="health-revision-list">${rows}</ul>${limit}`:'<p class="help health-result">'+esc(t('No non-retail releases found in the scanned games.'))+'</p>'}`;
+    </div>${scannedMeta()}${ra}${rows?`<ul class="health-revision-list">${rows}</ul>${limit}`:'<p class="help health-result">'+esc(t(ra?'No upgrades found in the scanned games.':'No non-retail releases found in the scanned games.'))+'</p>'}`;
   });
   bindFixes();sync();
   const pending=state.pending;

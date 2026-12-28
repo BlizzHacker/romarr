@@ -100,6 +100,22 @@ release, so the download is kept for a retry. A file ROMarr cannot hash, such
 as a disc set while only SNES is supported, cannot meet a requirement and is
 refused.
 
+## Revision advice
+
+**Health → Revision Upgrades** normally recommends a newer revision by its
+name, so it prefers `Rev 1` over the original. With the server's key, the scan
+also checks each SNES file ROMarr can hash. A file RetroAchievements supports
+is not listed, because changing it would lose its achievements. An unsupported
+file whose set ROMarr can find by title is listed with a target: the supported
+release your criteria rank first, even when that is an older revision. One
+scan fetches up to 50 release lists, and the catalogue keeps each for a day, so
+scanning again covers the rest.
+
+The API does the same with `GET /api/v1/upgrades/revisions?retroachievements=1`.
+`GET /api/v1/upgrades/compare` takes `platform` and `game` (a set ID or game page
+link) to let support decide between two names. Without them, both endpoints
+answer as before.
+
 ## Replace a library file with a supported release
 
 `POST /api/v1/wanted/replacement` with `game`, `platform`, `file` and `hashes`
