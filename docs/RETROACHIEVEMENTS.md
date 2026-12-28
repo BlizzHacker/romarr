@@ -21,7 +21,7 @@ your cartridge games on releases RetroAchievements supports:
 - **Revision advice.** **Health → Revision Upgrades** never advises a
   supported release away. See [Revision advice](#revision-advice).
 
-**Release preferences**, under the switch, rank and filter the supported
+**Release Preferences**, under the switch, rank and filter the supported
 releases wherever ROMarr lists them. The import rule from earlier versions,
 `import_require_retroachievements`, is part of the switch: an install that had
 it on starts with the switch on, and setting either through the API sets both.
@@ -90,7 +90,7 @@ RetroAchievements has one, is shown beside it. ROMarr sends only the set ID and
 your key and caches each list for a day. Picking a release only fills in the
 field: the check below still decides.
 
-On the game page, **Download and apply this patch** fetches the chosen
+On the game page, **Download and Apply This Patch** fetches the chosen
 release's patch from RetroAchievements' patch repository on GitHub, then applies
 it as a patched variant. ROMarr follows links only inside
 `github.com/RetroAchievements/RAPatches`, limits the download to 32 MiB, and
@@ -173,7 +173,7 @@ imports go to, and a case's state is judged there. When the same file is also
 in another library, that copy is listed on the case but never repaired, even
 after the target library's copy is gone.
 
-**Repair with this release** approves the replacement with the selected
+**Repair With This Release** approves the replacement with the selected
 release, and picks the route itself (`POST /api/v1/repairs/repair` with the
 case's `key` and the release's `hash`):
 
@@ -195,7 +195,7 @@ case's `key` and the release's `hash`):
   expected and the old file to replace. A file the patch does not fit changes
   nothing.
 
-**Import the staged file** imports a file already on the server through
+**Import the Staged File** imports a file already on the server through
 Manual Import, with the release's hash expected.
 
 Each deletes the old file only after the new one has the exact hash, then asks

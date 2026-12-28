@@ -5343,7 +5343,7 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
           const go=document.createElement('button');
           go.type='button';
           go.className='btn';
-          go.textContent='Download and apply this patch';
+          go.textContent='Download and Apply This Patch';
           go.onclick=async()=>{
             if(!confirm('Download the patch for '+release.name+' from '+host+' and save a patched copy?\n\n'
               +'ROMarr saves it only if the result has RetroAchievements hash '+release.hash+'. The original is unchanged.'))return;
@@ -5372,7 +5372,7 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
     const go=document.createElement('button');
     go.type='button';
     go.className='btn ghost';
-    go.textContent='List releases';
+    go.textContent='List Releases';
     go.onclick=()=>link.value.trim()?showReleases(link.value.trim()):(message.textContent=problem('invalid'));
     box.replaceChildren(link,go,message);
   };
@@ -5896,21 +5896,21 @@ RENDER.repairs=async()=>{
       ${picks||'<p class="help">Your release criteria hide every supported release for this file.</p>'}
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
       ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
-        <button class="btn" data-repair-act="repair">Repair with this release</button>
+        <button class="btn" data-repair-act="repair">Repair With This Release</button>
         <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
-        <button class="btn ghost" data-repair-act="staged">Import the staged file</button></div>
+        <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
         <p class="help repair-result" role="status"></p>`:''}
       ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
   };
-  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair with this release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
+  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
       <span class="help" style="margin:0">${ra} ${handoff}</span></div>
     ${d.library_reading?'<p class="panel-note">ROMarr is still reading the library, so some cases may be missing. Reopen Repairs in a minute.</p>':''}
-    <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add cases from a RAChecker report (optional)</summary>
+    <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add Cases from a RAChecker Report (Optional)</summary>
       <p class="help">ROMarr finds cases by itself. A RAChecker handoff JSON can add files it reports, matched to the library by RetroAchievements hash.</p>
       <div class="row" style="gap:8px;flex-wrap:wrap">
-      <label class="btn ghost" style="cursor:pointer">Import a RAChecker handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
-      ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the handoff</button>':''}</div></details>
+      <label class="btn ghost" style="cursor:pointer">Import a RAChecker Handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
+      ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the Handoff</button>':''}</div></details>
     ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
   const send=async(url,body)=>{
     const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -12118,8 +12118,8 @@ RENDER.media=()=>settingsPage('Media Management',
      +'Per-library overrides live on the Libraries page.')
   +chk('import_require_verified','Refuse cartridge downloads that do not verify against a loaded DAT for their platform',SETTINGS.import_require_verified)
   +chk('retroachievements_compatibility','RetroAchievements compatibility',SETTINGS.retroachievements_compatibility)
-  +'<p class="dim">Keeps your cartridge games on releases RetroAchievements supports: a download is imported only if it is one (SNES, NES, Game Boy, Game Boy Color, Game Boy Advance, Master System, Game Gear, Genesis), Wanted &rarr; Repairs lists the library files it does not support with a one-click repair, and revision advice never advises a supported release away. Needs <code>ROMARR_RETROACHIEVEMENTS_API_KEY</code> in the server environment.</p>'
-  +'<details class="ra-criteria"><summary>Release preferences</summary>'
+  +'<p class="help">Imports only releases RetroAchievements supports on cartridge platforms, lists unsupported library files under Wanted &rarr; Repairs, and keeps revision advice from trading a supported release away. Needs the server&rsquo;s RetroAchievements Web API key.</p>'
+  +'<details class="ra-criteria"><summary>Release Preferences</summary>'
   +chk('retroachievements_other_languages','RetroAchievements releases: offer other languages after English ones',SETTINGS.retroachievements_other_languages)
   +sel('retroachievements_prefer','RetroAchievements releases: among English releases',
      [['retail','Prefer a retail release, then a patched one'],['patch','Prefer a patched release, then a retail one']],

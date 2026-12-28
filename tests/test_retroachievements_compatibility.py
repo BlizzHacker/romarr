@@ -61,4 +61,4 @@ def test_the_sidebar_shows_repairs_only_with_the_switch():
     assert 'id="nav-repairs" class="nav" href="#repairs" data-page="repairs" hidden' in off
     assert 'id="nav-repairs" class="nav" href="#repairs" data-page="repairs">' in on
     assert "syncRetroNav()" in ui.JS and "retroachievements_compatibility" in ui.JS
-    assert "Release preferences" in ui.JS, "the criteria sit under the switch"
+    assert "Release Preferences" in ui.JS, "the criteria sit under the switch"
