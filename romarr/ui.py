@@ -12851,12 +12851,15 @@ RENDER.indexers=async()=>{
   </div>
   ${(d.proxied||[]).length?`<div class="card"><h3>Via Prowlarr</h3>
     <p class="help">Managed in Prowlarr, shown here read-only. Add or remove
-      them there and they appear or disappear from this list.</p>
+      them there and they appear or disappear from this list. Searched says which
+      ones ROMarr searches: those enabled in Prowlarr, narrowed to the Prowlarr
+      Indexer IDs on the Prowlarr entry when it has some.</p>
     <table><thead><tr><th>Indexer</th><th>Protocol</th><th>Categories</th>
-      <th>Enabled</th></tr></thead><tbody>
+      <th>Enabled</th><th>Searched</th></tr></thead><tbody>
       ${d.proxied.map(i=>`<tr><td>${esc(i.name)}</td><td>${esc(i.protocol)}</td>
         <td style="color:var(--dim)">${esc((i.categories||[]).join(', ')||'—')}</td>
         <td><span class="dot ${i.enable?'up':'down'}"></span>${i.enable?'yes':'no'}</td>
+        <td><span class="dot ${i.searched?'up':'down'}"></span>${i.searched?'yes':'no'}</td>
         </tr>`).join('')}</tbody></table></div>`
     :(d.error?`<div class="card"><h3>Via Prowlarr</h3>
         <p class="help" style="color:var(--warn)">${esc(d.error)}</p></div>`:'')}`;
