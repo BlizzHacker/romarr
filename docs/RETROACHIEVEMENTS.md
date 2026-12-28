@@ -100,6 +100,26 @@ release, so the download is kept for a retry. A file ROMarr cannot hash, such
 as a disc set while only SNES is supported, cannot meet a requirement and is
 refused.
 
+## Replace a library file with a supported release
+
+`POST /api/v1/wanted/replacement` with `game`, `platform`, `file` and `hashes`
+(1 to 64) wants a game again even though it is already in the library, to
+replace one of its files. `file` is the absolute path of the file to replace,
+inside a library folder: a regular file, not a symlink or a folder. Add
+`"search": true` to search at once. Requesting a replacement deletes nothing.
+
+The request carries required hashes, so only a download with one of them is
+imported for it. After that import, and before ROMarr asks the library to
+rescan, the old file is deleted. History records `replaced`, or `failed` with
+the reason if the old file could not be deleted: it was gone, it lies in a
+different library from the import, or it is the file just imported. The new
+file is kept either way and the request is fulfilled.
+
+A download that fails the check is refused as above and the old file stays in
+place. Clearing the entry's required hashes cancels the replacement. Other
+imports of the same title, and the reconcile sweep, leave a replacement request
+on Wanted, because the file it replaces is in the library by design.
+
 If the hash differs, ROMarr imports or writes nothing and reports the hash it
 found. **Import anyway** does not override this check, because it answers a
 DAT verdict, not a choice of release. A successful result and its History

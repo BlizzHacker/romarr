@@ -81,6 +81,7 @@ from .play_time import PlayTime
 from .indexer_status import GrabPacer, IndexerStatus
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import folder_covers, retro_metadata, retroachievements, scrape_media
+from . import replacement  # a verified download replaces a library file
 from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
@@ -7583,6 +7584,41 @@ class ROMarr:
             result["search"] = self.request(game, platform.slug)
         return result
 
+    def _replacement_roots(self) -> list[Path]:
+        """The library folders a replaced file may lie in."""
+        return [self.library_root(cfg) for cfg, _ in self.game_libraries] or [Path(self.library)]
+
+    def request_replacement(self, game: str, platform_name: str, current_file: str,
+                            hashes, *, search: bool = False) -> tuple[int, dict]:
+        """Want a game already in the library again, to replace one of its files.
+
+        Only a download with one of the required RetroAchievements hashes is
+        imported for it; that import then deletes `current_file` and the
+        library is rescanned. A download that fails the check leaves the file
+        alone. See docs/RETROACHIEVEMENTS.md.
+        """
+        game = str(game or "").strip()
+        platform = resolve(str(platform_name or ""))
+        if not game or platform is None:
+            return 400, {"ok": False, "error": "game and platform are required"}
+        required = _required_hash_list(hashes)
+        if not required:
+            return 400, {"ok": False, "error": "hashes must be a list of 1 to 64 "
+                                               "32-character RetroAchievements hashes"}
+        try:
+            target = replacement.replacement_target(str(current_file or ""), self._replacement_roots())
+        except ValueError as err:
+            return 400, {"ok": False, "error": f"file: {err}"}
+        self.store.request_replacement(game, platform.slug, str(target), required)
+        self.store.record(Event(kind="wanted", game=game, platform=platform.slug,
+                                detail=f"replacement for {target}; required RetroAchievements "
+                                       f"hashes: {', '.join(required)}"))
+        result = {"ok": True, "game": game, "platform": platform.slug,
+                  "replaces": str(target), "required_hashes": required}
+        if search:
+            result["search"] = self.request(game, platform.slug)
+        return 200, result
+
     def _learn_alternative_titles(self, game: str, slug: str, *, wait: bool = False) -> None:
         """Ask IGDB, in the background, for a newly wanted game's other names (#744).
 
@@ -9256,7 +9292,7 @@ class ROMarr:
         if imported and not refused and friend_request:
             identities = _fulfil_identities("", outcomes) - {""}
             for wanted in list(self.store.wanted):
-                if wanted.platform != platform.slug or not any(
+                if wanted.platform != platform.slug or wanted.replaces or not any(
                         _titles_are_same(wanted.game, identity) for identity in identities):
                     continue
                 if platform.slug not in PACKAGE_PLATFORMS:
@@ -9639,7 +9675,8 @@ class ROMarr:
         self._save_reconcile_hashes()
         dropped: list[list[str]] = []
         for w in list(self.store.wanted):
-            if w.platform != platform_slug:
+            if w.platform != platform_slug or w.replaces:
+                # The file a replacement is for is in the library by design.
                 continue
             wanted_key = _title_key(w.game)
             if not wanted_key:
@@ -17252,6 +17289,32 @@ class ROMarr:
 
         return check
 
+    def _retire_replaced(self, queue_item, platform, outcomes, target_cfg, label: str) -> None:
+        """After a verified import for a replacement request, delete the file it replaces.
+
+        Runs only when the request still requires hashes, so the import passed
+        the hash check. The old file must lie in the library just imported
+        into and is never one of the files just imported. Recorded in History
+        either way; the request is fulfilled, since its download arrived.
+        """
+        game, slug = queue_item.game, platform.slug
+        old = self.store.replaces(game, slug)
+        if not old or not self.store.required_hashes(game, slug):
+            return
+        imported = [Path(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None)]
+        result = replacement.retire(Path(old), imported, [self.library_root(target_cfg)])
+        if result.ok:
+            self.store.record(Event(kind="replaced", game=game, platform=slug, library=label,
+                                    release=queue_item.release,
+                                    detail=f"{result.path} replaced by "
+                                           f"{', '.join(str(p) for p in imported)}"))
+        else:
+            log.warning("replacement for %s kept the old file: %s", game, result.detail)
+            self.store.record(Event(kind="failed", game=game, platform=slug, library=label,
+                                    release=queue_item.release,
+                                    detail=f"{result.path} {result.detail}"))
+        self.store.fulfil(game, slug)
+
     @staticmethod
     def _download_stamp(path: Path) -> tuple | None:
         """A cheap mark that changes when a finished download's files do.
@@ -18317,6 +18380,9 @@ class ROMarr:
             if all_ok:
                 kind = "romm_import" if isinstance(target_lib, Romm) else "import"
                 self.discord_bot.publish(kind, game_title, platform.slug)
+                if fulfils_base and queue_item is not None and queue_item.game:
+                    # Before the rescan, so the library sees the old file gone.
+                    self._retire_replaced(queue_item, platform, outcomes, target_cfg, label)
                 if self.store.settings.get("rescan_after_import", True):
                     self._rescan_library(target_lib, target_cfg, platform.slug,
                                          platform_folders=target_folders)
@@ -18343,7 +18409,8 @@ class ROMarr:
                                         status="available")
                 pending = self._pending_parts(queue_item, platform)
                 for w in (list(self.store.wanted) if fulfils_base else []):
-                    if w.platform != platform.slug:
+                    if w.platform != platform.slug or w.replaces:
+                        # A replacement request ends only with its own download.
                         continue
                     wanted_key = _title_key(w.game)
                     if not wanted_key:
@@ -18388,6 +18455,15 @@ class ROMarr:
 
 
 # -- HTTP ------------------------------------------------------------------
+
+def _required_hash_list(hashes) -> list[str] | None:
+    """1 to 64 RetroAchievements hashes, lowercased and deduplicated, or None."""
+    if (not isinstance(hashes, list) or not 1 <= len(hashes) <= 64
+            or not all(isinstance(h, str) and retroachievements.HASH.fullmatch(h.strip().lower())
+                       for h in hashes)):
+        return None
+    return list(dict.fromkeys(h.strip().lower() for h in hashes))
+
 
 def integration_view(row: SeerrRequest) -> dict:
     """One integration request as the external platform reads it."""
@@ -23438,14 +23514,17 @@ def make_handler(service: ROMarr):
                 hashes = body.get("hashes")
                 if not game or platform is None:
                     return self._json(400, {"error": "game and platform are required"})
-                if (not isinstance(hashes, list) or len(hashes) > 64
-                        or not all(isinstance(h, str) and retroachievements.HASH.fullmatch(h.strip().lower())
-                                   for h in hashes)):
+                cleaned = [] if hashes == [] else _required_hash_list(hashes)
+                if cleaned is None:
                     return self._json(400, {"error": "hashes must be a list of up to 64 "
                                                      "32-character RetroAchievements hashes"})
-                cleaned = list(dict.fromkeys(h.strip().lower() for h in hashes))
                 ok = service.store.set_required_hashes(game, platform.slug, cleaned)
                 return self._json(200 if ok else 404, {"ok": ok, "required_hashes": cleaned})
+            if route.path == "/api/v1/wanted/replacement":
+                code, result = service.request_replacement(
+                    body.get("game"), str(body.get("platform") or ""), body.get("file"),
+                    body.get("hashes"), search=bool(body.get("search")))
+                return self._json(code, result)
             if route.path == "/api/v1/wanted/preferred-group":
                 game = str(body.get("game") or "").strip()
                 platform = resolve(str(body.get("platform") or ""))

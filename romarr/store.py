@@ -162,6 +162,10 @@ class WantedItem:
     # imported (lowercase MD5). Empty means any release that passes the other
     # import rules. See docs/RETROACHIEVEMENTS.md.
     required_hashes: list[str] = field(default_factory=list)
+    # The library file (absolute path) a verified import for this request
+    # replaces. Set only together with required hashes; empty means the
+    # request adds a game. See docs/RETROACHIEVEMENTS.md.
+    replaces: str = ""
 
 
 @dataclass
@@ -1401,17 +1405,46 @@ class Store:
     def set_required_hashes(self, game: str, platform: str, hashes: list[str]) -> bool:
         """Accept only downloads with one of these RetroAchievements hashes; [] clears it.
 
-        False if the entry is not on Wanted.
+        False if the entry is not on Wanted. Clearing them also cancels a
+        replacement: a file is replaced only by a download that passed the
+        hash check.
         """
         with self._lock:
             for item in self.wanted:
                 if item.game.lower() == game.lower() and item.platform == platform:
                     item.required_hashes = list(hashes)
+                    if not hashes:
+                        item.replaces = ""
                     break
             else:
                 return False
         self.save()
         return True
+
+    def request_replacement(self, game: str, platform: str, replaces: str,
+                            hashes: list[str]) -> WantedItem:
+        """Want a game again to replace `replaces` with a download that has one of `hashes`.
+
+        Adds the Wanted entry if needed, and sets both in one save.
+        """
+        if not hashes or not replaces:
+            raise ValueError("a replacement needs the file and required hashes")
+        with self._lock:
+            item = next((w for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), None)
+            if item is None:
+                item = WantedItem(game=game, platform=platform)
+                self.wanted.append(item)
+            item.required_hashes = list(hashes)
+            item.replaces = str(replaces)
+        self.save()
+        return item
+
+    def replaces(self, game: str, platform: str) -> str:
+        """The library file a Wanted entry replaces, or ""."""
+        with self._lock:
+            return next((w.replaces for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), "")
 
     def required_hashes(self, game: str, platform: str) -> list[str]:
         """The RetroAchievements hashes a Wanted entry requires, or []."""
