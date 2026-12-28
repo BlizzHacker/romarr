@@ -15,7 +15,7 @@ import re
 import stat
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .file_reports import _PinnedLibrary
@@ -35,6 +35,9 @@ _MAX_SCAN_DIRECTORIES = 250000
 _MAX_SCAN_ENTRIES = 500000
 
 
+_NamedEntry = tuple[int, int, str, int, int]
+
+
 @dataclass
 class _InventoryBudget:
     """Bound directory traversal and descriptor work across the full scan."""
@@ -43,7 +46,8 @@ class _InventoryBudget:
     entries: int = _MAX_SCAN_ENTRIES
     descriptor_bytes: int = _MAX_DESCRIPTOR_TOTAL_BYTES
     references: int = _MAX_DESCRIPTOR_REFERENCES
-    scanned_entries: set[tuple[int, int, str, int, int]] | None = None
+    scanned_entries: set[_NamedEntry] | None = None
+    broken_cues_seen: set[tuple[_NamedEntry, tuple[str, ...]]] = field(default_factory=set)
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -340,13 +344,15 @@ def _health_score(broken: int, empty: int, duplicates: int, savings: int) -> int
 _DuplicateUnits = dict[tuple[str, str], dict[str, tuple[str, int]]]
 
 
-def _duplicate_findings(by_platform_title: _DuplicateUnits) -> tuple[list[dict], int]:
+def _duplicate_findings(by_platform_title: _DuplicateUnits) -> tuple[list[dict], int, int]:
     """Report duplicate game units only after their entire library has been scanned."""
     duplicate_groups: list[dict] = []
+    duplicate_group_count = 0
     duplicate_reclaim_bytes = 0
     for (plat, bt), units in by_platform_title.items():
         entries = list(units.values())
         if len(entries) > 1:
+            duplicate_group_count += 1
             entries_sorted = sorted(entries, key=lambda x: x[1], reverse=True)
             reclaim = sum(sz for _, sz in entries_sorted[1:])
             duplicate_reclaim_bytes += reclaim
@@ -358,7 +364,7 @@ def _duplicate_findings(by_platform_title: _DuplicateUnits) -> tuple[list[dict],
                     "files": [p for p, _ in entries_sorted],
                     "reclaimable_bytes": reclaim,
                 })
-    return duplicate_groups, duplicate_reclaim_bytes
+    return duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes
 
 
 def scan_library_health(
@@ -370,6 +376,7 @@ def scan_library_health(
     exclude_roots: frozenset[Path] = frozenset(),
     classification_base: Path | None = None,
     duplicate_units: _DuplicateUnits | None = None,
+    track_scope: tuple[Path, tuple[int, int]] | None = None,
     expected_identity: tuple[int, int] | None = None,
 ) -> dict:
     """Audit a local folder without modifying its files."""
@@ -382,6 +389,7 @@ def scan_library_health(
     limit = configured_max_files(max_files)
     budget = inventory_budget if inventory_budget is not None else _InventoryBudget()
     classification_base = classification_base or base
+    track_base, track_identity = track_scope or (base, identity)
     partial = False
     def incomplete(error=None):
         """Marks the scan as incomplete and invokes the error callback if provided."""
@@ -420,7 +428,7 @@ def scan_library_health(
         descriptors = []
         children = []
         directory_ids: list[tuple[int, int]] = []
-        selected_keys: set[tuple[int, int, str, int, int]] = set()
+        selected_keys: set[_NamedEntry] = set()
         try:
             listing = (_scoped_scandir(base, cur_dir, identity)
                        if budget.scanned_entries is None else
@@ -462,14 +470,14 @@ def scan_library_health(
                                 # A shared descriptor still needs resolution in this
                                 # view, even though its bytes were already counted.
                                 if Path(entry.name).suffix.lower() in parsers:
-                                    descriptors.append((entry.name, info))
+                                    descriptors.append((entry.name, info, entry_key))
                                 continue
                         if total_files + len(selected) >= limit:
                             truncated = True
                             break
                         selected.append((entry.name, info))
                         if Path(entry.name).suffix.lower() in parsers:
-                            descriptors.append((entry.name, info))
+                            descriptors.append((entry.name, info, entry_key))
                         if entry_key is not None:
                             selected_keys.add(entry_key)
         except (OSError, ValueError) as exc:
@@ -482,7 +490,7 @@ def scan_library_health(
         pending.extend(sorted(children, reverse=True))
 
         owned_tracks = set()
-        for name, info in descriptors:
+        for name, info, entry_key in descriptors:
             path = cur_dir / name
             suffix = path.suffix.lower()
             allowance = min(_MAX_DESCRIPTOR_BYTES, budget.descriptor_bytes)
@@ -490,6 +498,16 @@ def scan_library_health(
                 incomplete()
                 continue
             try:
+                # A child scan reads the descriptor through its own pinned root,
+                # but an enclosing configured library may contain referenced tracks.
+                # Verify that both pins expose the same child and descriptor before
+                # using the wider (still configured) scope.
+                if track_base != base:
+                    child = _scoped_stat(track_base, base, track_identity)
+                    scoped = _scoped_stat(track_base, path, track_identity)
+                    if (_linked(child) or (child.st_dev, child.st_ino) != identity
+                            or _linked(scoped) or not os.path.samestat(scoped, info)):
+                        raise ValueError("Descriptor scope changed.")
                 data = _read_inventory_descriptor(base, path, info, identity, allowance)
                 budget.descriptor_bytes -= len(data)
             except (OSError, ValueError) as exc:
@@ -506,7 +524,8 @@ def scan_library_health(
             missing = [] if suffix == ".cue" else None
             for ref in refs:
                 before = len(missing) if missing is not None else 0
-                target = _contained_track(base, cur_dir, ref, identity, missing=missing, budget=budget)
+                target = _contained_track(track_base, cur_dir, ref, track_identity,
+                                          missing=missing, budget=budget)
                 if target is None:
                     if missing is None or len(missing) == before:
                         incomplete()
@@ -515,7 +534,7 @@ def scan_library_health(
                 if missing is None:
                     continue
                 try:
-                    target_info = _scoped_stat(base, target, identity)
+                    target_info = _scoped_stat(track_base, target, track_identity)
                     if _linked(target_info):
                         incomplete()
                     elif not stat.S_ISREG(target_info.st_mode):
@@ -525,6 +544,11 @@ def scan_library_health(
                 except (OSError, ValueError) as exc:
                     incomplete(exc)
             if missing and info.st_size:
+                if entry_key is not None:
+                    finding_key = (entry_key, tuple(missing))
+                    if finding_key in budget.broken_cues_seen:
+                        continue
+                    budget.broken_cues_seen.add(finding_key)
                 broken_cues.append({"cue": str(path.relative_to(base)), "missing_tracks": missing})
 
         for fname, st in selected:
@@ -588,12 +612,12 @@ def scan_library_health(
 
     # Configured roots sharing a classification base are summarized together
     # after all their disjoint scan portions have contributed their game units.
-    duplicate_groups, duplicate_reclaim_bytes = (
-        _duplicate_findings(by_platform_title) if duplicate_units is None else ([], 0)
+    duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes = (
+        _duplicate_findings(by_platform_title) if duplicate_units is None else ([], 0, 0)
     )
 
     # Compute transparent 0-100 health score
-    score = _health_score(len(broken_cues), len(empty_files), len(duplicate_groups),
+    score = _health_score(len(broken_cues), len(empty_files), duplicate_group_count,
                           estimated_savings_bytes)
 
     return {
@@ -608,7 +632,7 @@ def scan_library_health(
         "summary": {
             "broken_cues": len(broken_cues),
             "empty_files": len(empty_files),
-            "duplicate_groups": len(duplicate_groups),
+            "duplicate_groups": duplicate_group_count,
             "duplicate_reclaimable_bytes": duplicate_reclaim_bytes,
             "compressible_disc_count": compressible_disc_count,
             "compressible_bytes": compressible_bytes,
@@ -665,6 +689,7 @@ def scan_configured_libraries(
                                      on_walk_error=on_walk_error, inventory_budget=budget,
                                      exclude_roots=children, classification_base=classification_base,
                                      duplicate_units=units_by_library.setdefault(classification_base, {}),
+                                     track_scope=(classification_base, selected[classification_base]),
                                      expected_identity=identity)
         if not report["ok"]:
             coverage.append({"path": str(root), "ok": False, "coverage_complete": False,
@@ -695,8 +720,8 @@ def scan_configured_libraries(
         discs.extend({**row, "path": str(root / row["path"])}
                      for row in report["compressible_discs"][:200 - len(discs)])
     for units in units_by_library.values():
-        groups, reclaim = _duplicate_findings(units)
-        summary["duplicate_groups"] += len(groups)
+        groups, count, reclaim = _duplicate_findings(units)
+        summary["duplicate_groups"] += count
         summary["duplicate_reclaimable_bytes"] += reclaim
         duplicates.extend(groups[:200 - len(duplicates)])
     return {

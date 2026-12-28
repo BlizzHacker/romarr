@@ -390,3 +390,74 @@ def test_configured_doctor_keeps_duplicate_groups_across_nested_roots(tmp_path):
             str(first.resolve()), str(second.resolve()),
         }
         assert report["health_score"] == baseline["health_score"]
+
+
+def test_doctor_counts_all_duplicate_groups_before_display_cap(tmp_path):
+    """The summary and savings describe all groups, not just the display prefix."""
+    root = tmp_path / "library"
+    platform = root / "nes"
+    platform.mkdir(parents=True)
+    for i in range(201):
+        for region in ("USA", "Europe"):
+            (platform / f"Game {i} ({region}).nes").write_bytes(b"xx")
+    for result in (scan_library_health(root), scan_configured_libraries([root, platform])):
+        assert result["coverage_complete"]
+        assert result["summary"]["duplicate_groups"] == 201
+        assert result["summary"]["duplicate_reclaimable_bytes"] == 402
+        assert len(result["duplicate_groups"]) == 200
+
+
+def test_doctor_deduplicates_identical_broken_cues_across_views(tmp_path, monkeypatch):
+    """Repeated named descriptors with identical missing tracks count once."""
+    import os
+
+    from romarr import library_doctor
+
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    cue = first / "Game.cue"
+    cue.write_text('FILE "missing.bin" BINARY\n', encoding="utf-8")
+    os.link(cue, second / "Game.cue")
+    first_path, first_identity = library_doctor._verified_root(first)
+    second_path = second.resolve()
+    real_scandir = library_doctor._scoped_scandir
+
+    def alias_scandir(base, path, identity, **kwargs):
+        """Expose the same named descriptor through a second view."""
+        if path == second_path:
+            return real_scandir(first_path, first_path, first_identity, **kwargs)
+        return real_scandir(base, path, identity, **kwargs)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", alias_scandir)
+    for roots in ([first, second], [second, first]):
+        report = scan_configured_libraries(roots)
+        assert report["coverage_complete"] and report["total_files"] == 1
+        assert report["summary"]["broken_cues"] == 1
+        assert report["health_score"] == 90
+        assert report["broken_cues"][0]["missing_tracks"] == ["missing.bin"]
+
+
+def test_doctor_nested_root_preserves_enclosing_descriptor_scope(tmp_path):
+    """A configured child can reference tracks within its verified parent library."""
+    library = tmp_path / "library"
+    disc = library / "psx" / "disc"
+    disc.mkdir(parents=True)
+    cue = disc / "Game.cue"
+    cue.write_text('FILE "../track.bin" BINARY\n', encoding="utf-8")
+    for roots in ([library, disc], [disc, library]):
+        result = scan_configured_libraries(roots)
+        assert result["coverage_complete"]
+        assert result["broken_cues"] == [{
+            "cue": str(cue.resolve()), "missing_tracks": ["../track.bin"],
+        }]
+    (disc.parent / "track.bin").write_bytes(b"track")
+    for roots in ([library, disc], [disc, library]):
+        result = scan_configured_libraries(roots)
+        assert result["coverage_complete"]
+        assert result["summary"]["broken_cues"] == 0
+    cue.write_text('FILE "../../../outside.bin" BINARY\n', encoding="utf-8")
+    (tmp_path / "outside.bin").write_bytes(b"outside")
+    result = scan_configured_libraries([library, disc])
+    assert not result["coverage_complete"]
+    assert result["summary"]["broken_cues"] == 0
