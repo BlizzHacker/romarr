@@ -175,6 +175,15 @@ def flags_in(name: str) -> set[str]:
     return flags
 
 
+def game_flags(game: Game) -> set[str]:
+    """Categories declared by a DAT game name or any of its ROM filenames (#842)."""
+    flags = flags_in(game.name)
+    for rom in getattr(game, "roms", ()) or ():
+        if rom.name:
+            flags |= flags_in(rom.name)
+    return flags
+
+
 #: What to do with an English fan translation in a 1G1R set. The whole point
 #: of the split from `hack`: a Japan-only game's translation is often the
 #: only way to actually play it, so "exclude everything that is not the
@@ -231,9 +240,9 @@ class Policy:
     def uses_translations(self) -> bool:
         return self.translation_policy in ("fill", "prefer", "keep_both")
 
-    def wants(self, name: str) -> tuple[bool, str]:
+    def wants(self, target: str | Game) -> tuple[bool, str]:
         """Whether this title belongs in the set, and why not if it does not."""
-        got = flags_in(name) & self.exclude
+        got = (game_flags(target) if isinstance(target, Game) else flags_in(target)) & self.exclude
         # A translation the policy actively uses is not "excluded" -- the
         # planner decides per group whether to take it, below.
         if self.uses_translations:
@@ -502,7 +511,7 @@ def _plan_language_group(
     """Resolve one 1G1R group when `policy.preferred_languages` is active."""
     strict = policy.region_mode == "strict"
     wanted_real = [g for g in members
-                   if policy.wants(g.name)[0] and not is_translation(g.name)]
+                   if policy.wants(g)[0] and not is_translation(g.name)]
     trans_members = (
         [g for g in members if _region_rank(g.name, order) < len(order)]
         if strict else members
@@ -671,7 +680,7 @@ def _use_owned_sibling(
     owned = [(ranks[present[g.name]], g.name) for g in members
              if g.name != row.name and present.get(g.name) in ranks
              and not is_translation(g.name)
-             and policy.wants(g.name)[0]
+             and policy.wants(g)[0]
              and _region_rank(g.name, order) <= best
              and language_ok(g)]
     if not owned:
@@ -718,12 +727,12 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
             winner = next((g for g in members if g.name in chosen), None)
             if winner is None:
                 continue
-            wanted, _ = policy.wants(winner.name)
+            wanted, _ = policy.wants(winner)
             if not wanted:
                 # The chosen dump is excluded, but a sibling may not be -- a
                 # set that excludes prototypes should still contain the game
                 # when a real release exists.
-                alternatives = [g for g in members if policy.wants(g.name)[0]]
+                alternatives = [g for g in members if policy.wants(g)[0]]
                 if not alternatives:
                     plan.excluded += 1
                     continue
@@ -804,7 +813,7 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
             ))
         else:
             for game in sorted(members, key=lambda g: g.name):
-                wanted, why = policy.wants(game.name)
+                wanted, why = policy.wants(game)
                 if not wanted:
                     plan.excluded += 1
                     continue

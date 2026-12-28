@@ -532,8 +532,9 @@ class _Multipart:
 
     def __init__(self, name: str, path: str, size: int, boundary: str):
         self.boundary = boundary
+        # Multipart body headers are UTF-8 (RomM's streaming_form_data decodes strictly as UTF-8, #844).
         self.head = (f'--{self.boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{name}"\r\n'
-                     f'Content-Type: application/octet-stream\r\n\r\n').encode("latin-1")
+                     f'Content-Type: application/octet-stream\r\n\r\n').encode("utf-8")
         self.tail = f"\r\n--{self.boundary}--\r\n".encode()
         self.path, self.size = path, size
         self._source = _open_source(Path(path).parent, Path(path).name)
