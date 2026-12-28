@@ -150,6 +150,12 @@ case's `key` and the release's `hash`):
   release's exact hash, under the release's name. The base itself is not
   filed. A patch that cannot be fetched keeps the download for a retry; a base
   no listed patch fits is refused as the release's fault.
+- **A patched release with no base known at all**, such as a fix patch made
+  for the very release you have, is built from the case's own file. ROMarr
+  reads its ROM (loose, or the only ROM in its zip), applies the listed patch,
+  and imports the output through Manual Import with the release's hash
+  expected and the old file to replace. A file the patch does not fit changes
+  nothing.
 
 **Import the staged file** imports a file already on the server through
 Manual Import, with the release's hash expected.
@@ -164,9 +170,21 @@ A replacement's search never takes a release named like the file it replaces,
 such as `Alien 3 (USA) (Rev 1).zip` for that same file: it could only be
 refused as already in the library. Releases named like the wanted release, or
 its clean base, are tried before the others. Names are compared without their
-suffix, case or punctuation, so `Alien.3.USA` matches `Alien 3 (USA).sfc`.
+suffix, case, punctuation, or a bracketed platform tag, so `Alien.3.USA` matches
+`Alien 3 (USA).sfc` and `Alien 3 (USA) (SNES)` is the same release.
+Releases are tried first when they name the wanted one in either No-Intro's
+convention or the older GoodTools one: `Final Fantasy Tactics Advance (E) (M5)`
+for `(Europe) (En,Fr,De,Es,It)`, `(U) [!]` for `(USA)`, `(UE)` for `(USA,
+Europe)`. Revisions, other tags, and flags such as `[b1]` or `[T+Ger]` must still
+agree.
+A named release's own title also counts as the game's, so `Dragon Quest VI -
+Maboroshi no Daichi (Japan)` is found for **Dragon Quest VI**; it still meets
+the same title rules, and the hash check decides what is imported.
 A search that finds nothing usable says how many results were the file being
 replaced, and how many are on the blocklist.
+A download the import refuses as already in the library, by name or by content
+(such as `(USA, Australia)` for the same dump as `(USA)`), is blocklisted for a
+replacement, so its next search does not fetch the same file again.
 
 A download refused only for its hash, because the request wanted another one,
 is blocklisted with that hash (`refused_hash`). When a later replacement for

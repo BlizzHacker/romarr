@@ -8,6 +8,7 @@ from romarr.store import Event
 from tests.test_repairs_single_action import (_release, history, md5, patching, picker,  # noqa: F401 - fixtures
                                               sweep)
 from tests.test_rom_patches import SNES_BASE, SNES_TARGET
+from tests.test_repairs_app import library  # noqa: F401 - fixture
 
 
 # -- blocklist ---------------------------------------------------------------
@@ -145,3 +146,79 @@ def test_a_verified_replacement_remembers_the_file_it_retired(patching):
     sweep(svc, tmp, "Clock Tower", "Clock Tower (Japan).sfc", SNES_BASE)
     assert not old.exists()
     assert [i["path"] for i in svc.store.list_items("retired_files")] == [str(old)]
+
+
+# -- a named release under its own title ---------------------------------------
+
+def test_a_replacement_takes_a_named_release_under_its_own_title(picker):
+    svc, old, grabbed, monkeypatch = picker
+    base = "Dragon Quest VI - Maboroshi no Daichi (Japan)"
+    svc.store.request_replacement("Dragon Quest VI", "snes", str(old), [md5(b"en")],
+                                  names=[base + ".sfc"], bases=[md5(b"jp")])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [
+        _release("Dragon Quest VII Fragments Of The Forgotten Past USA 3DS"), _release(base + ".zip")])
+    assert svc.request("Dragon Quest VI", "snes")["ok"], history(svc, "failed")
+    assert grabbed == [base + ".zip"], "the named base, not a sequel"
+
+
+def test_an_ordinary_request_still_wants_the_game_title(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.want("Dragon Quest VI", "snes")
+    monkeypatch.setattr(svc, "_search_releases",
+                        lambda g, p: [_release("Dragon Quest VI - Maboroshi no Daichi (Japan).zip")])
+    assert not svc.request("Dragon Quest VI", "snes")["ok"] and grabbed == []
+
+
+# -- a fix patch for the file the library holds ---------------------------------
+
+def test_a_release_tagged_with_its_platform_is_still_the_file_being_replaced(picker):
+    svc, old, grabbed, monkeypatch = picker
+    svc.store.request_replacement("Alien 3", "snes", str(old), [md5(b"usa")], names=["Alien 3 (USA).sfc"])
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: [_release("Alien 3 (USA) (Rev 1) (SNES)")])
+    out = svc.request("Alien 3", "snes")
+    assert not out["ok"] and grabbed == [] and "1 is the file being replaced" in out["error"], out
+
+
+FIXED = bytes(reversed(range(256))) * 31 + bytes(256)
+
+
+@pytest.fixture
+def fix_patch(library, monkeypatch):
+    """Alien 3's only supported release is a fix patch made for the Rev 1 the library holds."""
+    from romarr import retroachievements as ra
+    from tests.test_repairs_app import REV1, release
+    from tests.test_rom_patches import ups
+    svc, root, rev1, base, old_ct = library
+    url = "https://github.com/RetroAchievements/RAPatches/raw/main/SNES/Fix/273-Fix.zip"
+    monkeypatch.setattr(ra.Catalogue, "releases", lambda _s, p, k, gid: {
+        "status": "available", "game_id": gid, "title": "Alien 3",
+        "releases": [release("Alien 3 (USA) (Rev 1) (Fix) (Someone)", FIXED, patch_url=url)]})
+    monkeypatch.setattr(ra.Catalogue, "patch_for", lambda _s, p, k, d: {
+        "status": "available", "game_id": 273, "name": "Alien 3 (USA) (Rev 1) (Fix) (Someone).sfc", "url": url})
+    patches = [("Fix.ups", ups(REV1, FIXED))]
+    monkeypatch.setattr(ra, "fetch_patches", lambda *a: list(patches))
+    svc._rescan_library = lambda *a, **k: None
+    case = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    assert case["candidates"][0]["bases"] == [], "RetroAchievements lists no base"
+    return svc, root, rev1, case, patches
+
+
+def test_a_fix_patch_is_applied_to_the_file_the_library_holds(fix_patch):
+    svc, root, rev1, case, patches = fix_patch
+    code, out = svc.repair_case(case["key"], md5(FIXED))
+    assert code == 200 and out["action"] == "patch-current", out
+    built = root / "snes" / "Alien 3 (USA) (Rev 1) (Fix) (Someone).sfc"
+    assert built.read_bytes() == FIXED, "filed under the release's name with the exact bytes"
+    assert not rev1.exists(), "the old file is retired after the verified import"
+    assert list((svc.store.path.parent / "cache" / "repair-staging").iterdir()) == [], "nothing left staged"
+    assert any(e["kind"] == "patched" and "Your file Alien 3 (USA) (Rev 1).zip" in e["detail"]
+               for e in svc.store.history(50))
+
+
+def test_a_fix_patch_that_does_not_fit_changes_nothing(fix_patch):
+    from tests.test_rom_patches import ups
+    svc, root, rev1, case, patches = fix_patch
+    patches[:] = [("Fix.ups", ups(b"\x07" * len(FIXED), FIXED))]
+    code, out = svc.repair_case(case["key"], md5(FIXED))
+    assert code == 400 and "does not fit your file" in out["error"], out
+    assert rev1.exists() and not list((root / "snes").glob("*Fix*"))

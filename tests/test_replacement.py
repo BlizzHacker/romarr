@@ -132,3 +132,46 @@ def test_a_custom_title_reader_and_no_replaced_file():
     rows = [{"name": "Star Fox (USA).zip"}, {"name": "Star Fox (USA) (Rev 2).zip"}]
     named, kept = prefer_releases(rows, replaced="", names=["Star Fox (USA).sfc"], title=lambda r: r["name"])
     assert kept == rows and named == [rows[0]]
+
+
+def test_release_titles_drop_tags_and_suffixes():
+    from romarr.replacement import release_titles
+    assert release_titles([
+        "Dragon Quest VI - Maboroshi no Daichi (Japan).sfc",
+        "Dragon Quest VI - Maboroshi no Daichi (Japan) (En) (NoPrgress) (0.90.2).sfc",
+        "Alien 3 [b].zip", "", "(Japan).sfc",
+    ]) == ["Dragon Quest VI - Maboroshi no Daichi", "Alien 3"]
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("Final Fantasy Tactics Advance (E) (M5)", "Final Fantasy Tactics Advance (Europe) (En,Fr,De,Es,It).gba", True),
+    ("Alien 3 (U) [!]", "Alien 3 (USA)", True),
+    ("Banjo-Kazooie - Grunty's Revenge (UE) [!]", "Banjo Kazooie - Grunty's Revenge (USA, Europe)", True),
+    ("Puyo Pop (Europe) (En,Ja)", "Puyo Pop (E)", True),
+    ("Pokemon (W)", "Pokemon (World)", True),
+    ("Parodius Da! (J)", "Parodius Da! (Japan).zip", True),
+    ("Final Fantasy Tactics Advance (E) (M3)", "Final Fantasy Tactics Advance (Europe) (En,Fr,De,Es,It)", False),
+    ("Alien 3 (U) [b1]", "Alien 3 (USA)", False),
+    ("Alien 3 (USA) (Rev 1)", "Alien 3 (USA)", False),
+    ("Alien 3 (E)", "Alien 3 (USA)", False),
+    ("Alien 3 (Europe) (En,Fr)", "Alien 3 (Europe) (En,Fr,De)", False),
+    ("Klonoa - Empire of Dreams (E) [T+Ger]", "Klonoa - Empire of Dreams (Europe)", False),
+    ("", "", False),
+])
+def test_same_release_reads_no_intro_and_goodtools_names(a, b, same):
+    from romarr.replacement import same_release
+    assert same_release(a, b) is same and same_release(b, a) is same
+
+
+def test_a_goodtools_name_for_the_wanted_release_is_tried_first():
+    rows = ["Final Fantasy Tactics Advance (USA, Australia)", "Final Fantasy Tactics Advance (E) (M5)"]
+    named, kept = prefer_releases(rows, replaced="/x/Final Fantasy Tactics Advance (USA).zip",
+                                  names=["Final Fantasy Tactics Advance (Europe) (En,Fr,De,Es,It).gba"],
+                                  title=lambda r: r)
+    assert named == ["Final Fantasy Tactics Advance (E) (M5)"] and kept == rows
+
+
+def test_the_same_file_rule_stays_exact():
+    rows = ["Alien 3 (Europe) (En,Fr,De)"]
+    named, kept = prefer_releases(rows, replaced="/x/Alien 3 (Europe) (En,Fr).zip", names=[], title=lambda r: r)
+    assert kept == rows, "another dump of the same region is not the file being replaced"

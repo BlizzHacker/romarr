@@ -166,6 +166,31 @@ def _zip_hash(path, platform):
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError):
         return None
 
+def rom_bytes(path, platform, limit):
+    """The cartridge ROM a library file holds, as (name, bytes), or None.
+
+    The file itself, or the only ROM in a zip, by the rules `rom_hash` uses.
+    Nothing over `limit` bytes is read.
+    """
+    try:
+        path = Path(path)
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as archive:
+                roms = [info for info in archive.infolist()
+                        if not info.is_dir() and Path(info.filename).suffix.lower() in FORMATS.get(platform, ())]
+                if len(roms) != 1 or roms[0].flag_bits & 0x1 or not 0 < roms[0].file_size <= limit:
+                    return None
+                with archive.open(roms[0]) as member:
+                    data = member.read(limit + 1)
+                if len(data) != roms[0].file_size:
+                    return None
+                return Path(roms[0].filename).name, data
+        if path.suffix.lower() not in FORMATS.get(platform, ()) or not 0 < path.stat().st_size <= limit:
+            return None
+        return path.name, path.read_bytes()
+    except (OSError, zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError):
+        return None
+
 def hashes_loose(platform, name):
     """Whether ROMarr can compute the official hash of this loose cartridge file."""
     return platform in CARTRIDGES and Path(name).suffix.lower() in FORMATS[platform]

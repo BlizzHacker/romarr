@@ -4914,6 +4914,10 @@ class ROMarr:
         # releases it names (the required release, or a patch's clean base) first.
         replaced = self.store.replaces(game, platform.slug)
         wanted_names = self.store.release_names(game, platform.slug) if replaced else []
+        # The releases a replacement names may carry another title than the
+        # game's ("Dragon Quest VI - Maboroshi no Daichi" for "Dragon Quest
+        # VI"); the hash check decides what is imported.
+        aliases = self._title_aliases(game, platform) + replacement.release_titles(wanted_names)
 
         def choose(pool):
             def best(rows):
@@ -4921,7 +4925,7 @@ class ROMarr:
                                     profile=self.profile_for(platform), blocklist=self.blocklist,
                                     parts=asked, preferred_group=self._preferred_group(game, platform),
                                     dat_entry=self._dat_entry_for(platform),
-                                    aliases=self._title_aliases(game, platform), owned=owned)
+                                    aliases=aliases, owned=owned)
             if not replaced:
                 return best(pool)
             named, kept = replacement.prefer_releases(pool, replaced=replaced, names=wanted_names)
@@ -8370,14 +8374,82 @@ class ROMarr:
                 message += f" The old file was kept: {replaced.get('detail', '')}"
             return 200, {**out, "action": "patch", "message": message}
         if not pick["bases"]:
-            return 400, {"ok": False, "error": "No clean base is known for this patched release, "
-                                               "so ROMarr cannot build it."}
+            return self._patch_current_file(case, pick, game)
         names = [b["name"] for b in pick["bases"] if b["name"]]
         code, out = self.request_replacement(game, case["platform"], case["current_file"], [pick["hash"]],
                                              names=names + [pick["name"]],
                                              bases=[b["hash"] for b in pick["bases"]], search=True)
         what = "the clean base " + " or ".join(names) if names else "the clean base"
         return self._repair_outcome(code, out, "base-and-patch", what + ", to patch on import")
+
+    def _repair_staging_dir(self) -> Path:
+        folder = self.store.path.parent / "cache" / "repair-staging"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return folder
+
+    def _patch_current_file(self, case: dict, pick: dict, game: str) -> tuple[int, dict]:
+        """Build a patched release from the case's own file, when no other base is known.
+
+        A fix patch is often made for the very release the library holds, and
+        RetroAchievements lists no base for it. The listed patch must turn the
+        file's ROM into the release's exact hash, and Manual Import checks that
+        hash again before filing it and retiring the old file. A file the patch
+        does not fit changes nothing.
+        """
+        import shutil
+
+        slug = case["platform"]
+        unknown = "No clean base is known for this patched release"
+        if not getattr(self, "_ra_key", ""):
+            return 400, {"ok": False, "error": f"{unknown}, and RetroAchievements is not configured "
+                                               "to fetch its patch for your file."}
+        try:
+            current = replacement.replacement_target(case["current_file"], self._replacement_roots())
+        except ValueError as err:
+            return 400, {"ok": False, "error": f"{unknown}, and your file cannot be used: {err}."}
+        held = retroachievements.rom_bytes(current, slug, rom_patches.MAX_ROM)
+        if held is None:
+            return 400, {"ok": False, "error": f"{unknown}, and ROMarr cannot read one ROM from your file."}
+        member, base = held
+        if not rom_patches.SLOT.acquire(blocking=False):
+            return 409, {"ok": False, "error": "Another patch is already being applied."}
+        staging = None
+        try:
+            try:
+                fetched, url = self._fetch_retroachievements_patches(slug, pick["hash"])
+                patch_name, patch, result = self._matching_fetched_patch(
+                    fetched, base, "", slug, member, pick["hash"])
+            except rom_patches.PatchError as err:
+                return 400, {"ok": False, "error": f"{unknown}, and its patch does not fit your file: {err}"}
+            except BlockingIOError as err:
+                return 409, {"ok": False, "error": str(err)}
+            staging = Path(tempfile.mkdtemp(prefix="repair-", dir=self._repair_staging_dir()))
+            name = _patched_release_name(pick["name"], staging / member)
+            output = staging / name
+            fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(result)
+            out = self.adopt(str(output), slug, expected_retroachievements_hash=pick["hash"],
+                             replaces=str(current))
+        finally:
+            rom_patches.SLOT.release()
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+        if not out.get("ok"):
+            reasons = "; ".join(str(r.get("reason") or r) if isinstance(r, dict) else str(r)
+                                for r in out.get("refused") or []) or out.get("reason") or "not imported"
+            return 409, {**out, "ok": False, "error": f"The patched release was built from your file "
+                                                       f"but not imported: {reasons}"}
+        self.store.record(Event("patched", game, slug, release=name, size=len(result),
+                                detail=(f"Your file {current.name} patched with {patch_name.name} "
+                                        f"from {url}; RetroAchievements hash: {pick['hash']}; "
+                                        f"Base SHA-256: {hashlib.sha256(base).hexdigest()}; "
+                                        f"Output SHA-256: {hashlib.sha256(result).hexdigest()}")))
+        message = f"Patched your {current.name} into {name} and imported it with the exact hash."
+        replaced = out.get("replaced") or {}
+        if replaced and not replaced.get("ok"):
+            message += f" The old file was kept: {replaced.get('detail', '')}"
+        return 200, {**out, "action": "patch-current", "message": message}
 
     @staticmethod
     def _repair_outcome(code: int, out: dict, action: str, what: str) -> tuple[int, dict]:
@@ -18903,6 +18975,15 @@ class ROMarr:
                     # The next search would fetch it again, for the same end:
                     # in review the row holds the game's place.
                     queue_item.state, queue_item.detail = "import-review", in_the_way
+                if (in_the_way and not all_ok and not queue_item.manual
+                        and platform.slug not in PACKAGE_PLATFORMS
+                        and self.store.replaces(queue_item.game, platform.slug)
+                        and self.store.required_hashes(queue_item.game, platform.slug)):
+                    # A replacement wants something other than what is here:
+                    # a file the library already holds, by name or by content,
+                    # is the release's fault for this request. Blocklisted, so
+                    # the next search does not fetch the same file again.
+                    queue_item.release_fault = True
             if all_ok and queue_item is not None:
                 # If this was a partial collection grab (e.g. MiNERVA selective grab with qbit-tag:),
                 # clean up the partial collection torrent and its files from the client so it does not

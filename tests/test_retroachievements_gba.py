@@ -129,3 +129,24 @@ def test_a_gba_download_with_another_hash_is_refused(gba_replacement):
     item = _sweep_gba(svc, tmp, "Final Fantasy VI Advance (USA).gba", b"other" * 4096)
     assert item.state == "import-failed" and item.refused_hash == md5(b"other" * 4096)
     assert old.exists() and any("is not one this request requires" in e["detail"] for e in history(svc, "failed"))
+
+
+def test_a_replacement_download_the_library_already_holds_is_the_releases_fault(tmp_path):
+    svc, lib = _service(tmp_path)
+    (lib / "gba").mkdir()
+    old = lib / "gba" / "Final Fantasy VI Advance (USA).gba"
+    old.write_bytes(b"usa" * 4096)
+    assert svc.request_replacement("Final Fantasy VI Advance", "gba", str(old), [md5(ROM)])[0] == 200
+    item = _sweep_gba(svc, tmp_path, old.name, ROM)
+    assert item.state == "import-failed" and item.release_fault, history(svc, "failed")
+    assert any(e["detail"].startswith("already in the library") for e in history(svc, "failed"))
+    assert old.read_bytes() == b"usa" * 4096
+
+
+def test_an_ordinary_download_already_held_is_not_blamed(tmp_path):
+    svc, lib = _service(tmp_path)
+    (lib / "gba").mkdir()
+    (lib / "gba" / "Final Fantasy VI Advance (USA).gba").write_bytes(b"usa" * 4096)
+    svc.store.want("Final Fantasy VI Advance", "gba")
+    item = _sweep_gba(svc, tmp_path, "Final Fantasy VI Advance (USA).gba", ROM)
+    assert item.state in ("import-failed", "import-review") and not item.release_fault, item
