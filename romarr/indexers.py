@@ -810,17 +810,24 @@ class Prowlarr:
         response = self._requests.get(self._session, url, headers={"X-Api-Key": self._config.api_key},
                                      timeout=self._config.timeout)
         response.raise_for_status()
+        configured = set(self._config.indexer_ids)
         out = []
         for row in response.json():
             if not isinstance(row, dict):
                 continue
             cats = [c.get("name", "") for c in (row.get("capabilities") or {})
                     .get("categories", []) if isinstance(c, dict)]
+            enabled = bool(row.get("enable", False))
             out.append({
                 "id": row.get("id"),
                 "name": row.get("name", ""),
                 "protocol": row.get("protocol", ""),
-                "enable": bool(row.get("enable", False)),
+                "enable": enabled,
+                # Whether ROMarr's searches reach it. Prowlarr searches its
+                # enabled indexers, narrowed to the indexerIds ROMarr sends
+                # when the entry names some (ReleaseSearchService.Dispatch),
+                # so "enable" alone reads as every indexer being searched.
+                "searched": enabled and (not configured or row.get("id") in configured),
                 # Shown because it explains ranking: a private tracker's
                 # low-seeder results are kept where a public one's are not.
                 "privacy": row.get("privacy", ""),
