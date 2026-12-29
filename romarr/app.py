@@ -8395,7 +8395,7 @@ class ROMarr:
                        candidates=[{**{k: c[k] for k in ("name", "hash", "english", "patch_url",
                                                          "patch_base_hash")},
                                     "bases": [{"name": b.name, "hash": b.hash}
-                                              for b in self._candidate_bases(case, c["hash"])],
+                                              for b in repairs.bases_for(case, c["hash"])],
                                     **({"patch_base": {"id": str(base.id), "library_id": str(base.library_id or ""),
                                                        "source": str(base.source or "")}}
                                        if (base := bases.get((case.platform, c["patch_base_hash"])))
@@ -8405,12 +8405,6 @@ class ROMarr:
             out.append(row)
         return {"retroachievements": "available" if key else "disabled", "summary": summary,
                 "handoff": handoff, "cases": out}
-
-    @staticmethod
-    def _candidate_bases(case: "repairs.Case", digest: str) -> tuple:
-        """The clean releases one of a case's patched candidates may be built from."""
-        candidate = next((c for c in case.candidates if c.hash == digest), None)
-        return repairs.patch_bases(case, candidate) if candidate is not None else ()
 
     def _patchable_in_place(self, base: dict) -> bool:
         """Whether a case's clean base is a game in a folder library, which ROMarr can patch."""

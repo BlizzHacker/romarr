@@ -117,7 +117,7 @@ _PLATFORM_TAGS = _NAME_SUFFIXES | frozenset((
     'game boy', 'game boy color', 'game boy advance', 'master system', 'game gear', 'pc engine',
     'turbografx 16', 'turbografx-16', 'tg16', 'atari 2600', '2600',
 ))
-_TAG = re.compile(r'\s*[(\[]([^()\[\]]*)[)\]]')
+_TAG = re.compile(r'[(\[]([^()\[\]]*)[)\]]')
 
 
 def _without_platform_tags(text: str) -> str:
@@ -144,7 +144,7 @@ def release_titles(names: Iterable[str]) -> list[str]:
     '''
     titles = []
     for name in names:
-        title = re.split(r'\s*[(\[]', _without_suffix(name), maxsplit=1)[0].strip()
+        title = re.split(r'[(\[]', _without_suffix(name), maxsplit=1)[0].strip()
         if title and title not in titles:
             titles.append(title)
     return titles
@@ -187,7 +187,7 @@ def _identity(name: str):
     verified dump, says nothing about which release it is.
     '''
     text = _without_platform_tags(_without_suffix(name))
-    title = ' '.join(re.findall(r'[0-9a-z]+', re.split(r'\s*[(\[]', text, maxsplit=1)[0].casefold()))
+    title = ' '.join(re.findall(r'[0-9a-z]+', re.split(r'[(\[]', text, maxsplit=1)[0].casefold()))
     regions, languages, other = set(), None, []
     for bracket, content in _ALL_TAGS.findall(text):
         parts = [part.strip() for part in content.split(',') if part.strip()]

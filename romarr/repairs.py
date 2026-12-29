@@ -298,3 +298,9 @@ def patch_bases(case: Case, candidate: Candidate) -> tuple[Candidate, ...]:
         named = tuple(c for c in case.candidates if c.hash == candidate.patch_base_hash)
         return named or (Candidate("", candidate.patch_base_hash),)
     return tuple(c for c in case.candidates if not c.patch_url and c.hash != candidate.hash)
+
+
+def bases_for(case: Case, digest: str) -> tuple[Candidate, ...]:
+    """The clean releases the case's candidate with this hash may be built from."""
+    candidate = next((c for c in case.candidates if c.hash == digest), None)
+    return patch_bases(case, candidate) if candidate is not None else ()
