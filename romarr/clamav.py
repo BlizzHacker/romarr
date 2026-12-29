@@ -36,6 +36,10 @@ from pathlib import Path
 #: How much of a file goes to clamd per INSTREAM chunk.
 CHUNK = 1 << 20
 
+#: clamd's INSTREAM protocol uses 32-bit unsigned lengths and caps total
+#: stream size below 4 GiB regardless of StreamMaxLength.
+CLAMD_HARD_MAX_BYTES = (4 * 1024 * 1024 * 1024) - 1
+
 #: Seconds to wait on clamd. A large archive takes it a while.
 TIMEOUT = 600
 
@@ -116,7 +120,16 @@ def scan(address: str, target: Path) -> tuple[list[Finding], list[str]]:
              else sorted(p for p in target.rglob("*") if p.is_file()))
     found: list[Finding] = []
     too_large: list[str] = []
+    scanned_any = False
     for path in files:
+        try:
+            size = path.stat().st_size
+        except OSError as err:
+            raise ScanUnavailable(f"ClamAV could not stat {path.name}: {err}") from err
+        if size > CLAMD_HARD_MAX_BYTES:
+            too_large.append(str(path))
+            continue
+        scanned_any = True
         reply = _scan_file(address, path)
         if reply.endswith("FOUND"):
             signature = reply.removeprefix("stream:").removesuffix("FOUND").strip()
@@ -125,4 +138,8 @@ def scan(address: str, target: Path) -> tuple[list[Finding], list[str]]:
             too_large.append(str(path))
         elif not reply.endswith("OK"):
             raise ScanUnavailable(f"ClamAV could not scan {path.name}: {reply}")
+    if too_large and not scanned_any:
+        # Confirm clamd is actually reachable even when every file exceeded
+        # ClamAV's 4 GiB hard ceiling, so an offline daemon still fails closed.
+        version(address)
     return found, too_large
