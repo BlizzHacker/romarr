@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import secrets
 import struct
 import threading
 import xml.etree.ElementTree as ET
@@ -25,10 +26,12 @@ from romarr.time_to_beat import TimeToBeat
 # -- #579 state database ------------------------------------------------------
 
 def test_parse_urls_and_hide_passwords(tmp_path):
-    url = state_db.parse_url("postgresql://romarr:s3cret@db:5432/romarr")
+    password = secrets.token_hex(16)
+    url = state_db.parse_url(f"postgresql://romarr:{password}@db:5432/romarr")
     assert (url.kind, url.host, url.port, url.name) == ("postgresql", "db", 5432, "romarr")
-    assert "s3cret" not in repr(url)
-    assert "s3cret" not in state_db.describe(url)
+    assert url.password == password
+    assert password not in repr(url)
+    assert password not in state_db.describe(url)
     assert state_db.parse_url("mariadb://u:p@db/romarr").kind == "mysql"
     lite = state_db.parse_url(f"sqlite:///{tmp_path}/state.db")
     assert state_db.describe(lite) == "SQLite (state.db)"

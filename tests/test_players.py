@@ -181,7 +181,9 @@ def test_configuring_js_dos_turns_the_alternative_into_a_route():
     policy = PlayerPolicy(urls={JSDOS: "https://dos.test/"})
     got = routes_for_file("dune2.zip", "dos", players=policy)
     assert JSDOS in got.players
-    assert "https://dos.test" in detail(got, JSDOS)
+    assert detail(got, JSDOS) == (
+        "plays in the browser on js-dos at https://dos.test "
+        "(DOSBox / DOSBox-X, with 3Dfx and IPX)")
 
 
 def test_the_operators_order_wins_over_the_tables():
