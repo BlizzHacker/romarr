@@ -1142,6 +1142,27 @@ MAX_ALIAS_TITLES = 16
 _MIN_ALIAS_CHARS = 4
 
 
+#: Latin letters that do not split into a plain letter and an accent.
+_PLAIN_LETTERS = str.maketrans({"\u00df": "ss", "\u00e6": "ae", "\u00c6": "AE",
+                                "\u0153": "oe", "\u0152": "OE", "\u00f8": "o",
+                                "\u00d8": "O", "\u0142": "l", "\u0141": "L"})
+_ACCENTED_LATIN = re.compile(r"([A-Za-z])[\u0300-\u036f]+")
+
+
+def search_spellings(title: str) -> tuple[str, ...]:
+    """How to ask an indexer for `title`: without accents first, then as written.
+
+    Release names are nearly always plain: "Viva Pi\u00f1ata" found no usable
+    Xbox 360 copy where "Viva Pinata" found nine. Only Latin letters change,
+    as the marks of other scripts are part of the letter.
+    """
+    split = unicodedata.normalize("NFD", title or "")
+    plain = unicodedata.normalize("NFC", _ACCENTED_LATIN.sub(r"\1", split))
+    plain = plain.translate(_PLAIN_LETTERS)
+    written = unicodedata.normalize("NFC", title or "")
+    return (title,) if plain == written else (plain, title)
+
+
 def clean_aliases(wanted: str, aliases=None) -> tuple[str, ...]:
     """The alias titles worth matching against, in order (#744).
 

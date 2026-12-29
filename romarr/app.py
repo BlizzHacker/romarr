@@ -185,7 +185,7 @@ LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
 from .scheduler import RetryJobSoon, Scheduler, next_search_due
 from .selection import (Release, best_release, clean_aliases, clean_group_name,
-                        infer_platform, judge, protocol_rank, score,
+                        infer_platform, judge, protocol_rank, score, search_spellings,
                         collection_content_kind, collection_content_refusal,
                         is_extra, is_xbox360_add_on, newest_first, package_class)
 from . import package_facts, update_versions
@@ -4691,9 +4691,12 @@ class ROMarr:
         # concurrently so fast sources (Hydra, Redump, fast Torznab/Newznab)
         # never sit blocked behind a slow Prowlarr fan-out. Merge order stays
         # deterministic: bare title -> platform-qualified -> aliases -> ROM Hub.
-        terms = [game]
+        # An accented title is asked for without its accents too.
+        plain, *as_written = search_spellings(game)
+        terms = [plain]
         if platform is not None:
-            terms.append(f"{game} {platform.name}")
+            terms.append(f"{plain} {platform.name}")
+        terms += as_written
         # A replacement also asks for the releases it names, by their own
         # titles: "Lunar Chase (USA) (Proto 2)" is a release of the set "X",
         # and no search for "X" finds it. Every source is asked, ROM Hub too.
@@ -4704,7 +4707,7 @@ class ROMarr:
             if extra >= ALIAS_SEARCH_TERMS:
                 break
             extra += 1
-            terms.append(alias)
+            terms.append(search_spellings(alias)[0])
 
         pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1 + len(named)))
         with ThreadPoolExecutor(max_workers=pool_size) as pool:
@@ -5783,7 +5786,10 @@ class ROMarr:
                         privacy = client._private_ids()
                         client = copy(client)
                         client._privacy = privacy
-                    p_rel = list(client.search(game) or [])
+                    for spelling in search_spellings(game):
+                        have = {(r.title, r.download_url) for r in p_rel}
+                        p_rel += [r for r in client.search(spelling) or []
+                                  if (r.title, r.download_url) not in have]
                     _SEARCH_REPORT.left_out = [
                         {"indexer": name, "seconds": max(1, round(waiting))}
                         for name, waiting in sorted((getattr(client, "left_out", None) or {}).items(),
