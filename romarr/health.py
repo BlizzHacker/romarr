@@ -37,8 +37,9 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
 
 from . import health_fixes as fixes
 from . import romm_compat
@@ -66,14 +67,32 @@ UPSTREAM_FLOORS = {
 _QBIT_VERSION = re.compile(r"qBittorrent v?(\d+(?:\.\d+){1,3})")
 
 _AUTH_WORDS = re.compile(
-    r"\b(401|403|unauthori[sz]ed|forbidden|rejected|invalid (?:api )?key|"
-    r"bad credentials|wrong password|login failed|sign.?in|authenticat\w*|"
-    r"denied|api key)\b", re.I)
+    r"(?<![:/])\b(401|403|unauthori[sz]ed|forbidden|invalid (?:api )?key|"
+    r"bad credentials|wrong password|login failed|authentication failed|"
+    r"rejected (?:the )?(?:api key|username|password|credentials)|access denied)\b", re.I)
+_CONFIG_WORDS = re.compile(
+    r"\b(?:masked placeholder|unknown (?:indexer|client|library) type|"
+    r"invalid (?:url|address|configuration)|(?:no|missing) (?:url|address|api key)|"
+    r"(?:url|address|api key) (?:is required|not set)|no (?:clamav )?address set)\b", re.I)
+_TIMEOUT_WORDS = re.compile(r"\b(?:time\s*out|timed\s*out|readtimeout|connecttimeout)\b", re.I)
+_CAPABILITY_WORDS = re.compile(r"\b(?:not installed|not supported|executable not found|binary not found)\b", re.I)
+_HTTP_FAILURE = re.compile(r"\bHTTP(?:Error)?[ :]+[45]\d\d\b", re.I)
 
 
 def failure_kind(message: str) -> str:
-    """`credentials` when the text says a sign-in was refused, else `unreachable`."""
-    return "credentials" if _AUTH_WORDS.search(str(message or "")) else "unreachable"
+    """Classify explicit setup, capability, authentication and transport evidence."""
+    text = str(message or "")
+    if _CONFIG_WORDS.search(text):
+        return "config"
+    if _CAPABILITY_WORDS.search(text):
+        return "capability"
+    if _AUTH_WORDS.search(text):
+        return "credentials"
+    if _TIMEOUT_WORDS.search(text):
+        return "timeout"
+    if _HTTP_FAILURE.search(text):
+        return "response"
+    return "unreachable"
 
 
 def finding(fid: str, category: str, severity: str, title: str,
@@ -109,13 +128,18 @@ def _indexer_probes(service) -> dict:
     """Result of testing Prowlarr and every enabled direct indexer."""
     results = {}
     main = fixes.prowlarr_config(service)
+    configured = service.store.list_items("indexers")
     if main:
-        results["prowlarr"] = service.test_indexer(main)
-    for cfg in service.store.list_items("indexers"):
+        results["prowlarr"] = {**service.test_indexer(main), "tested_name": "Prowlarr"}
+    for cfg in configured:
         if cfg.get("enable", True) and cfg.get("url"):
-            results[str(cfg.get("id") or cfg.get("name") or cfg.get("url"))] = (
-                service.test_indexer(cfg))
-    return results
+            results[str(cfg.get("id") or cfg.get("name") or cfg.get("url"))] = {
+                **service.test_indexer(cfg),
+                "tested_name": str(cfg.get("name") or cfg.get("type") or "An indexer"),
+            }
+    return {"results": results, "configured": bool(configured),
+            "main_url": bool(service.store.settings.get("_prowlarr_url")),
+            "has_key": bool(getattr(getattr(service.prowlarr, "_config", None), "api_key", ""))}
 
 
 def _stalled_probe(service) -> list[str]:
@@ -171,14 +195,30 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "disk": lambda: _disk_findings(service),
         "storage": lambda: _storage_findings(service),
         "romm_versions": lambda: _romm_versions(service),
+        "clamav": service.clamav_status,
+        "backup": lambda: _backup_state(service),
+        "capabilities": lambda: _capability_findings(service),
     }
-    results: dict = {}
+    for name, check in CHECKS:
+        if name in _INDEPENDENT_CHECKS:
+            jobs[name] = lambda check=check: check(service, {})
+    if getattr(service, "retroarch_nci", None):
+        jobs["retroarch"] = service.retroarch_nci_status
+    if getattr(service, "moonlight", None):
+        jobs["moonlight"] = service.moonlight_status
+    if any(getattr(c, "configured", False) and getattr(c, "protocol", "") == "browser"
+           for c in getattr(service, "clients", [])):
+        jobs["browser"] = service.browser_capability
+    end = time.monotonic() + max(0.0, deadline)
+    results: dict[str, tuple[float, dict]] = {}
+    overlapping = set()
 
     def runner(name, fn):
         try:
-            results[name] = {"value": fn()}
+            answer = {"value": fn()}
         except Exception as exc:  # noqa: BLE001 - reported as a finding
-            results[name] = {"error": exc.__class__.__name__}
+            answer = {"error": exc.__class__.__name__}
+        results[name] = (time.monotonic(), answer)
 
     registry = service.__dict__.setdefault("_health_inflight", {})
     started = []
@@ -186,16 +226,25 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         with _inflight_lock:
             held = registry.get(name)
             if held is not None and held.is_alive():
+                overlapping.add(name)
+                continue
+            if time.monotonic() >= end:
                 continue
             thread = threading.Thread(target=runner, args=(name, fn), daemon=True,
                                       name=f"health-{name}")
             registry[name] = thread
             thread.start()
         started.append(thread)
-    end = time.monotonic() + deadline
     for thread in started:
         thread.join(max(0.0, end - time.monotonic()))
-    return {name: dict(results.get(name) or {"timed_out": True}) for name in jobs}
+    # Do not accept a completion that arrived after this report's limit,
+    # even if the thread finished while another result was being assembled.
+    return {
+        name: ({"timed_out": True, "overlapping": True} if name in overlapping else
+               dict(results[name][1]) if name in results and results[name][0] <= end else
+               {"timed_out": True})
+        for name in jobs
+    }
 
 
 def _value(probes: dict, name: str):
@@ -208,10 +257,10 @@ def _probe_problem(probes: dict, name: str, label: str) -> list[dict]:
     if probe.get("timed_out"):
         return [finding(
             f"slow:{name}", "services", "warning", f"{label} took too long to check",
-            f"ROMarr asked {label.lower()} for its status and got no answer inside "
-            f"{int(PROBE_DEADLINE_SECONDS)} seconds.",
-            "Check that the service is running and the network between you is "
-            "healthy, then reload this page.")]
+            ("A previous check is still running; its result is not part of this report."
+             if probe.get("overlapping") else
+             f"The {label.lower()} check did not finish within the health report time limit."),
+            "Check that the service or storage is available, then check again.")]
     if probe.get("error"):
         return [finding(
             f"check-failed:{name}", "services", "warning", f"{label} could not be checked",
@@ -233,12 +282,33 @@ def _service_finding(kind: str, ident: str, name: str, message: str,
         return finding(
             f"credentials:{kind}:{ident}", "credentials", severity,
             f"{name} refused ROMarr's sign-in",
-            f"ROMarr can reach {name}, but it turned the credentials away "
-            f"({message or 'no reason given'}). Nothing that needs {name} will "
-            "work until that is fixed: the password or API key was changed, "
-            "expired, or never correct.",
+            f"ROMarr reached {name}, but sign-in or access was refused.",
             f"Open {area}, enter the current password or API key for {name}, "
             "save, and press Test.",
+            fixes_=[_retest(kind, ident)], detail=message)
+    if bad == "config":
+        return finding(
+            f"config:{kind}:{ident}", "config", severity, f"{name} needs configuration",
+            "The configured connection is incomplete or invalid.",
+            f"Review the settings under {area}, save, and test again.",
+            fixes_=[_retest(kind, ident)], detail=message)
+    if bad == "capability":
+        return finding(
+            f"capability:{kind}:{ident}", "tools", severity, f"{name} cannot run here",
+            "A required capability for this configured connection is unavailable.",
+            f"Review the installation and settings under {area}, then test again.",
+            fixes_=[_retest(kind, ident)], detail=message)
+    if bad == "timeout":
+        return finding(
+            f"timeout:{kind}:{ident}", "services", severity, f"{name} timed out",
+            "The connection did not complete within its time limit.",
+            f"Check service responsiveness and connectivity under {area}, then test again.",
+            fixes_=[_retest(kind, ident)], detail=message)
+    if bad == "response":
+        return finding(
+            f"response:{kind}:{ident}", "services", severity, f"{name} returned an error",
+            "The connection returned an HTTP error, not a successful service check.",
+            f"Review the service and its configured address under {area}, then test again.",
             fixes_=[_retest(kind, ident)], detail=message)
     return finding(
         f"unreachable:{kind}:{ident}", "services", severity,
@@ -304,9 +374,11 @@ def _check_libraries(service, probes) -> list[dict]:
 
 def _check_search_sources(service, probes) -> list[dict]:
     out = _probe_problem(probes, "indexers", "Search sources")
-    results = _value(probes, "indexers") or {}
-    main_url = str(service.store.settings.get("_prowlarr_url") or "")
-    has_key = bool(getattr(getattr(service.prowlarr, "_config", None), "api_key", ""))
+    context = _value(probes, "indexers")
+    if context is None:
+        return out
+    results = context["results"]
+    main_url, has_key = context["main_url"], context["has_key"]
     if main_url and not has_key:
         out.append(finding(
             "config:prowlarr-key", "config", "warning", "Prowlarr has an address but no API key",
@@ -315,22 +387,15 @@ def _check_search_sources(service, probes) -> list[dict]:
     for ident, result in results.items():
         if result.get("ok"):
             continue
-        name = "Prowlarr" if ident == "prowlarr" else _indexer_name(service, ident)
+        name = result["tested_name"]
         out.append(_service_finding("indexer", ident, name, str(result.get("message") or "")))
-    if _value(probes, "indexers") is not None and not results:
-        configured = service.store.list_items("indexers")
-        if not configured and not main_url:
-            out.append(finding(
-                "config:no-search-source", "config", "info", "Nothing is set up to search with",
-                "Without Prowlarr or an indexer ROMarr can only import files you add "
-                "yourself; it cannot look for games.",
-                "Add Prowlarr or an indexer under Settings → Indexers."))
+    if not results and not context["configured"] and not main_url:
+        out.append(finding(
+            "config:no-search-source", "config", "info", "Nothing is set up to search with",
+            "Without Prowlarr or an indexer ROMarr can only import files you add "
+            "yourself; it cannot look for games.",
+            "Add Prowlarr or an indexer under Settings → Indexers."))
     return out
-
-
-def _indexer_name(service, ident: str) -> str:
-    item = service.store.get_item("indexers", ident) or {}
-    return str(item.get("name") or item.get("type") or "An indexer")
 
 
 def _check_other_services(service, probes) -> list[dict]:
@@ -343,10 +408,8 @@ def _check_other_services(service, probes) -> list[dict]:
             "it is unreachable from here.",
             "Check that GG Requestz is running and its address is right under "
             "Settings → Connections.", detail=str(gg.get("url") or "")))
-    try:
-        clam = service.clamav_status()
-    except Exception as exc:  # noqa: BLE001
-        clam = {"configured": False, "problem": exc.__class__.__name__}
+    out.extend(_probe_problem(probes, "clamav", "Virus scanner"))
+    clam = _value(probes, "clamav") or {}
     if clam.get("configured") and not clam.get("ok"):
         out.append(finding(
             "unreachable:clamav", "services", "warning", "The virus scanner is not answering",
@@ -354,6 +417,50 @@ def _check_other_services(service, probes) -> list[dict]:
             "scanner answers. Nothing is imported in the meantime.",
             "Start the ClamAV daemon or correct its address in Settings → General.",
             detail=str(clam.get("problem") or "")))
+    out.extend(_probe_problem(probes, "capabilities", "Configured capabilities"))
+    out.extend(_value(probes, "capabilities") or [])
+    for key, label in (("retroarch", "RetroArch"), ("moonlight", "Moonlight"),
+                       ("browser", "Browser downloader")):
+        if key not in probes:
+            continue
+        out.extend(_probe_problem(probes, key, label))
+        row = _value(probes, key) or {}
+        if row.get("configured") and not row.get("available" if key == "browser" else "ok"):
+            out.append(finding(
+                f"capability:{key}", "services", "warning", f"{label} is unavailable",
+                "A configured capability could not be used during this check.",
+                "Review the connection or installation, then check again.",
+                detail=str(row.get("reason") or row.get("problem") or "")))
+    return out
+
+
+def _capability_findings(service) -> list[dict]:
+    """Check only enabled scanner prerequisites and configured DAT coverage."""
+    from . import scanners
+    settings = service.store.settings
+    env = getattr(service, "_env", {})
+    out = []
+    if settings.get("dat_path") or env.get("DAT_PATH"):
+        dat = service.dats_status()
+        if dat.get("loading") or not dat.get("loaded"):
+            out.append(finding(
+                "capability:dats", "config", "warning", "DAT verification is not ready",
+                "The configured DATs are still loading or none could be loaded.",
+                "Check the DAT path and loading status in Settings."))
+    if settings.get("scanner_defender_enabled") and not scanners.defender_path():
+        out.append(finding(
+            "capability:defender", "tools", "warning", "Microsoft Defender is unavailable",
+            "A configured scanner cannot run on this host.",
+            "Install or enable the scanner on a supported host, or review scanner settings."))
+    for key, label, configured in (
+        ("mwm", "MWM", bool(settings.get("scanner_mwm_url") and env.get("ROMARR_MWM_TOKEN"))),
+        ("vt", "VirusTotal", bool(env.get("ROMARR_VIRUSTOTAL_API_KEY"))),
+    ):
+        if settings.get(f"scanner_{key}_enabled") and not configured:
+            out.append(finding(
+                f"config:scanner:{key}", "config", "warning", f"{label} scanner needs configuration",
+                "An enabled scanner is missing its connection settings or credential.",
+                "Review the scanner configuration before importing files."))
     return out
 
 
@@ -397,38 +504,32 @@ def _tool_path(name: str) -> str:
 
 
 def _check_tools(service, _probes) -> list[dict]:
+    """Report absent archive readers only for actual blocked imports."""
+    from .library import rar_tool
+
     out = []
-    if not _tool_path("bsdtar"):
+    failures = [str(getattr(row, "detail", "") or "") for row in list(service.queue)
+                if getattr(row, "state", "") == "import-failed"
+                and not getattr(row, "release_fault", False)]
+    if not failures:
+        return out
+    lacks_bsdtar = not _tool_path("bsdtar")
+    blocked_7z = lacks_bsdtar and any(
+        "bsdtar is not installed" in message.lower() for message in failures)
+    blocked_rar = any(
+        "bsdtar reads one part at a time, so it cannot join them" in message.lower()
+        or (lacks_bsdtar and "no tool that reads rar is installed" in message.lower())
+        for message in failures) and rar_tool() is None
+    if blocked_7z:
         out.append(finding(
-            "tool:bsdtar", "tools", "warning", "No archive tool for 7z and RAR downloads",
-            "ROMarr found no libarchive `bsdtar`, so it can open .zip files but "
-            "every .7z and .rar download will fail to import. Disc-based "
-            "platforms ship that way.",
-            "Install libarchive (Debian/Ubuntu: libarchive-tools; Alpine: "
-            "libarchive-tools; Windows has tar.exe built in)."))
-    try:
-        from .library import rar_tool
-        rar = rar_tool()
-    except Exception:  # noqa: BLE001
-        rar = None
-    if rar is None:
+            "tool:bsdtar", "tools", "warning", "Archive reader required",
+            "An import needs libarchive to read its archive (such as 7z).",
+            "Install libarchive-tools or use a supported ROMarr image, then retry the import."))
+    if blocked_rar:
         out.append(finding(
-            "tool:rar", "tools", "info", "No RAR reader for split archives",
-            "Single .rar files work through bsdtar, but releases split across "
-            "several parts (.part1.rar, .r00) need 7-Zip with RAR support or unar.",
-            "Install 7-Zip (7zz) or unar if you download split RAR sets."))
-    if not _tool_path("7zz") and not _tool_path("7z"):
-        out.append(finding(
-            "tool:7z", "tools", "info", "7-Zip is not installed",
-            "7-Zip is optional. It reads archives that libarchive cannot and is "
-            "preferred for RAR sets.",
-            "Install 7-Zip (the `7zz` or `7z` command) if archives fail to open."))
-    if not _tool_path("chdman"):
-        out.append(finding(
-            "tool:chdman", "tools", "info", "chdman is not installed",
-            "chdman unpacks CHD disc images. Without it (or the Compressatorium "
-            "plugin) compressed discs cannot be extracted or re-compressed.",
-            "Install MAME's chdman, or set up the Compressatorium plugin."))
+            "tool:rar-blocked", "tools", "warning", "RAR reader required",
+            "An import needs a compatible RAR reader that is not available.",
+            "Install 7-Zip with RAR support or unar, restart ROMarr, then retry the import."))
     return out
 
 
@@ -441,9 +542,13 @@ def _check_plugins(service, _probes) -> list[dict]:
         return out
     try:
         confined, why = hub.sandbox_state()
-    except Exception:  # noqa: BLE001
-        confined, why = True, ""
-    if not confined:
+    except Exception as exc:  # noqa: BLE001
+        confined, why = None, ""
+        out.append(finding(
+            "plugins:sandbox-unknown", "plugins", "warning", "Plugin confinement could not be checked",
+            "ROMarr could not determine whether plugins are confined.",
+            "Check Hub availability and try again.", detail=exc.__class__.__name__))
+    if confined is False:
         out.append(finding(
             "plugins:unconfined", "plugins", "warning", "Plugins are not confined",
             "Plugins run as ordinary programs here instead of inside the Hub's "
@@ -593,17 +698,85 @@ def _write_probe(path: Path) -> OSError | None:
     return None
 
 
-def _watched_paths(service) -> dict[str, Path]:
-    """Labelled folders ROMarr must read and write."""
-    paths = {"the data folder": Path(service.store.path).parent}
+def _valid_mapping(entry) -> bool:
+    """Validate using the importer's separator trimming, rejecting root-only destinations.
+
+    The importer currently drops POSIX root-only destinations and makes a
+    drive root drive-relative. Do not claim those mappings are usable or
+    perform a write probe at a destination the importer would not use.
+    """
+    return (isinstance(entry, dict)
+            and isinstance(entry.get("remote"), str)
+            and bool(entry["remote"].strip().rstrip("/\\"))
+            and isinstance(entry.get("local"), str)
+            and Path(entry["local"].strip().rstrip("/\\")).is_absolute())
+
+
+def _mapping_prefix(entry, raw: str) -> bool:
+    """Match whole remote path components rather than an arbitrary prefix."""
+    remote = entry["remote"].rstrip("/\\")
+    return raw == remote or raw.startswith((remote + "/", remote + "\\"))
+
+
+def _download_probe_path(service, row: dict) -> Path:
+    """Resolve a configured local download folder without escaping a mapped root."""
+    raw = row.get("save_path")
+    if not isinstance(raw, str) or not raw:
+        raise ValueError("Invalid save path")
+    remote, local = row.get("remote_path"), row.get("local_path")
+    override = {"remote": remote, "local": local}
+    if (remote not in (None, "") or local not in (None, "")) and not _valid_mapping(override):
+        raise ValueError("Invalid client path mapping")
+    client = next((c for c in getattr(service, "clients", [])
+                   if getattr(c, "romarr_id", None) == str(row.get("id") or "")),
+                  SimpleNamespace(romarr_path_mapping=override))
+    mappings = service._path_mappings_for(client, raw)
+    valid = [entry for entry in mappings if _valid_mapping(entry)]
+    matches = [entry for entry in valid if _mapping_prefix(entry, raw)]
+    global_maps = service.store.settings.get("remote_path_mappings")
+    if global_maps is not None and not isinstance(global_maps, list):
+        raise ValueError("Invalid global path mappings")
+    # A malformed matching mapping could have overridden another candidate.
+    for entry in mappings:
+        if not _valid_mapping(entry) and (not isinstance(entry, dict)
+                or not isinstance(entry.get("remote"), str)
+                or not entry["remote"].rstrip("/\\")
+                or _mapping_prefix(entry, raw)):
+            raise ValueError("Invalid relevant path mapping")
+    if not matches:
+        path = Path(raw)
+        if not path.is_absolute():
+            raise ValueError("Download folder is not local")
+        return path
+    chosen = max(matches, key=lambda entry: len(entry["remote"].rstrip("/\\")))
+    remote = chosen["remote"].rstrip("/\\")
+    root = Path(chosen["local"].rstrip("/\\")).resolve()
+    rest = raw[len(remote):].lstrip("/\\")
+    if ".." in rest.replace("\\", "/").split("/") or PureWindowsPath(rest).drive:
+        raise ValueError("Mapped path escapes its configured root")
+    if not remote.startswith("/") and "\\" in rest:
+        rest = rest.replace("\\", "/")
+    target = (root / rest).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("Mapped path escapes its configured root")
+    return target
+
+
+def _watched_paths(service) -> dict[str, Path | None]:
+    """Return local folders and explicit unverified paths, never a remote guess."""
+    paths: dict[str, Path | None] = {"the data folder": Path(service.store.path).parent}
     for n, (cfg, _b) in enumerate(getattr(service, "game_libraries", []) or [], 1):
         try:
             paths[f"library {n}"] = Path(service.library_root(cfg))
-        except Exception:  # noqa: BLE001
-            continue
+        except (OSError, TypeError, ValueError):
+            paths[f"library {n}"] = None
     for n, row in enumerate(service.store.list_items("download_clients"), 1):
-        if row.get("save_path"):
-            paths[f"download folder {n}"] = Path(row["save_path"])
+        if row.get("enable", True) and row.get("save_path"):
+            label = f"download folder {n}"
+            try:
+                paths[label] = _download_probe_path(service, row)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                paths[label] = None
     extra = service.store.settings.get("decompress_path")
     if extra:
         paths["the decompress folder"] = Path(str(extra))
@@ -616,8 +789,15 @@ def _disk_findings(service) -> list[dict]:
     threshold = LOW_DISK_WARNING_BYTES
     for label, path in _watched_paths(service).items():
         slug = re.sub(r"\W+", "-", label).strip("-")
+        if path is None:
+            continue
         usage = _free_bytes(path)
-        if usage is not None:
+        if usage is None:
+            out.append(finding(
+                f"disk:unavailable:{slug}", "disk", "warning", f"Free space for {label} could not be checked",
+                "ROMarr could not determine available space for this folder.",
+                "Check the folder and its mount, then check again."))
+        else:
             try:
                 device = os.stat(path if path.exists() else path.parent).st_dev
             except OSError:
@@ -643,6 +823,12 @@ def _storage_findings(service) -> list[dict]:
     checked: dict[Path, tuple[OSError | None, OSError | None]] = {}
     for label, path in _watched_paths(service).items():
         slug = re.sub(r"\W+", "-", label).strip("-")
+        if path is None:
+            out.append(finding(
+                f"storage:mapping:{slug}", "config", "warning", f"{label} could not be checked",
+                "ROMarr could not safely resolve the configured local folder.",
+                "Check the local path or remote path mapping, then check again."))
+            continue
         if path not in checked:
             read_error = _read_probe(path)
             write_error = _write_probe(path)
@@ -662,6 +848,11 @@ def _storage_findings(service) -> list[dict]:
                 "The directory could not be opened for listing.",
                 "Check that the path is a folder and that its mount is available.",
                 detail=str(path)))
+        if isinstance(read_error, FileNotFoundError) or isinstance(error, FileNotFoundError):
+            out.append(finding(
+                f"storage:missing:{slug}", "disk", "warning", f"{label} was not found",
+                "ROMarr could not check the configured folder because it does not exist.",
+                "Verify the folder or mounted share, then check again."))
         if error is None or isinstance(error, FileNotFoundError):
             continue
         detail = str(path)
@@ -716,6 +907,13 @@ def _check_config(service, _probes) -> list[dict]:
                 f"Two {label}s share the same id",
                 "Settings that share an id overwrite each other when saved.",
                 f"Delete one of the {label}s and add it again."))
+    mappings = service.store.settings.get("remote_path_mappings")
+    if mappings is not None and (not isinstance(mappings, list)
+                                 or any(not _valid_mapping(entry) for entry in mappings)):
+        out.append(finding(
+            "config:remote-path-mappings", "config", "warning", "Remote path mapping is invalid",
+            "One or more configured remote paths lack a valid local destination.",
+            "Review remote path mappings under Settings → Media Management."))
     if _stall_minutes(service) < 0:
         out.append(finding(
             "config:stall-timeout", "config", "warning", "The stalled-download timeout is negative",
@@ -955,7 +1153,7 @@ def _check_romm_version(_service, probes) -> list[dict]:
     RomM ships alpha, beta and stable builds often; the romm-compat workflow
     tests each one and records the results in romarr/romm_compat.json.
     """
-    out = []
+    out = _probe_problem(probes, "romm_versions", "RomM versions")
     for row in _value(probes, "romm_versions") or []:
         seen = romm_compat.assess(row.get("version") or "")
         version, name, ident = seen["version"], row["name"], row["id"]
@@ -991,6 +1189,11 @@ def _check_romm_version(_service, probes) -> list[dict]:
     return out
 
 
+_INDEPENDENT_CHECKS = {
+    "metadata", "tools", "plugins", "jobs", "config", "update", "orphans",
+}
+_INCOMPLETE_PREFIXES = ("slow:", "check-failed:")
+
 CHECKS = (
     ("clients", _check_clients), ("libraries", _check_libraries),
     ("search", _check_search_sources), ("services", _check_other_services),
@@ -1007,9 +1210,16 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     started = time.monotonic()
     probes = run_probes(service, deadline)
     found: list[dict] = []
+    completed = 0
     for name, check in CHECKS:
         try:
-            found.extend(check(service, probes))
+            if name in _INDEPENDENT_CHECKS:
+                rows = _probe_problem(probes, name, name.title()) + (_value(probes, name) or [])
+            else:
+                rows = check(service, probes)
+            found.extend(rows)
+            if not any(row["id"].startswith(_INCOMPLETE_PREFIXES) for row in rows):
+                completed += 1
         except Exception as exc:  # noqa: BLE001 - one broken check must not hide the rest
             log.warning("health check %s failed: %s", name, exc.__class__.__name__)
             found.append(finding(
@@ -1017,6 +1227,10 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
                 "ROMarr's own check for this area crashed, so it cannot say whether "
                 "everything is fine there.",
                 "Download the support bundle and report it.", detail=exc.__class__.__name__))
+    found.extend(_probe_problem(probes, "backup", "Backup status"))
+    backup = _value(probes, "backup")
+    if backup is None:
+        backup = {"exists": None, "age_seconds": None, "fresh": None}
     found.sort(key=lambda f: (_RANK[f["severity"]], f["category"], f["id"]))
     counts = {s: sum(1 for f in found if f["severity"] == s) for s in SEVERITIES}
     status = "error" if counts["error"] else "warning" if counts["warning"] else "ok"
@@ -1026,17 +1240,18 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "summary": _summary(status, counts),
         "counts": counts,
         "findings": found,
-        "checks_run": len(CHECKS),
+        "checks_run": completed,
+        "checks_total": len(CHECKS),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "took_seconds": round(time.monotonic() - started, 2),
         "version": VERSION,
         "python": sys.version.split()[0],
-        "backup": _backup_state(service),
+        "backup": backup,
     }
 
 
 def _backup_state(service) -> dict:
-    age = fixes.backup_age_seconds(service)
+    age = fixes.backup_age_seconds(service, raise_on_error=True)
     return {"exists": age is not None,
             "age_seconds": None if age is None else int(age),
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}

@@ -17062,7 +17062,7 @@ RENDER.health=async()=>{
         .filter(([n])=>n>0).map(([n,one,many])=>fmt(n)+' '+t(n===1?one:many)).join(', ')
         ||(r.summary||(r.status==='ok'?t('System Health'):''));
       summary.innerHTML=statusMarkup({ok:'current',warning:'warning',error:'failed'}[r.status],heading,'',false)
-        +reportMeta(fmt(r.checks_run)+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAge,r.generated_at);
+        +reportMeta(fmt(r.checks_run)+(Number.isFinite(r.checks_total)&&r.checks_total>r.checks_run?'/'+fmt(r.checks_total):'')+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAge,r.generated_at);
       findings.innerHTML=groupedFindings(r.findings);
       findings.hidden=!r.findings.length;
     }
