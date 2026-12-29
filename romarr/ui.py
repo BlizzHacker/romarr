@@ -3019,7 +3019,12 @@ const pluginDashboard=async(slug,onBack)=>{
     updBtn.disabled=true; updBtn.textContent='Updating…';
     const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug})}).then(x=>x.json()).catch(()=>({}));
-    toast(r.ok?(d.name+' updated'):(r.error||'Update could not complete'));
+    if(r.ok){
+      const didUpdate=Array.isArray(r.updated)&&r.updated.includes(slug);
+      toast(didUpdate?(d.name+' updated'):(r.message||(d.name+' is already up to date.')));
+    }else{
+      toast(r.error||'Update could not complete');
+    }
     reopen();
   };
   const remBtn=$('#pd-remove');
@@ -3666,7 +3671,12 @@ RENDER.hub=async()=>{
       updAll.disabled=true; updAll.textContent='Updating…';
       const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
         .then(x=>x.json()).catch(()=>({ok:false,error:'Could not update plugins'}));
-      toast(r.ok?'Updated installed plugins':(r.error||'Some plugins could not be updated'));
+      if(r.ok){
+        const n=Array.isArray(r.updated)?r.updated.length:0;
+        toast(r.message||(n?'Updated installed plugins':'No plugin updates found.'));
+      }else{
+        toast(r.error||'Some plugins could not be updated');
+      }
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       render(await load());
     };

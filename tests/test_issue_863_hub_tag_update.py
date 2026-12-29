@@ -33,6 +33,18 @@ def test_catalogue_update_ref_respects_pins_and_custom_sources():
     custom = {"source": "https://example.org/me/custom-archive", "ref": "v0.4.1", "commit": "a" * 40}
     assert hub._catalogue_update_ref("archive-org", custom, {"archive-org": entry}) is None
 
+    # Prerelease tag advances to matching stable release.
+    pre = {"source": "https://git.romarr.app/romarr/rom-hub-archive-org", "ref": "v0.5.0-beta.1", "commit": "a" * 40}
+    assert hub._catalogue_update_ref("archive-org", pre, {"archive-org": entry}) == "v0.5.0"
+
+    # Maintenance branch named like a version prefix must NOT be mistaken for a tag.
+    maint = {"source": "https://git.romarr.app/romarr/rom-hub-archive-org", "ref": "v0.4.1-maint", "commit": "a" * 40}
+    assert hub._catalogue_update_ref("archive-org", maint, {"archive-org": entry}) is None
+
+    # Repo path case differences on case-sensitive Git servers must not match.
+    diff_case = {"source": "https://git.romarr.app/ROMARR/rom-hub-archive-org", "ref": "v0.4.1", "commit": "a" * 40}
+    assert hub._catalogue_update_ref("archive-org", diff_case, {"archive-org": entry}) is None
+
     # Already at catalogue version -> no ref override.
     current = {"source": "archive-org", "ref": "v0.5.0", "commit": "a" * 40}
     assert hub._catalogue_update_ref("archive-org", current, {"archive-org": entry}) is None

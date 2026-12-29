@@ -1272,29 +1272,52 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
                 _plugin_batch_running = False
 
 
+_TAG_REF_RE = re.compile(
+    r"^(?:refs/tags/)?v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc|pre|dev)(?:[._-]?[0-9A-Za-z]+)?)?$",
+    re.IGNORECASE,
+)
+
+
+def _semver_tag_key(value: str) -> tuple[int, int, int, int] | None:
+    """Parse a strict semver release/prerelease tag; returns None for branch names like v0.4.1-maint."""
+    m = _TAG_REF_RE.fullmatch(str(value or "").strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
+
+
+def _norm_repo_url(url: str) -> str:
+    from urllib.parse import urlsplit
+    u = str(url or "").strip().rstrip("/")
+    parts = urlsplit(u)
+    if not parts.scheme or not parts.netloc:
+        return u.removesuffix(".git")
+    path = parts.path.rstrip("/").removesuffix(".git")
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+
+
 def _catalogue_update_ref(slug: str, info: dict, catalogue: dict) -> str | None:
     """When a catalog plugin was installed at an older semver tag, return the newer catalog ref.
 
-    Returns None when the recorded ref should stay untouched (e.g. a branch,
-    a security-migrated pin with ``original_ref``, a custom repo outside the
-    catalogue, or a tag already at or ahead of the catalogue version).
+    Returns None when the recorded ref should stay untouched (e.g. a branch
+    like ``v0.4.1-maint``, a security-migrated pin with ``original_ref``, a
+    custom repo outside the catalogue, or a tag already at or ahead of the
+    catalogue version).
     """
     if info.get("original_ref"):
         return None
-    raw_ref = str(info.get("ref") or "").strip()
-    tag_ver = _semver_tuple(raw_ref.removeprefix("refs/tags/"))
-    if tag_ver is None:
+    tag_key = _semver_tag_key(str(info.get("ref") or ""))
+    if tag_key is None:
         return None
     entry = catalogue.get(slug)
     if entry is None:
         return None
     source = str(info.get("source") or "").strip()
     entry_install = str(getattr(entry, "install", "") or "").strip()
-    norm = lambda u: u.rstrip("/").removesuffix(".git").lower()
-    if source != slug and (not entry_install or norm(source) != norm(entry_install)):
+    if source != slug and (not entry_install or _norm_repo_url(source) != _norm_repo_url(entry_install)):
         return None
-    cat_ver = _semver_tuple(str(getattr(entry, "version", "") or ""))
-    if cat_ver is None or cat_ver <= tag_ver:
+    cat_key = _semver_tag_key(str(getattr(entry, "version", "") or ""))
+    if cat_key is None or cat_key <= tag_key:
         return None
     return str(getattr(entry, "ref", "") or "").strip()
 
@@ -1346,7 +1369,7 @@ def _update_plugins(verified_offers=None, *, only_slug: str | None = None) -> di
     if any(
         not info.get("original_ref")
         and slug not in offered_revisions
-        and _semver_tuple(str(info.get("ref") or "").strip().removeprefix("refs/tags/")) is not None
+        and _semver_tag_key(str(info.get("ref") or "")) is not None
         for slug, info in sources.items()
     ):
         try:
