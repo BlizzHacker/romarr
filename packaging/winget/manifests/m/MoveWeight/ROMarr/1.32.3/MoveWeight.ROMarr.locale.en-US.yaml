@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.32.2
+PackageVersion: 1.32.3
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,13 +29,11 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - ArrDock & *arr Companion Compatibility (#867): Exposes games_count, wanted_count, and queue_count on GET /api/v1/system/status and summary.total_speed_bps + summary.total_count on GET /api/v1/downloads/monitor so ArrDock and companion dashboards show live counts and multi-downloader speeds out of the box.
-  - Archive.org Search & Accented Titles (#870): Finds Archive.org games for platforms it cannot emulate and normalizes accented titles cleanly in search.
-  - ROM Hub Tag Updates & Honest Toasts (#866, #863): Advances tag-installed catalog plugins to newer catalog releases instead of reinstalling the old tag, and reports accurate toast messages across all Hub update buttons when nothing changed.
-  - RetroAchievements Review Follow-Ups (#864): Hardens RetroAchievements compatibility mode, Repairs UI, and file retirement edge cases.
-  - Health, Windows Library Doctor & Settings Save (#862, #869): Corrects Windows Library Doctor counts for shared physical folders, fixes Settings Save edge cases, and improves setup diagnostics and portable backup checks.
-  - Release CI Reliability (#868, #865): Raises the ci_evidence full-suite timeout from 20m to 40m so 12,100+ test runs complete reliably without timing out on release tags.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.2
+  - Switch \.nsz\ / \.xcz\ in RomM review import (#879): Compressed Switch packages (\.nsz\ and \.xcz\) now route cleanly through RomM review import and are detected as existing base games for subsequent updates and DLC.
+  - Multi-side / multi-disk auto-import (#877, #879): Distinct sides, disks, discs, and tapes of the same game (including per-disk archives) now auto-select and import together without pausing in \import-review\.
+  - All-or-nothing multi-part verification (#877, #879): If any disk or side of a multi-part game fails DAT verification or staged checks, newly published parts are rolled back (preserving any pre-existing library files) and the game stays wanted.
+  - Configurable interactive preview probe timeout (#877, #879): \GET /api/v1/queue/import-plan\ now uses a 25s timeout (configurable via \ROMARR_QUEUE_PROBE_TIMEOUT\, up to 600s) instead of being clamped to the 5s background queue timeout, and retries if it joined a shorter background poll.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.3
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

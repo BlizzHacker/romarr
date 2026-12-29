@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.32.3" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.3</url>
+      <description>
+        <ul>
+          <li>Switch \.nsz\ / \.xcz\ in RomM review import (#879): Compressed Switch packages (\.nsz\ and \.xcz\) now route cleanly through RomM review import and are detected as existing base games for subsequent updates and DLC.</li>
+          <li>Multi-side / multi-disk auto-import (#877, #879): Distinct sides, disks, discs, and tapes of the same game (including per-disk archives) now auto-select and import together without pausing in \import-review\.</li>
+          <li>All-or-nothing multi-part verification (#877, #879): If any disk or side of a multi-part game fails DAT verification or staged checks, newly published parts are rolled back (preserving any pre-existing library files) and the game stays wanted.</li>
+          <li>Configurable interactive preview probe timeout (#877, #879): \GET /api/v1/queue/import-plan\ now uses a 25s timeout (configurable via \ROMARR_QUEUE_PROBE_TIMEOUT\, up to 600s) instead of being clamped to the 5s background queue timeout, and retries if it joined a shorter background poll.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.32.2" date="2026-12-29">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.2</url>
       <description>

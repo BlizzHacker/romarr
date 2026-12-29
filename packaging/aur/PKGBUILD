@@ -1,6 +1,6 @@
 pkgname=romarr
-pkgver=1.32.2
-_upstream_version=1.32.2
+pkgver=1.32.3
+_upstream_version=1.32.3
 pkgrel=1
 pkgdesc='Find, verify and file games into your library'
 arch=('any')
@@ -10,7 +10,7 @@ depends=('bash' 'python' 'python-requests' 'libarchive')
 optdepends=('7zip: import 7z and split RAR archives')
 source=("$pkgname-$_upstream_version.tar.gz::https://github.com/BlizzHacker/romarr/archive/refs/tags/v$_upstream_version.tar.gz"
         'romarr')
-sha256sums=('bcfdaf3d7d9ee121a802ef1454df505f7a3643bcc7b4fec3897cba57903a659e'
+sha256sums=('86c8fbddf73058f38dbb05cbf3f41cb3709dc9fe08cc32b4f7792df26851922e'
             '7d83a4f7b47cb5064677284563742c73e63cba1097bc774df288b974b5eebd8e')
 
 package() {
