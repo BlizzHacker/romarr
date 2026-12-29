@@ -261,3 +261,27 @@ def test_changed_track_in_alias_view_makes_estimates_unavailable(tmp_path, monke
     assert result["summary"]["estimated_compression_savings_bytes"] is None
     assert result["compressible_discs"] == []
     assert all(not row["coverage_complete"] for row in result["roots"])
+
+
+
+def test_m3u8_uses_the_same_ownership_and_missing_reference_rules(tmp_path):
+    """Both playlist extensions supported by Conversion are descriptor metadata, not games."""
+    from romarr.format_scan import scan
+
+    _disc_file(tmp_path / "Game.iso", 20 * MIB)
+    playlist = tmp_path / "Game.m3u8"
+    playlist.write_text("Game.iso\n")
+    for result in (scan_library_health(tmp_path), scan_configured_libraries([tmp_path])):
+        assert result["coverage_complete"]
+        assert result["summary"]["duplicate_groups"] == 0
+        assert result["summary"]["compressible_disc_count"] == 1
+    playlist.write_text("Game.iso\nMissing.iso\n")
+    result = scan_library_health(tmp_path)
+    assert not result["coverage_complete"]
+    assert result["summary"]["broken_descriptors"] == 1
+    assert result["broken_descriptors"] == [
+        {"descriptor": "Game.m3u8", "missing_tracks": ["Missing.iso"]},
+    ]
+    assert result["summary"]["duplicate_groups"] is None
+    assert result["summary"]["estimated_compression_savings_bytes"] is None
+    assert scan(tmp_path).playlists[0].problems

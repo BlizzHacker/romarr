@@ -2,9 +2,10 @@
 
 Scans a local ROM directory (read-only, never modifies files) and produces a
 0-100 health score with concrete, actionable diagnostics:
-  - Broken multi-file disc sets (.cue referencing missing .bin/.img/.wav tracks)
+  - Broken CUE/GDI disc sets and M3U/M3U8 playlists
   - Zero-byte or suspiciously truncated files
-  - Uncompressed optical disc images (.iso/.bin/.img/.mdf) with CHD/RVZ savings estimate
+  - Complete disc sets and standalone ISO images with CHD/RVZ savings estimates
+  - Loose image files requiring format review before estimating savings
   - Duplicate base titles per platform (reclaimable 1G1R space)
 """
 
@@ -702,7 +703,8 @@ def scan_library_health(
     by_platform_title: _DuplicateUnits = duplicate_units if duplicate_units is not None else {}
 
     pending = [base]
-    parsers = {".cue": _parse_cue_lines, ".gdi": _parse_gdi_lines, ".m3u": _parse_m3u_lines}
+    parsers = {".cue": _parse_cue_lines, ".gdi": _parse_gdi_lines}
+    parsers.update(dict.fromkeys(format_scan._PLAYLISTS, _parse_m3u_lines))
     while pending:
         if not budget.directories or not budget.entries:
             truncated = True
@@ -829,7 +831,7 @@ def scan_library_health(
                 resolved = _descriptor_target(track_base, cur_dir, ref, track_identity, budget, missing)
                 if resolved is None:
                     usable = False
-                    if len(missing) == before or suffix == ".m3u":
+                    if len(missing) == before or suffix in format_scan._PLAYLISTS:
                         incomplete()
                     continue
                 target, target_info = resolved
@@ -866,7 +868,7 @@ def scan_library_health(
                     empty_files.append(rel)
                 continue
 
-            if ext not in (".cue", ".gdi", ".m3u", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
+            if ext not in parsers and ext not in (".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
                 subparts_lower = {part.lower() for part in rel_dir.parts[1:]}
                 is_extra_folder = bool(subparts_lower & {
                     "update", "updates", "dlc", "dlcs", "patch", "patches", "extras", "translations",
