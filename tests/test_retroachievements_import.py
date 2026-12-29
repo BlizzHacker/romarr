@@ -167,6 +167,23 @@ def test_the_staged_check_sees_loose_files(tmp_path):
     assert "not this one" in results[0].reason and not list(lib.rglob("*.sfc"))
 
 
+def test_a_rewriting_check_never_touches_a_hardlinkable_download(tmp_path):
+    """Hardlinks are preferred, but a staged check may rewrite the staged bytes."""
+    source = tmp_path / "Game (Japan).sfc"
+    source.write_bytes(USA)
+    lib = tmp_path / "lib"
+
+    def patch(path):
+        path.write_bytes(bytes(reversed(USA)))
+        return "Game (Japan) [T-En].sfc"
+
+    results = import_rom(source, by_slug("snes"), lib, prefer_hardlinks=True, staged_check=patch)
+    assert results[0].ok is True, results[0].reason
+    assert source.read_bytes() == USA, "the download keeps its own bytes"
+    assert results[0].destination.read_bytes() == bytes(reversed(USA))
+    assert results[0].verification.status != "verified", "the clean base's verdict is dropped"
+
+
 def test_required_hashes_endpoint_and_persistence(service):
     import threading
     from http.server import ThreadingHTTPServer

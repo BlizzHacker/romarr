@@ -141,6 +141,26 @@ def test_a_file_retired_from_another_library_hides_nothing_here(tmp_path):
     assert "Alien 3 (USA) (Rev 1).zip" in shown
 
 
+def test_a_same_named_file_on_another_platform_stays(tmp_path):
+    rows = ROWS + [Game(id="4", name="Alien 3", platform="genesis-slash-megadrive",
+                        file_name="Alien 3 (USA) (Rev 1).zip", origin="cloud")]
+
+    def retire(svc, root):
+        svc._remember_retired(str(root / "snes" / "Alien 3 (USA) (Rev 1).zip"), "snes")
+    shown, svc = _shelf(tmp_path, rows, retire)
+    assert "Alien 3 (USA) (Rev 1).zip" in shown, "only the SNES entry is the retired file"
+    assert svc._count_cache[0] == 3
+
+
+def test_romm_genesis_and_the_row_spelling_are_one_platform(tmp_path):
+    rows = [Game(id="1", name="Sonic", platform="genesis-slash-megadrive", file_name="Sonic (USA).zip", origin="cloud")]
+
+    def retire(svc, root):
+        svc._remember_retired(str(root / "genesis" / "Sonic (USA).zip"), "genesis")
+    shown, _ = _shelf(tmp_path, rows, retire)
+    assert shown == set()
+
+
 def test_a_verified_replacement_remembers_the_file_it_retired(patching):
     svc, lib, old, listed, patches, calls, tmp = patching
     sweep(svc, tmp, "Clock Tower", "Clock Tower (Japan).sfc", SNES_BASE)

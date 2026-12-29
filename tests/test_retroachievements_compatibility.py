@@ -29,6 +29,14 @@ def test_an_install_with_the_old_rule_on_starts_with_the_switch_on(tmp_path):
     assert Store(str(path)).settings["retroachievements_compatibility"] is False, "a saved choice stands"
 
 
+def test_restoring_a_backup_with_the_old_rule_turns_the_switch_on(tmp_path):
+    path = tmp_path / "s.json"
+    store = Store(str(path))
+    store.restore_settings({"import_require_retroachievements": True})
+    assert store.settings["retroachievements_compatibility"] is True
+    assert Store(str(path)).settings["retroachievements_compatibility"] is True, "and it is saved"
+
+
 def test_repairs_say_how_to_turn_it_on_when_off(library):
     svc, *_ = library
     svc.store.update_settings({"retroachievements_compatibility": False})

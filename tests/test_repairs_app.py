@@ -226,6 +226,7 @@ def test_a_file_in_two_libraries_is_repaired_where_its_platform_imports_go(tmp_p
         "status": "available", "games": [{"game_id": 273, "title": "Alien 3"}]})
     monkeypatch.setattr(ra.Catalogue, "releases", lambda _s, p, k, gid: {
         "status": "available", "game_id": gid, "title": "Alien 3", "releases": [release("Alien 3 (USA)", USA)]})
+    monkeypatch.setattr(ra.Catalogue, "title", lambda _s, p, k, gid: {273: "Alien 3"}.get(gid, ""))
     target = tmp_path / "RomM copy" / "snes" / "Alien 3 (USA) (Rev 1).zip"
     sandbox = tmp_path / "Sandbox" / "snes" / "Alien 3 (USA) (Rev 1).zip"
     [case] = svc.repair_cases()["cases"]

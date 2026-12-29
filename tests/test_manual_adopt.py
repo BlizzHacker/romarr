@@ -350,6 +350,24 @@ def test_a_different_release_is_refused_even_when_forced(service, tmp_path):
     assert path.exists(), "the source is left where it was"
 
 
+def test_the_expected_hash_is_checked_on_the_copy_that_is_filed(service, tmp_path, monkeypatch):
+    """A source rewritten between the hash check and the copy is not filed."""
+    from romarr import library
+    svc, lib = service
+    path = drop(tmp_path, "Alien 3 (USA).sfc", SNES_ROM)
+    original = library._PathSource.copy
+
+    def swapped(self, *args, **kwargs):
+        path.write_bytes(bytes(reversed(SNES_ROM)))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(library._PathSource, "copy", swapped)
+    got = svc.adopt(str(path), "snes", expected_retroachievements_hash=_ra_md5(SNES_ROM))
+    assert got["ok"] is False and got["imported"] == [], got
+    assert "expected hash" in got["refused"][0]["reason"]
+    assert not any(lib.rglob("*.sfc")), "the changed bytes were filed"
+
+
 def test_an_expected_hash_needs_a_rom_it_can_hash(service, tmp_path):
     svc, lib = service
     # A zip holding one SNES ROM can be hashed (tests/test_retroachievements_zip_app.py); a 7z cannot.

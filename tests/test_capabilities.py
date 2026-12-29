@@ -65,11 +65,11 @@ def test_every_feature_opens_a_page_that_exists():
 
 
 def test_every_setup_check_uses_a_known_shape():
-    known = {"list", "setting", "env", "builtin", "hub", "hub_search", "any"}
+    known = {"list", "setting", "env", "builtin", "hub", "hub_search", "any", "all"}
 
     def walk(check):
         assert set(check) & known or not check, check
-        for inner in check.get("any") or []:
+        for inner in (check.get("any") or []) + (check.get("all") or []):
             walk(inner)
 
     for row in caps.builtin_features():
@@ -92,6 +92,9 @@ def test_setup_checks():
     assert caps.check_setup({"env": "ROMM_URL"}, c)
     assert not caps.check_setup({"env": "NOPE"}, c)
     assert caps.check_setup({"any": [{"env": "NOPE"}, {"list": "indexers"}]}, c)
+    assert caps.check_setup({"all": [{"env": "ROMM_URL"}, {"list": "indexers"}]}, c)
+    assert not caps.check_setup({"all": [{"env": "NOPE"}, {"list": "indexers"}]}, c)
+    assert not caps.check_setup({"all": []}, c)
     assert caps.check_setup({"hub": True}, c)
     assert not caps.check_setup({"hub_search": True}, c)
     assert not caps.check_setup({"unknown": 1}, c)
@@ -412,3 +415,11 @@ def test_android_directory_reports_embedded_runtime_without_overclaiming():
         item = caps.find(items, "plugin:" + slug)
         assert item["os"]["android"] == "server"
         assert "through a ROMarr server" in item["android_note"]
+
+
+def test_retroachievements_compatibility_needs_the_switch_and_the_key():
+    row = next(r for r in caps.builtin_features() if r["id"] == "retroachievements-compatibility")
+    on = {"retroachievements_compatibility": True}
+    assert not caps.check_setup(row["setup"], ctx(settings=on, env={})), "the switch alone"
+    assert not caps.check_setup(row["setup"], ctx(env={"ROMARR_RETROACHIEVEMENTS_API_KEY": "x"})), "the key alone"
+    assert caps.check_setup(row["setup"], ctx(settings=on, env={"ROMARR_RETROACHIEVEMENTS_API_KEY": "x"}))

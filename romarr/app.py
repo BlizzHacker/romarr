@@ -39,7 +39,7 @@ import hmac
 import inspect
 import dataclasses
 import json
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
@@ -85,7 +85,7 @@ from . import replacement  # a verified download replaces a library file
 from . import repairs  # the case-by-case repairs page
 from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_configured_libraries, scan_library_health
-from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
+from .revision_upgrades import compare_upgrade, scan_upgrade_candidates, support_key
 from .libraries import (
     FolderScanError, Game, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     initial_library_kind, jellyfin_auth_headers, library_credential_origin, library_environment_profile, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
@@ -2040,8 +2040,7 @@ class ROMarr:
                             break
                         shown = [g for g in batch
                                  if not (retired and g.origin == "cloud"
-                                         and ((self._slug_of(g), g.file_name) in retired
-                                              or ("", g.file_name) in retired))]
+                                         and (self._retired_platform(g.platform), g.file_name) in retired)]
                         hidden += len(batch) - len(shown)
                         leftovers.extend((library_id, str(g.id), g.file_name)
                                          for g in batch if g not in shown)
@@ -8147,7 +8146,7 @@ class ROMarr:
     def revision_retroachievements(self, games) -> tuple[dict, dict]:
         """What RetroAchievements says about each library file, for revision advice.
 
-        Per game id: whether the owned file's hash is supported, and, for an
+        Per row (`revision_upgrades.support_key`): whether the owned file's hash is supported, and, for an
         unsupported file whose set the title names unambiguously, the set's
         supported releases ranked by the criteria. Only files ROMarr can hash
         are checked, through `retroachievements_check`. Returns the mapping and
@@ -8168,7 +8167,7 @@ class ROMarr:
                                                  getattr(g, "source", ""), getattr(g, "library_id", ""))
             status = found.get("status")
             if status == "available":
-                out[str(g.id)] = {"supported": True, "releases": []}
+                out[support_key(g.id, getattr(g, "library_id", ""))] = {"supported": True, "releases": []}
                 continue
             if status != "no_match":
                 summary["skipped"] += 1
@@ -8192,7 +8191,8 @@ class ROMarr:
                 prefer=settings.get("retroachievements_prefer", "retail"),
                 tagged=settings.get("retroachievements_tagged_releases", True),
                 owned=str(getattr(g, "file_name", "") or g.name))
-            out[str(g.id)] = {"supported": False, "releases": [row["name"] for row in kept]}
+            out[support_key(g.id, getattr(g, "library_id", ""))] = {
+                "supported": False, "releases": [row["name"] for row in kept]}
         return out, summary
 
     #: Largest RAChecker handoff the repairs page keeps.
@@ -8462,10 +8462,12 @@ class ROMarr:
             return 200, {**out, "action": "patch", "message": message}
         if not pick["bases"]:
             return self._patch_current_file(case, pick, game)
-        names = [b["name"] for b in pick["bases"] if b["name"]]
+        # A request takes up to 64 names, and the release itself is one of them.
+        bases = pick["bases"][:63]
+        names = [b["name"] for b in bases if b["name"]]
         code, out = self.request_replacement(game, case["platform"], case["current_file"], [pick["hash"]],
                                              names=names + [pick["name"]],
-                                             bases=[b["hash"] for b in pick["bases"]], search=True)
+                                             bases=[b["hash"] for b in bases], search=True)
         what = "the clean base " + " or ".join(names) if names else "the clean base"
         return self._repair_outcome(code, out, "base-and-patch", what + ", to patch on import")
 
@@ -9818,10 +9820,8 @@ class ROMarr:
                         "file": source.name, "reason": scan_refusal["reason"],
                         "needs_force": False}], "imported": []}
                 ra_hash = None
-                manual_staged_check = None
                 if expected_ra:
-                    # Hash what is about to be filed, after any scanner staging,
-                    # and re-verify inside import_rom's private staging directory.
+                    # Hash what is about to be filed, after any scanner staging.
                     ra_hash = retroachievements.rom_hash(staged_source, platform.slug, staged_source.parent)
                     if ra_hash is None:
                         return ra_refusal("ROMarr could not compute a RetroAchievements hash for this file.")
@@ -9830,14 +9830,12 @@ class ROMarr:
                             f"This ROM has RetroAchievements hash {ra_hash}, not the expected "
                             f"{expected_ra}. Nothing was imported.", ra_hash)
 
-                    def manual_staged_check(path: Path) -> str | None:
-                        staged_digest = retroachievements.rom_hash(path, platform.slug, path.parent)
-                        if staged_digest != expected_ra:
-                            raise ValueError(
-                                f"This ROM has RetroAchievements hash {staged_digest or 'unknown'}, "
-                                f"not the expected {expected_ra}. Nothing was imported."
-                            )
-                        return None
+                def ra_staged(path: Path) -> None:
+                    # The bytes about to be published, not the source read above.
+                    if retroachievements.rom_hash(path, platform.slug, path.parent) != expected_ra:
+                        raise ValueError("RetroAchievements: the copy to be imported does not have the "
+                                         f"expected hash {expected_ra}; nothing was imported.")
+
                 outcomes = import_rom(staged_source, import_platform, self.library_root(target_cfg),
                                       dats=self.dats,
                                       # A matched RetroAchievements hash names the exact
@@ -9854,7 +9852,7 @@ class ROMarr:
                                       requested_game=requested_game,
                                       catalog_platforms=catalog_platforms,
                                       staged_scan=self._extracted_scanner(source.name, platform, None),
-                                      staged_check=manual_staged_check,
+                                      staged_check=ra_staged if expected_ra else None,
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -17889,16 +17887,15 @@ class ROMarr:
         """
         required = self._required_hashes_for(platform, queue_item)
         game = getattr(queue_item, "game", "") if queue_item is not None else ""
-        replaces_at_check = self.store.replaces(game, platform.slug) if required and game else ""
         bases = self.store.base_hashes(game, platform.slug) if required and game else []
+        # The request this import is checked against, so retiring the old file
+        # afterwards can confirm the request has not changed in the meantime.
+        request = (self.store.replaces(game, platform.slug) if required and game else "",
+                   tuple(sorted(required)))
         rule = (self.retroachievements_compatibility()
                 and platform.slug in retroachievements.CARTRIDGES)
         if not required and not rule:
             return None
-
-        def mark_verified():
-            if queue_item is not None and replaces_at_check and required:
-                queue_item._verified_replacement = (replaces_at_check, frozenset(required))
 
         def refuse(detail: str, release_fault: bool, refused_hash: str = ""):
             if queue_item is not None and release_fault:
@@ -17916,12 +17913,12 @@ class ROMarr:
                 refuse("RetroAchievements: ROMarr could not compute this file's hash.", True)
             if required:
                 if digest in required:
-                    mark_verified()
+                    queue_item.ra_verified_request = request
                     return None
                 if digest in bases:
-                    patched_name = self._patch_staged_base(path, platform.slug, digest, required, game, refuse)
-                    mark_verified()
-                    return patched_name
+                    name = self._patch_staged_base(path, platform.slug, digest, required, game, refuse)
+                    queue_item.ra_verified_request = request
+                    return name
                 refuse(f"RetroAchievements hash {digest} is not one this request requires.", True,
                        digest)
             key = getattr(self, "_ra_key", "")
@@ -18012,11 +18009,16 @@ class ROMarr:
         """
         game, slug = queue_item.game, platform.slug
         old = self.store.replaces(game, slug)
-        current_required = frozenset(self.store.required_hashes(game, slug))
-        if not old or not current_required:
+        required = self.store.required_hashes(game, slug)
+        if not old or not required:
             return
-        verified = getattr(queue_item, "_verified_replacement", None)
-        if verified is not None and verified != (old, current_required):
+        if getattr(queue_item, "ra_verified_request", None) != (old, tuple(sorted(required))):
+            # Another repair changed the request while this download imported:
+            # its hashes were not the ones checked, so nothing is deleted or fulfilled.
+            self.store.record(Event(kind="failed", game=game, platform=slug, library=label,
+                                    release=queue_item.release,
+                                    detail=f"{old} was not retired: the replacement request changed "
+                                           "while this download was imported"))
             return
         imported = [Path(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None)]
         self._retire_file(Path(old), imported, self.library_root(target_cfg),
@@ -18033,7 +18035,8 @@ class ROMarr:
         if result.ok:
             self._remember_retired(result.path, slug)
             for entry, rom_id in entries:
-                self._drop_romm_entry(entry, rom_id, old.name, game=game, slug=slug, require_missing=False)
+                # Usually RomM has not rescanned yet; the next refresh tries again.
+                self._drop_romm_entry(entry, rom_id, old.name, game=game, slug=slug)
             self.store.record(Event(kind="replaced", game=game, platform=slug, library=label,
                                     release=release,
                                     detail=f"{result.path} replaced by "
@@ -18067,43 +18070,51 @@ class ROMarr:
 
     def _clean_replaced_entries(self) -> None:
         """Remove RomM entries left by earlier replacements, a few per refresh."""
-        # Settled entries, removed or kept, are not asked about again.
+        # Settled entries, removed or kept, are not asked about again. One
+        # that could not be decided (RomM unreachable, not yet missing, the
+        # delete refused) is retried, behind entries tried fewer times.
         settled = self.__dict__.setdefault("_kept_leftovers", set())
-        todo = [row for row in getattr(self, "_romm_leftovers", ()) if row[:2] not in settled]
+        tries = self.__dict__.setdefault("_leftover_tries", Counter())
+        todo = sorted((row for row in getattr(self, "_romm_leftovers", ()) if row[:2] not in settled),
+                      key=lambda row: tries[row[:2]])
         for library_id, rom_id, name in todo[:self.CLEANUP_PER_REFRESH]:
             entry = self._library_source("", library_id)
-            if entry is not None:
-                self._drop_romm_entry(entry, rom_id, name, game=Path(name).stem, slug="", require_missing=True)
-            settled.add((library_id, rom_id))
+            outcome = (self._drop_romm_entry(entry, rom_id, name, game=Path(name).stem, slug="")
+                       if entry is not None else "")
+            if outcome:
+                settled.add((library_id, rom_id))
+                tries.pop((library_id, rom_id), None)
+            else:
+                tries[(library_id, rom_id)] += 1
 
-    def _drop_romm_entry(self, entry, rom_id: str, name: str, *, game: str, slug: str,
-                         require_missing: bool) -> bool:
+    def _drop_romm_entry(self, entry, rom_id: str, name: str, *, game: str, slug: str) -> str:
         """Delete one RomM entry whose file a verified replacement removed, if nothing is attached.
 
-        Only the database entry goes, never a file. Saves, states, screenshots,
-        notes, or collections keep the entry (hidden from ROMarr's lists), and
-        History says why. A leftover found later must also be missing from disk
-        by RomM's own account. True when the entry was removed.
+        Only the database entry goes, never a file, and only once RomM itself
+        reports the file missing from disk. Saves, states, screenshots, notes,
+        or collections keep the entry (hidden from ROMarr's lists), and History
+        says why. "removed" or "kept" when that is settled; "" when it could
+        not be decided yet.
         """
         cfg, backend = entry
         check = getattr(backend, "rom_attachments", None)
         delete = getattr(backend, "delete_rom_entry", None)
         if not callable(check) or not callable(delete):
-            return False
+            return ""
         found = check(rom_id)
-        if found is None or (require_missing and not found["missing"]):
-            return False
+        if found is None or not found["missing"]:
+            return ""
         label = str(cfg.get("name") or "RomM")
         if found["attached"]:
             held = ", ".join(f"{count} {kind}" for kind, count in sorted(found["attached"].items()))
             self.store.record(Event(kind="cleaned", game=game, platform=slug, library=label, release=name,
                                     detail=f"kept RomM's entry for {name}: it holds {held}"))
-            return False
+            return "kept"
         if not delete(rom_id):
-            return False
+            return ""
         self.store.record(Event(kind="cleaned", game=game, platform=slug, library=label, release=name,
                                 detail=f"removed RomM's entry for {name}, replaced by a verified file"))
-        return True
+        return "removed"
 
     #: Retired files remembered for hiding RomM's leftover entries.
     MAX_RETIRED_FILES = 5000
@@ -18115,32 +18126,34 @@ class ROMarr:
             self.store.delete_item("retired_files", old["id"])
         self.store.put_item("retired_files", {"id": str(path), "path": str(path), "platform": slug})
 
+    @staticmethod
+    def _retired_platform(slug) -> str:
+        """One spelling per platform, so RomM's `genesis` and a row's `genesis-slash-megadrive` agree."""
+        slug = str(slug or "").casefold()
+        return retroachievements.ALIASES.get(slug, slug)
+
     def _retired_names(self, cfg: dict) -> set[tuple[str, str]]:
-        """The `(platform, file_name)` pairs in one library that verified replacements deleted.
+        """The (platform, name) of files in one library that verified replacements deleted.
 
         RomM keeps a deleted file's entry, marked missing from the filesystem,
         until its own cleanup removes it. Includes replacements recorded in
-        History before ROMarr remembered them separately.
+        History before ROMarr remembered them separately. The platform keeps a
+        same-named file on another platform from being taken for the retired one.
         """
         if getattr(self, "store", None) is None or not (cfg.get("path") or getattr(self, "library", None)):
             return set()
         root = self.library_root(cfg)
-        entries: list[tuple[str, str]] = [
-            (str(item.get("platform") or ""), str(item.get("path") or ""))
-            for item in self.store.list_items("retired_files")
-        ]
+        paths = {(str(item.get("path") or ""), item.get("platform"))
+                 for item in self.store.list_items("retired_files")}
         for event in self.store.history(limit=0, kind="replaced"):
-            entries.append((
-                str(event.get("platform") or ""),
-                str(event.get("detail") or "").split(" replaced by ", 1)[0],
-            ))
-        names: set[tuple[str, str]] = set()
-        for plat_slug, path in entries:
-            if not path:
+            paths.add((str(event.get("detail") or "").split(" replaced by ", 1)[0], event.get("platform")))
+        names = set()
+        for path, platform in paths:
+            if not path or not platform:
                 continue
             file = Path(path)
             if file.is_relative_to(root) and file != root:
-                names.add((plat_slug, file.name))
+                names.add((self._retired_platform(platform), file.name))
         return names
 
     @staticmethod
@@ -21558,6 +21571,7 @@ def make_handler(service: ROMarr):
                         "name": getattr(g, "name", ""),
                         "file_name": getattr(g, "file_name", ""),
                         "platform": getattr(g, "platform", ""),
+                        "library_id": getattr(g, "library_id", ""),
                     }
                     for g in library_rows
                 ]

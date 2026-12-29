@@ -699,7 +699,14 @@
     "patch"
    ],
    "setup": {
-    "setting": "retroachievements_compatibility"
+    "all": [
+     {
+      "setting": "retroachievements_compatibility"
+     },
+     {
+      "env": "ROMARR_RETROACHIEVEMENTS_API_KEY"
+     }
+    ]
    },
    "os": {
     "windows": "yes",

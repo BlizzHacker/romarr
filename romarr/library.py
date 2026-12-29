@@ -2215,9 +2215,10 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     try:
         source = _source_for(download, platform, member_paths=member_paths)
         if isinstance(source, _PathSource):
-            # A request-gated or staged-check import must copy into private staging;
-            # a hardlink would let another process mutate verified bytes or let a
-            # patching callback overwrite the download client's source file.
+            # A request-gated import must copy into private staging; a hardlink
+            # would let another process mutate already-verified staged bytes.
+            # A staged check reads the bytes it approves and may rewrite them
+            # (a patched base), which must never reach the download's inode.
             source.prefer_hardlinks = prefer_hardlinks and requested_game is None and staged_check is None
         candidates = source.names()
         chosen_sets = source.rom_sets(platform)
@@ -2501,6 +2502,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                                 results.append(ImportResult(False, moved, _existing_destination(moved)))
                                 continue
                             destination = moved
+                            # The DAT verdict described the clean base, not these bytes.
+                            verdict = Match(UNKNOWN, detail="rewritten by the staged check")
                             if hash_index is not None:
                                 with staged.open("rb") as copied:
                                     imported_sha1 = stream_sha1(copied)

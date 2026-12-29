@@ -5294,6 +5294,10 @@ function wireGameManual(d,current){
 // options.fetch(release, say) downloads and applies a release's listed patch;
 // options.patchNote explains that a patch-made release needs an already patched file.
 async function raChooseRelease(box,input,platform,findGames,options={}){
+  // The newest lookup owns the box: an earlier one that answers late, or one
+  // for a platform since changed (raForget), changes nothing.
+  const lookup=box.raLookup={};
+  const live=mine=>box.isConnected&&box.raLookup===mine;
   const message=document.createElement('span');
   message.className='help';
   message.setAttribute('role','status');
@@ -5306,10 +5310,11 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
     no_match:'No RetroAchievements set with achievements matched.'
   })[status]||'RetroAchievements could not be reached right now.';
   const showReleases=async game=>{
+    const mine=box.raLookup={};
     message.textContent='Listing supported releases…';
     const q=new URLSearchParams({platform,game:String(game)});
     const got=await j('/api/v1/retroachievements/releases?'+q).catch(()=>null);
-    if(!box.isConnected)return;
+    if(!live(mine))return;
     if(got?.status!=='available'||!Array.isArray(got.releases)){message.textContent=problem(got?.status);return;}
     const pick=document.createElement('select');
     pick.setAttribute('aria-label','Supported RetroAchievements release');
@@ -5378,7 +5383,7 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
   };
   message.textContent='Looking up the RetroAchievements set…';
   const found=await findGames().catch(()=>null);
-  if(!box.isConnected)return;
+  if(!live(lookup))return;
   const games=found?.status==='available'&&Array.isArray(found.games)?found.games:[];
   if(games.length===1)return showReleases(games[0].game_id);
   if(games.length>1){
@@ -5393,6 +5398,14 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
   }
   askForLink();
   message.textContent=found&&found.status!=='no_match'?problem(found.status):'No set matched by title. Paste the game page link.';
+}
+// Drop a release choice made for another platform: the list, the hash, any lookup still running.
+function raForget(box,input){
+  if(!box)return;
+  box.raLookup=null;
+  const picked=box.querySelector('select');
+  box.replaceChildren();
+  if(picked&&input)input.value='';
 }
 function gamePatchCard(d){
   if(!d.patchable)return '';
@@ -5912,6 +5925,8 @@ RENDER.repairs=async()=>{
       <label class="btn ghost" style="cursor:pointer">Import a RAChecker Handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
       ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the Handoff</button>':''}</div></details>
     ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
+  // Whether the user is still on this visit to Repairs, after an await.
+  const here=()=>activePage==='repairs'&&version===pageVersion;
   const send=async(url,body)=>{
     const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const data=await r.json().catch(()=>({}));
@@ -5924,10 +5939,10 @@ RENDER.repairs=async()=>{
     try{body=JSON.parse(await file.text());}catch(_){toast('That file is not JSON.');return;}
     const r=await send('/api/v1/repairs/handoff',body);
     toast(r.ok?'Handoff saved.':(r.message||'The handoff was refused.'));
-    if(r.ok)go('repairs');
+    if(r.ok&&here())go('repairs');
   };
   const clear=$('#repair-handoff-clear');
-  if(clear)clear.onclick=async()=>{await send('/api/v1/repairs/handoff/clear',{});go('repairs');};
+  if(clear)clear.onclick=async()=>{await send('/api/v1/repairs/handoff/clear',{});if(here())go('repairs');};
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
     const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
@@ -5954,19 +5969,31 @@ RENDER.repairs=async()=>{
   });
   // While a repair runs, check every few seconds and update each card in
   // place: a finished one says so and leaves the list, no reload needed, and
-  // a choice or path being typed elsewhere on the page is kept.
+  // a choice or path being typed elsewhere on the page is kept. Each visit
+  // owns its timer; a timer left from an earlier visit is stopped.
   function watch(){
-    if(REPAIR_WATCH)return;
+    if(!here()||(REPAIR_WATCH&&REPAIR_WATCH.version===version))return;
+    if(REPAIR_WATCH)clearInterval(REPAIR_WATCH.timer);
     let rounds=0;
-    REPAIR_WATCH=setInterval(async()=>{
-      if(activePage!=='repairs'||version!==pageVersion||++rounds>225){clearInterval(REPAIR_WATCH);REPAIR_WATCH=null;return;}
+    const mine={version};
+    const stop=()=>{clearInterval(mine.timer);if(REPAIR_WATCH===mine)REPAIR_WATCH=null;};
+    mine.timer=setInterval(async()=>{
+      if(!here()||++rounds>225){stop();return;}
       const now=await j('/api/v1/repairs').catch(()=>null);
+      if(!here()){stop();return;}
       if(!now||!Array.isArray(now.cases))return;
+      if(now.enabled===false){stop();return;}
+      // A case missing from a complete answer was repaired: ROMarr's own
+      // check no longer finds the old file. An incomplete answer (the library
+      // still reading, files skipped or deferred) proves nothing yet.
+      const sum=now.summary||{};
+      const complete=!now.library_reading&&now.retroachievements==='available'&&!sum.skipped&&!sum.deferred;
       const byKey=new Map(now.cases.map(x=>[x.key,x]));
       let busy=false;
       document.querySelectorAll('.repair-case[data-key]').forEach(card=>{
         if(card.dataset.done)return;
         const c=byKey.get(card.dataset.key), status=card.querySelector('.repair-status');
+        if(!c&&!complete){busy=true;return;}
         if(!c||c.state==='confirmed'){
           card.dataset.done='1';
           if(status)status.innerHTML='<b>Repaired.</b> The supported release is in the library and the old file is gone.';
@@ -5979,8 +6006,9 @@ RENDER.repairs=async()=>{
         if(pill)pill.textContent=STATE[c.state]||c.state;
         if(c.state==='requested')busy=true;
       });
-      if(!busy){clearInterval(REPAIR_WATCH);REPAIR_WATCH=null;}
+      if(!busy)stop();
     },8000);
+    REPAIR_WATCH=mine;
   }
   if(d.cases.some(c=>c.state==='requested'))watch();
 };
@@ -16649,6 +16677,8 @@ RENDER.manualimport=async()=>{
       if(raPick)raPick.onclick=()=>raChooseRelease(row.querySelector('.mi-ra-list'),row.querySelector('.mi-ra'),
         row.querySelector('.mi-pf').value,()=>j('/api/v1/retroachievements/releases?'+new URLSearchParams({
           platform:row.querySelector('.mi-pf').value,name:row.querySelector('td').textContent})),{patchNote:true});
+      const pf=row.querySelector('.mi-pf');
+      if(raPick&&pf)pf.addEventListener('change',()=>raForget(row.querySelector('.mi-ra-list'),row.querySelector('.mi-ra')));
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{

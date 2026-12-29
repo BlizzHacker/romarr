@@ -241,6 +241,23 @@ def test_repair_downloads_the_base_when_the_library_has_none(library, monkeypatc
     assert svc.store.release_names(game, "snes")[0] == "Clock Tower (Japan)", "the base's name is searched first"
 
 
+def test_a_repair_with_many_clean_bases_stays_within_the_request_limits(library, monkeypatch):
+    from romarr import repairs
+    svc, root, rev1, base, old_ct = library
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.local_path != str(base)], 0, "")
+    base.unlink()
+    monkeypatch.setattr(svc, "request", lambda game, slug: {"ok": True, "release": "Clock Tower (Japan).zip"})
+    many = tuple(repairs.Candidate(f"Clock Tower (Base {n})", f"{n:032x}") for n in range(70))
+    monkeypatch.setattr(repairs, "patch_bases", lambda case, candidate: many if candidate.patch_url else ())
+    assert svc.save_repairs_handoff(handoff_for(old_ct))[0] == 200
+    ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+    code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
+    assert code == 200 and out["action"] == "base-and-patch", out
+    game = out["game"]
+    assert len(svc.store.base_hashes(game, "snes")) == 63
+    assert ENGLISH in svc.store.release_names(game, "snes"), "the chosen release stays in the request"
+
+
 def test_repair_refuses_unknown_cases_and_releases_over_http(library):
     svc, *_ = library
     alien = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)

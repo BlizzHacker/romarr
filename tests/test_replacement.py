@@ -68,6 +68,29 @@ def test_retire_refuses_a_file_swapped_for_a_symlink(library):
     assert outside.read_bytes() == b"not in the library" and old.is_symlink(), "neither the link nor its target is touched"
 
 
+@pytest.mark.skipif(not {os.open, os.unlink} <= os.supports_dir_fd, reason="needs dir_fd support")
+def test_retire_refuses_a_parent_swapped_for_a_symlink_after_the_check(library, tmp_path, monkeypatch):
+    """The platform folder becomes a link out of the library between validation and deletion."""
+    from romarr import replacement
+    root, old, new, _ = library
+    away = tmp_path / "away"
+    away.mkdir()
+    victim = away / old.name
+    victim.write_bytes(b"outside the library")
+    real = replacement._same_file
+
+    def swap(one, other):
+        if (root / "snes").is_dir() and not (root / "snes").is_symlink():
+            (root / "snes").rename(root / "snes.moved")
+            (root / "snes").symlink_to(away, target_is_directory=True)
+        return real(one, other)
+
+    monkeypatch.setattr(replacement, "_same_file", swap)
+    result = retire(old, [new], [root])
+    assert result.ok is False, result
+    assert victim.read_bytes() == b"outside the library", "nothing outside the root is deleted"
+
+
 def test_retire_refuses_paths_outside_the_roots_and_directories(library):
     root, _, new, outside = library
     assert retire(outside, [new], [root]).ok is False and outside.exists()

@@ -75,31 +75,46 @@ def retire(old: Path, imported: Iterable[Path], roots: Iterable[Path]) -> Retire
     for kept in imported:
         if _same_file(target, Path(kept)):
             return Retired(False, shown, 'not retired: it is the file that was just imported')
+    root = max((r for r in (Path(r).resolve() for r in roots) if target.is_relative_to(r)),
+               key=lambda r: len(r.parts))
     try:
-        if hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
-            dfd = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                st = os.lstat(target.name, dir_fd=dfd)
-                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                    return Retired(False, shown, 'not retired: it is no longer a regular file')
-                for kept in imported:
-                    try:
-                        if os.path.samestat(st, os.lstat(kept)):
-                            return Retired(False, shown, 'not retired: it is the file that was just imported')
-                    except OSError:
-                        pass
-                os.unlink(target.name, dir_fd=dfd)
-            finally:
-                os.close(dfd)
-        else:
-            mode = os.lstat(target).st_mode
-            if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
-                return Retired(False, shown, 'not retired: it is no longer a regular file')
-            os.unlink(target)
+        if not _unlink_beneath(root, target):
+            return Retired(False, shown, 'not retired: it is no longer a regular file')
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         return Retired(False, shown, f'could not delete it: {reason}')
     return Retired(True, shown, 'replaced file deleted')
+
+
+def _unlink_beneath(root: Path, target: Path) -> bool:
+    '''Delete a regular file under the root without following a symlink on the way; False if not one.
+
+    Where the OS allows, each directory below the root is opened relative to
+    the one above it, refusing symlinks, and the file is checked and deleted
+    through that last directory. A directory swapped for a symlink after the
+    target was validated then fails the walk instead of leading outside the root.
+    '''
+    parts = target.relative_to(root).parts
+    if not ({os.open, os.stat, os.unlink} <= os.supports_dir_fd):
+        mode = os.lstat(target).st_mode
+        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+            return False
+        os.unlink(target)
+        return True
+    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(root, flags)
+    try:
+        for part in parts[:-1]:
+            below = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        mode = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode
+        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+            return False
+        os.unlink(parts[-1], dir_fd=fd)
+        return True
+    finally:
+        os.close(fd)
 
 
 #: Suffixes a release or file name may end in, dropped before names are compared.
@@ -124,7 +139,8 @@ def _without_platform_tags(text: str) -> str:
     return _TAG.sub(lambda m: '' if m.group(1).strip().casefold() in _PLATFORM_TAGS else m.group(0), text)
 
 
-def _without_suffix(name: str) -> str:
+def without_suffix(name: str) -> str:
+    '''The name without a ROM or archive suffix (two, as in `Game.sfc.zip`); `v1.0` keeps its `.0`.'''
     text = str(name or '').strip()
     for _ in range(2):  # `Game.sfc.zip`
         stem, dot, suffix = text.rpartition('.')
@@ -132,6 +148,9 @@ def _without_suffix(name: str) -> str:
             break
         text = stem
     return text
+
+
+_without_suffix = without_suffix
 
 
 def release_titles(names: Iterable[str]) -> list[str]:
@@ -208,6 +227,12 @@ def _identity(name: str):
             languages = frozenset(low)
         else:
             other.append(' '.join(re.findall(r'[0-9a-z]+', content.casefold())))
+    # Words outside the tags after the title, as in `Alien 3 (USA) + Predator
+    # (USA)`, name something more than the release: they count as a tag.
+    rest = _ALL_TAGS.sub(' ', text[len(re.split(r'[(\[]', text, maxsplit=1)[0]):])
+    words = re.findall(r'[0-9a-z]+', rest.casefold())
+    if words:
+        other.append('+ ' + ' '.join(words))
     return title, frozenset(regions), languages, tuple(sorted(other))
 
 

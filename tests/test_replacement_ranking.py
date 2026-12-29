@@ -57,6 +57,12 @@ CASES = {
          "Alien 3 (USA).zip", "Alien 3 (Europe) [h1].zip"],
         ["Alien 3 (USA).zip", "Alien 3 (Europe).zip", "Alien 3 (Japan).zip", "Alien 3 (Europe) [h1].zip"],
     ),
+    "a compilation is not the named release": (
+        "snes", "Alien 3",
+        ["Alien 3 (USA).sfc"],
+        ["Alien 3 (USA) + Predator (USA).zip", "Alien 3 (USA).zip"],
+        ["Alien 3 (USA).zip"],
+    ),
 }
 
 
