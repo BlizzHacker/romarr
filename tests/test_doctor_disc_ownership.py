@@ -71,6 +71,21 @@ def test_gdi_descriptor_is_one_disc_and_playlist_is_not_another(tmp_path):
     assert result["compressible_discs"][0]["path"] == "Game.gdi"
 
 
+def test_gdi_blank_lines_do_not_change_disc_ownership_or_estimate(tmp_path):
+    """Conversion ignores blank lines before, between, and after GDI records."""
+    _disc_file(tmp_path / "track.bin", 20 * MIB)
+    gdi = tmp_path / "Game.gdi"
+    for contents in ("1\n1 0 4 2352 track.bin 0\n", " \n\n1\n \n1 0 4 2352 track.bin 0\n\n"):
+        gdi.write_text(contents)
+        result = scan_library_health(tmp_path)
+        assert result["coverage_complete"]
+        assert result["summary"]["compressible_disc_count"] == 1
+        assert result["summary"]["compressible_bytes"] == 20 * MIB
+        assert result["summary"]["estimated_compression_savings_bytes"] == 10 * MIB
+    gdi.write_text("\n2\n1 0 4 2352 track.bin 0\n")
+    assert not scan_library_health(tmp_path)["coverage_complete"]
+
+
 def test_incomplete_ownership_is_not_a_zero_or_reliable_estimate(tmp_path):
     """An unscanned root could contain descriptors that own previously seen files."""
     readable = tmp_path / "readable"

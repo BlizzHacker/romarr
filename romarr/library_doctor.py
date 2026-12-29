@@ -171,7 +171,8 @@ def _parse_gdi_lines(lines: list[str], *, stop_after: int | None = None) -> list
 def _parse_gdi_tracks(gdi_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
     """Read a GDI track list using the shared parser."""
     try:
-        return _parse_gdi_lines(gdi_path.read_text(encoding="utf-8", errors="replace").splitlines())
+        lines = gdi_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return _parse_gdi_lines([line for line in lines if line.strip()])
     except OSError as exc:
         if on_error is not None:
             on_error(exc)
@@ -804,6 +805,9 @@ def scan_library_health(
             except UnicodeDecodeError:
                 incomplete()
                 continue
+            if suffix == ".gdi":
+                # Match Conversion: blank lines do not consume the track-count header.
+                lines = [line for line in lines if line.strip()]
             refs = parsers[suffix](lines, stop_after=budget.references + 1)
             if len(refs) > budget.references:
                 budget.references = 0
