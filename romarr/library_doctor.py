@@ -530,7 +530,8 @@ def _conversion_shape(suffix: str, lines: list[str], refs: list[str], size: int)
 def _same_observation(first: os.stat_result, second: os.stat_result) -> bool:
     """Require the same file identity and metadata in descriptor checks and inventory."""
     return (os.path.samestat(first, second)
-            and (first.st_size, first.st_mtime_ns) == (second.st_size, second.st_mtime_ns))
+            and (first.st_size, first.st_mtime_ns, first.st_nlink)
+            == (second.st_size, second.st_mtime_ns, second.st_nlink))
 
 
 def _consistent_observations(budget: _InventoryBudget) -> bool:
@@ -592,12 +593,16 @@ def _disc_ownership(budget: _InventoryBudget) -> tuple[set[_Member], dict, list[
             examples.append({"path": str(path), "size_bytes": size,
                              "recommended_format": fmt, "estimated_savings_bytes": saved})
 
-    # Alternate views of the same named descriptor must agree. Shared tracks
-    # across distinct disc descriptors have ambiguous independent savings.
+    # Complete mount views must agree. A broken view can lack tracks without
+    # hiding a complete compatible view, but cannot nominate another candidate.
+    # Shared tracks across distinct descriptors have ambiguous independent savings.
     for alternatives in sorted(views.values(), key=lambda rows: min(_path_rank(row[0]) for row in rows)):
-        path, members, usable = min(alternatives, key=lambda row: _path_rank(row[0]))
-        if (not usable or not members or any(not valid or other != members
-                                             for _, other, valid in alternatives)
+        valid_views = [view for view in alternatives if view[2] and view[1]]
+        if not valid_views:
+            continue
+        path, members, _ = min(valid_views, key=lambda row: _path_rank(row[0]))
+        if (any(other != members for _, other, _ in valid_views)
+                or any(not other.issubset(members) for _, other, _ in alternatives)
                 or any(len(owners[member]) != 1 for member in members)):
             continue
         add(path, sum(sizes[member] for member in members), "CHD", 0.50)

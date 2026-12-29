@@ -398,7 +398,8 @@ def test_configured_doctor_checks_descriptor_in_each_mount_view(tmp_path, monkey
     cue = first / "shared" / "Game.cue"
     cue.write_text('FILE "sub/track.bin" BINARY\n', encoding="utf-8")
     os.link(cue, second / "shared" / "Game.cue")
-    (first / "shared" / "sub" / "track.bin").write_bytes(b"track")
+    with (first / "shared" / "sub" / "track.bin").open("wb") as stream:
+        stream.truncate(20 * 1024 * 1024)
     first_path, first_identity = library_doctor._verified_root(first)
     second_path = second.resolve()
     real_scandir = library_doctor._scoped_scandir
@@ -414,11 +415,25 @@ def test_configured_doctor_checks_descriptor_in_each_mount_view(tmp_path, monkey
         report = scan_configured_libraries(roots)
         assert report["coverage_complete"]
         assert report["total_files"] == 2
-        assert report["total_bytes"] == cue.stat().st_size + 5
+        assert report["total_bytes"] == cue.stat().st_size + 20 * 1024 * 1024
         assert report["broken_cues"] == [{
             "cue": str(second_path / "shared" / "Game.cue"),
             "missing_tracks": ["sub/track.bin"],
         }]
+        assert report["summary"]["compressible_disc_count"] == 1
+        assert report["summary"]["estimated_compression_savings_bytes"] == 10 * 1024 * 1024
+        assert report["compressible_discs"][0]["path"] == str(first_path / "shared" / "Game.cue")
+
+    # Both views now resolve complete, but distinct, tracks. Do not choose
+    # between their different payload sets for one physical descriptor.
+    with (second / "shared" / "sub" / "track.bin").open("wb") as stream:
+        stream.truncate(30 * 1024 * 1024)
+    for roots in ([first, second], [second, first]):
+        report = scan_configured_libraries(roots)
+        assert report["coverage_complete"] and not report["broken_cues"]
+        assert report["total_files"] == 3
+        assert report["summary"]["compressible_disc_count"] == 0
+        assert report["compressible_discs"] == []
 
 
 def test_configured_doctor_keeps_duplicate_groups_across_nested_roots(tmp_path):
