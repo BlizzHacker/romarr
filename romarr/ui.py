@@ -5936,6 +5936,7 @@ RENDER.repairs=async()=>{
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
       ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
         <button class="btn" data-repair-act="repair">Repair With This Release</button>
+        <button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>
         <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
         <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
         <p class="help repair-result" role="status"></p>`:''}
@@ -5969,6 +5970,16 @@ RENDER.repairs=async()=>{
   };
   const clear=$('#repair-handoff-clear');
   if(clear)clear.onclick=async()=>{await send('/api/v1/repairs/handoff/clear',{});if(here())go('repairs');};
+  // Interactive Search for the case's game, to tell a source with no fitting
+  // release from a release ROMarr turned down.
+  $('#page').querySelectorAll('[data-repair-releases]').forEach(btn=>btn.onclick=()=>{
+    const c=d.cases[Number(btn.closest('[data-repair]').dataset.repair)];
+    go('search');
+    $('#s-name').value=c.title;
+    $('#s-plat').value=c.platform;
+    $('#s-plat').dispatchEvent(new Event('change'));
+    $('#s-go').click();
+  });
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
     const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
