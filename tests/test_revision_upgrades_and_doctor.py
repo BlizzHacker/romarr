@@ -206,8 +206,8 @@ def test_configured_doctor_root_permission_error_keeps_other_root(tmp_path, monk
     assert report["roots"][1]["coverage_complete"]
 
 
-def test_configured_doctor_excludes_alias_subtree_by_identity(tmp_path, monkeypatch):
-    """An alternate mount path for a nested configured root counts its files once."""
+def _configured_doctor_alias_view(tmp_path, monkeypatch):
+    """Create two configured roots sharing a pinned physical subtree."""
     from romarr import library_doctor
 
     parent, alias = tmp_path / "parent", tmp_path / "alias"
@@ -226,6 +226,12 @@ def test_configured_doctor_excludes_alias_subtree_by_identity(tmp_path, monkeypa
         return real_scandir(base, path, identity, **kwargs)
 
     monkeypatch.setattr(library_doctor, "_scoped_scandir", scandir)
+    return parent, alias
+
+
+def test_configured_doctor_excludes_alias_subtree_by_identity(tmp_path, monkeypatch):
+    """An alternate mount path for a nested configured root counts its files once."""
+    parent, alias = _configured_doctor_alias_view(tmp_path, monkeypatch)
     for roots in ([parent, alias], [alias, parent]):
         report = scan_configured_libraries(roots, max_files=3)
         assert report["ok"] and report["coverage_complete"]
@@ -239,16 +245,7 @@ def test_configured_doctor_resolves_missing_entry_ids_in_enumerated_view(tmp_pat
     import os
     from contextlib import contextmanager
 
-    from romarr import library_doctor
-
-    parent, alias = tmp_path / "parent", tmp_path / "alias"
-    subtree = parent / "nested"
-    subtree.mkdir(parents=True)
-    alias.mkdir()
-    (parent / "other.nes").write_bytes(b"other")
-    (alias / "shared.nes").write_bytes(b"shared")
-    alias_path, alias_id = library_doctor._verified_root(alias)
-    real_scandir = library_doctor._scoped_scandir
+    parent, alias = _configured_doctor_alias_view(tmp_path, monkeypatch)
     raw_scandir = os.scandir
 
     class MissingIdentity:
@@ -271,14 +268,7 @@ def test_configured_doctor_resolves_missing_entry_ids_in_enumerated_view(tmp_pat
         with raw_scandir(path) as entries:
             yield (MissingIdentity(entry) for entry in entries)
 
-    def alias_scandir(base, path, identity, **kwargs):
-        """Enumerate the actual shared physical directory under an alternate path."""
-        if path == subtree.resolve():
-            return real_scandir(alias_path, alias_path, alias_id, **kwargs)
-        return real_scandir(base, path, identity, **kwargs)
-
     monkeypatch.setattr(os, "scandir", scandir_without_ids)
-    monkeypatch.setattr(library_doctor, "_scoped_scandir", alias_scandir)
     for roots in ([parent, alias], [alias, parent]):
         report = scan_configured_libraries(roots)
         assert report["coverage_complete"]
