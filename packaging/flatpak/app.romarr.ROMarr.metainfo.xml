@@ -87,6 +87,19 @@
   </keywords>
 
   <releases>
+    <release version="1.32.2" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.2</url>
+      <description>
+        <ul>
+          <li>ArrDock &amp; *arr Companion Compatibility (#867): Exposes games_count, wanted_count, and queue_count on GET /api/v1/system/status and summary.total_speed_bps + summary.total_count on GET /api/v1/downloads/monitor so ArrDock and companion dashboards show live counts and multi-downloader speeds out of the box.</li>
+          <li>Archive.org Search &amp; Accented Titles (#870): Finds Archive.org games for platforms it cannot emulate and normalizes accented titles cleanly in search.</li>
+          <li>ROM Hub Tag Updates &amp; Honest Toasts (#866, #863): Advances tag-installed catalog plugins to newer catalog releases instead of reinstalling the old tag, and reports accurate toast messages across all Hub update buttons when nothing changed.</li>
+          <li>RetroAchievements Review Follow-Ups (#864): Hardens RetroAchievements compatibility mode, Repairs UI, and file retirement edge cases.</li>
+          <li>Health, Windows Library Doctor &amp; Settings Save (#862, #869): Corrects Windows Library Doctor counts for shared physical folders, fixes Settings Save edge cases, and improves setup diagnostics and portable backup checks.</li>
+          <li>Release CI Reliability (#868, #865): Raises the ci_evidence full-suite timeout from 20m to 40m so 12,100+ test runs complete reliably without timing out on release tags.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.32.0" date="2026-12-27">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.0</url>
       <description>

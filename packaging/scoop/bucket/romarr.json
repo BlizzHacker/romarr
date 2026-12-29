@@ -1,13 +1,13 @@
 {
-    "version": "1.32.0",
+    "version": "1.32.2",
     "description": "Find, verify and file games into your library",
     "homepage": "https://romarr.app",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/BlizzHacker/romarr/releases/download/v1.32.0/ROMarr-1.32.0-win-x64.zip",
-            "hash": "99212324215d3008fe0c2dcafaeb430eb146d4f9129c7a50d882d121ca4be17c",
-            "extract_dir": "ROMarr-1.32.0-win-x64"
+            "url": "https://github.com/BlizzHacker/romarr/releases/download/v1.32.2/ROMarr-1.32.2-win-x64.zip",
+            "hash": "f3e22928b8f06c8e06261f9b605ecd377b52e39642607ed32afaaff74f01860f",
+            "extract_dir": "ROMarr-1.32.2-win-x64"
         }
     },
     "bin": ["ROMarr.exe"],
