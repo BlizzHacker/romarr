@@ -8575,7 +8575,11 @@ class ROMarr:
                 title = self._ra_catalogue.title(case.platform, key, case.game_id) or title
             ranked, hidden = self._repair_candidates(case)
             row = case.to_dict()
+            known = resolve(case.platform)
             row.update(title=title, hidden=hidden,
+                       # The platform as ROMarr names it, for searching: a handoff
+                       # may say `sfc` where ROMarr says `snes`. "" when unknown.
+                       search_platform=known.slug if known is not None else "",
                        also_at=also_at.get((case.platform, case.current_hash), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
                                                 requested=requested),

@@ -5977,8 +5977,15 @@ RENDER.repairs=async()=>{
   $('#page').querySelectorAll('[data-repair-releases]').forEach(btn=>btn.onclick=()=>{
     const c=d.cases[Number(btn.closest('[data-repair]').dataset.repair)];
     go('search');
+    // Interactive Search shows a notice instead of its form when downloads are off.
+    if(!$('#s-name')||!$('#s-plat')||!$('#s-go'))return;
     $('#s-name').value=c.title;
-    $('#s-plat').value=c.platform;
+    $('#s-plat').value=c.search_platform||'';
+    if(!c.search_platform||$('#s-plat').value!==c.search_platform){
+      // Never quietly widen the search to every platform.
+      toast('ROMarr does not know the platform "'+c.platform+'". Choose one, then search.');
+      return;
+    }
     $('#s-plat').dispatchEvent(new Event('change'));
     $('#s-go').click();
   });
