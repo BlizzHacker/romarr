@@ -1076,14 +1076,14 @@ def test_health_backup_read_failure_is_unknown_and_repair_refuses(service, monke
     backup = folder / "romarr-test.json.bak"
     backup.write_text("{}")
     if failure == "listing":
-        scandir = os.scandir
+        iterdir = Path.iterdir
 
         def denied_listing(path):
-            if isinstance(path, (str, os.PathLike)) and Path(path) == folder:
+            if path == folder:
                 raise PermissionError("backup directory unavailable")
-            return scandir(path)
+            return iterdir(path)
 
-        monkeypatch.setattr(os, "scandir", denied_listing)
+        monkeypatch.setattr(Path, "iterdir", denied_listing)
     else:
         stat = Path.stat
 
@@ -1116,6 +1116,22 @@ def test_health_report_distinguishes_timeout_and_configuration(service):
     assert "timeout:client:timeout" in ids(report)
     assert "config:client:setup" in ids(report)
     assert "credentials:client:setup" not in ids(report)
+
+
+@pytest.mark.parametrize("detail", [
+    "The API key contains a line break, space, or invalid character. Paste it again from qBittorrent.",
+    "qBittorrent requires a login: set a username and password, or an API key (qBittorrent 5.2+)",
+])
+def test_health_qbittorrent_setup_messages_are_configuration_errors(service, detail):
+    """Malformed or missing login settings are not unreachable clients."""
+    service.download_clients = lambda: [
+        {"id": "qbit", "name": "qBittorrent", "configured": True, "ok": False,
+         "detail": detail},
+    ]
+    report = health.build_report(service)
+    assert "config:client:qbit" in ids(report)
+    assert "unreachable:client:qbit" not in ids(report)
+    assert "credentials:client:qbit" not in ids(report)
 
 
 def test_health_report_does_not_flag_unused_archive_tools(service, monkeypatch):
@@ -1185,6 +1201,20 @@ def test_health_mapping_rejects_traversal_and_invalid_global_prefix(service, tmp
     with pytest.raises(ValueError):
         health._download_probe_path(service, {"save_path": "/remote/complete"})
     assert health._download_probe_path(service, {"save_path": "/remote/other"}) == local / "other"
+
+
+def test_health_mapping_checks_actual_global_destination_spelling(service, tmp_path):
+    """Global mappings preserve spaces; per-client mappings trim them."""
+    local = tmp_path / "mount"
+    local.mkdir()
+    service.store.settings["remote_path_mappings"] = [
+        {"remote": "/remote", "local": " " + str(local)},
+    ]
+    with pytest.raises(ValueError):
+        health._download_probe_path(service, {"save_path": "/remote/file"})
+    row = {"save_path": "/remote/file", "remote_path": " /remote ",
+           "local_path": " " + str(local) + " "}
+    assert health._download_probe_path(service, row) == local / "file"
 
 
 def test_health_romm_version_timeout_becomes_warning(service, monkeypatch):

@@ -73,7 +73,8 @@ _AUTH_WORDS = re.compile(
 _CONFIG_WORDS = re.compile(
     r"\b(?:masked placeholder|unknown (?:indexer|client|library) type|"
     r"invalid (?:url|address|configuration)|(?:no|missing) (?:url|address|api key)|"
-    r"(?:url|address|api key) (?:is required|not set)|no (?:clamav )?address set)\b", re.I)
+    r"(?:url|address|api key) (?:is required|not set)|no (?:clamav )?address set|"
+    r"api key contains a line break|qbittorrent requires a login)\b", re.I)
 _TIMEOUT_WORDS = re.compile(r"\b(?:time\s*out|timed\s*out|readtimeout|connecttimeout)\b", re.I)
 _CAPABILITY_WORDS = re.compile(r"\b(?:not installed|not supported|executable not found|binary not found)\b", re.I)
 _HTTP_FAILURE = re.compile(r"\bHTTP(?:Error)?[ :]+[45]\d\d\b", re.I)
@@ -709,7 +710,7 @@ def _valid_mapping(entry) -> bool:
             and isinstance(entry.get("remote"), str)
             and bool(entry["remote"].strip().rstrip("/\\"))
             and isinstance(entry.get("local"), str)
-            and Path(entry["local"].strip().rstrip("/\\")).is_absolute())
+            and Path(entry["local"].rstrip("/\\")).is_absolute())
 
 
 def _mapping_prefix(entry, raw: str) -> bool:
@@ -724,7 +725,10 @@ def _download_probe_path(service, row: dict) -> Path:
     if not isinstance(raw, str) or not raw:
         raise ValueError("Invalid save path")
     remote, local = row.get("remote_path"), row.get("local_path")
-    override = {"remote": remote, "local": local}
+    # Per-client settings are stripped by _path_mappings_for; global
+    # destinations keep the spelling passed to the importer's resolver.
+    override = {"remote": remote.strip() if isinstance(remote, str) else remote,
+                "local": local.strip() if isinstance(local, str) else local}
     if (remote not in (None, "") or local not in (None, "")) and not _valid_mapping(override):
         raise ValueError("Invalid client path mapping")
     client = next((c for c in getattr(service, "clients", [])
