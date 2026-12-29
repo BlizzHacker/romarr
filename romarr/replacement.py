@@ -72,22 +72,35 @@ def retire(old: Path, imported: Iterable[Path], roots: Iterable[Path]) -> Retire
         target = replacement_target(shown, roots)
     except ValueError as exc:
         return Retired(False, shown, f'not retired: {exc}')
+    imported = [Path(kept) for kept in imported]
     for kept in imported:
-        if _same_file(target, Path(kept)):
+        if _same_file(target, kept):
             return Retired(False, shown, 'not retired: it is the file that was just imported')
-    root = max((r for r in (Path(r).resolve() for r in roots) if target.is_relative_to(r)),
-               key=lambda r: len(r.parts))
     try:
-        if not _unlink_beneath(root, target):
-            return Retired(False, shown, 'not retired: it is no longer a regular file')
+        containing = [r for r in (Path(r).resolve() for r in roots) if target.is_relative_to(r)]
+        if not containing:
+            return Retired(False, shown, 'not retired: its library root changed')
+        root = max(containing, key=lambda r: len(r.parts))
+        kept_stats = []
+        for kept in imported:
+            try:
+                kept_stats.append(os.stat(kept))
+            except OSError:
+                pass
+        if not _unlink_beneath(root, target, kept_stats):
+            return Retired(False, shown, 'not retired: it is no longer a regular file, '
+                                         'or it is the file that was just imported')
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         return Retired(False, shown, f'could not delete it: {reason}')
     return Retired(True, shown, 'replaced file deleted')
 
 
-def _unlink_beneath(root: Path, target: Path) -> bool:
-    '''Delete a regular file under the root without following a symlink on the way; False if not one.
+def _unlink_beneath(root: Path, target: Path, keep: Sequence[os.stat_result] = ()) -> bool:
+    '''Delete a regular file under the root without following a symlink on the way.
+
+    False, deleting nothing, when it is not a regular file, or when it is one
+    of the `keep` files (checked again right before the delete).
 
     Where the OS allows, each directory below the root is opened relative to
     the one above it, refusing symlinks, and the file is checked and deleted
@@ -95,9 +108,12 @@ def _unlink_beneath(root: Path, target: Path) -> bool:
     target was validated then fails the walk instead of leading outside the root.
     '''
     parts = target.relative_to(root).parts
+    def deletable(found: os.stat_result) -> bool:
+        return (stat.S_ISREG(found.st_mode) and not stat.S_ISLNK(found.st_mode)
+                and not any(os.path.samestat(found, kept) for kept in keep))
+
     if not ({os.open, os.stat, os.unlink} <= os.supports_dir_fd):
-        mode = os.lstat(target).st_mode
-        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+        if not deletable(os.lstat(target)):
             return False
         os.unlink(target)
         return True
@@ -108,8 +124,7 @@ def _unlink_beneath(root: Path, target: Path) -> bool:
             below = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = below
-        mode = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode
-        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+        if not deletable(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)):
             return False
         os.unlink(parts[-1], dir_fd=fd)
         return True

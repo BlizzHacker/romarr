@@ -153,12 +153,27 @@ def test_a_same_named_file_on_another_platform_stays(tmp_path):
 
 
 def test_romm_genesis_and_the_row_spelling_are_one_platform(tmp_path):
-    rows = [Game(id="1", name="Sonic", platform="genesis-slash-megadrive", file_name="Sonic (USA).zip", origin="cloud")]
+    rows = [Game(id="1", name="Sonic", platform="Sega Genesis", platform_slug="genesis-slash-megadrive",
+                 file_name="Sonic (USA).zip", origin="cloud"),
+            Game(id="2", name="Sonic 2", platform="genesis-slash-megadrive", file_name="Sonic 2 (USA).zip",
+                 origin="cloud")]
 
     def retire(svc, root):
         svc._remember_retired(str(root / "genesis" / "Sonic (USA).zip"), "genesis")
+        svc._remember_retired(str(root / "genesis" / "Sonic 2 (USA).zip"), "genesis")
     shown, _ = _shelf(tmp_path, rows, retire)
+    assert shown == set(), "RomM's rows name the platform for display; the slug is what matches"
+
+
+def test_a_romm_row_is_matched_by_its_slug_not_its_display_name(tmp_path):
+    rows = [Game(id="1", name="Old", platform="Game Boy Advance", platform_slug="gba",
+                 file_name="Old (USA).gba", origin="cloud")]
+
+    def retire(svc, root):
+        svc._remember_retired(str(root / "gba" / "Old (USA).gba"), "gba")
+    shown, svc = _shelf(tmp_path, rows, retire)
     assert shown == set()
+    assert [row[1] for row in svc._romm_leftovers] == ["1"], "and it is queued for cleanup"
 
 
 def test_a_verified_replacement_remembers_the_file_it_retired(patching):

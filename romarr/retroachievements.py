@@ -762,7 +762,9 @@ def _download_patch(url):
                 data = bytearray()
                 while True:
                     left = remaining()
-                    if sock is not None:
+                    # A body read to its length closes the response and, with
+                    # `Connection: close`, its socket; only the EOF read is left.
+                    if sock is not None and not response.isclosed():
                         sock.settimeout(left)
                     chunk = response.read1(65536)
                     if not chunk:

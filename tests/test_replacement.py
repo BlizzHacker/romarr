@@ -91,6 +91,50 @@ def test_retire_refuses_a_parent_swapped_for_a_symlink_after_the_check(library, 
     assert victim.read_bytes() == b"outside the library", "nothing outside the root is deleted"
 
 
+def test_retire_refuses_the_imported_file_swapped_in_after_the_check(library, monkeypatch):
+    """The old name becomes a hardlink to the new file between the first check and the delete."""
+    from romarr import replacement
+    root, old, new, _ = library
+    real = replacement._same_file
+
+    def swap(one, other):
+        answer = real(one, other)
+        if not os.path.samefile(old, new):
+            old.unlink()
+            os.link(new, old)
+        return answer
+
+    monkeypatch.setattr(replacement, "_same_file", swap)
+    result = retire(old, [new], [root])
+    assert result.ok is False, result
+    assert old.exists() and new.read_bytes() == b"supported"
+
+
+def test_retire_reports_a_library_root_that_moved(tmp_path, monkeypatch):
+    """A root given as a symlink is re-pointed after validation: a failure, never an exception."""
+    from romarr import replacement
+    first, second = tmp_path / "first", tmp_path / "second"
+    for folder in (first, second):
+        (folder / "snes").mkdir(parents=True)
+    old, new = first / "snes" / "Old.sfc", first / "snes" / "New.sfc"
+    old.write_bytes(b"old")
+    new.write_bytes(b"new")
+    link = tmp_path / "library"
+    link.symlink_to(first, target_is_directory=True)
+    real = replacement._same_file
+
+    def repoint(one, other):
+        if link.resolve() == first:
+            link.unlink()
+            link.symlink_to(second, target_is_directory=True)
+        return real(one, other)
+
+    monkeypatch.setattr(replacement, "_same_file", repoint)
+    result = retire(link / "snes" / "Old.sfc", [new], [link])
+    assert result.ok is False and "root" in result.detail, result
+    assert old.read_bytes() == b"old"
+
+
 def test_retire_refuses_paths_outside_the_roots_and_directories(library):
     root, _, new, outside = library
     assert retire(outside, [new], [root]).ok is False and outside.exists()

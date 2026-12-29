@@ -2040,7 +2040,7 @@ class ROMarr:
                             break
                         shown = [g for g in batch
                                  if not (retired and g.origin == "cloud"
-                                         and (self._retired_platform(g.platform), g.file_name) in retired)]
+                                         and (self._retired_platform(self._slug_of(g)), g.file_name) in retired)]
                         hidden += len(batch) - len(shown)
                         leftovers.extend((library_id, str(g.id), g.file_name)
                                          for g in batch if g not in shown)

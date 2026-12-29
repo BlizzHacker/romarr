@@ -177,11 +177,20 @@ def test_a_rewriting_check_never_touches_a_hardlinkable_download(tmp_path):
         path.write_bytes(bytes(reversed(USA)))
         return "Game (Japan) [T-En].sfc"
 
-    results = import_rom(source, by_slug("snes"), lib, prefer_hardlinks=True, staged_check=patch)
+    from xml.sax.saxutils import quoteattr
+    from romarr.dat import DatIndex, parse_dat
+    dats = DatIndex()
+    dats.add(parse_dat("<datafile><header><name>T</name></header><game name=%s><rom name=%s size=%s sha1=%s/>"
+                       "</game></datafile>" % (quoteattr("Game (Japan)"), quoteattr("Game (Japan).sfc"),
+                                               quoteattr(str(len(USA))), quoteattr(hashlib.sha1(USA).hexdigest()))))
+    control = import_rom(source, by_slug("snes"), tmp_path / "control", dats=dats, staged_check=lambda path: None)
+    assert control[0].ok and control[0].verification.status == "verified", "the clean base is a verified dump"
+
+    results = import_rom(source, by_slug("snes"), lib, dats=dats, prefer_hardlinks=True, staged_check=patch)
     assert results[0].ok is True, results[0].reason
     assert source.read_bytes() == USA, "the download keeps its own bytes"
     assert results[0].destination.read_bytes() == bytes(reversed(USA))
-    assert results[0].verification.status != "verified", "the clean base's verdict is dropped"
+    assert results[0].verification.status == "unknown", "the clean base's verdict is dropped"
 
 
 def test_required_hashes_endpoint_and_persistence(service):

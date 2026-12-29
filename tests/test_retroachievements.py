@@ -479,6 +479,9 @@ def _patch_server(monkeypatch, routes, calls):
 
         read1 = io.BytesIO.read
 
+        def isclosed(self):
+            return self.closed
+
         def getheader(self, name):
             return self._headers.get(name)
 
@@ -599,6 +602,40 @@ def test_a_corrupt_member_does_not_hide_the_next_patch(monkeypatch):
     archive[start:start + 8] = b"\xff" * 8
     _patch_server(monkeypatch, {RAW: (200, {}, bytes(archive))}, [])
     assert ra.fetch_patches("https://" + RAW[0] + RAW[1], {".bps"}, 8192) == [("Good.bps", b"BPS1good")]
+
+
+@pytest.mark.parametrize("connection", ["close", "keep-alive"])
+def test_a_real_response_that_closes_its_connection_downloads(monkeypatch, connection):
+    """A length-delimited body read to its end closes the socket; the download still succeeds."""
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "8")
+            self.send_header("Connection", connection)
+            self.end_headers()
+            self.wfile.write(b"BPS1data")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    plain = ra.http.client.HTTPConnection
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection",
+                        lambda host, timeout: plain("127.0.0.1", server.server_port, timeout=timeout))
+    try:
+        path = "/RetroAchievements/RAPatches/main/SNES/Game.bps"
+        assert ra.fetch_patches("https://raw.githubusercontent.com" + path, {".bps"}, 1024) == [("Game.bps", b"BPS1data")]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_a_direct_patch_link_is_one_patch(monkeypatch):
