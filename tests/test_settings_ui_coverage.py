@@ -94,13 +94,19 @@ def test_oidc_read_only_status_uses_effective_environment_setting(tmp_path):
     assert "overrides saved settings" in JS
 
 
-def test_inline_config_serializes_only_its_controls():
-    """Run the real submit handler to verify exact values and prevent cross-form writes."""
+def _run_settings_harness(script: str):
+    """Run a repository-owned JavaScript settings test with a fixed Node invocation."""
     node = shutil.which("node")
     if not node:
-        pytest.skip("Node is required for the scoped settings form harness")
+        pytest.skip("Node is required for the settings form harness")
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
+def test_inline_config_serializes_only_its_controls():
+    """Run the real submit handler to verify exact values and prevent cross-form writes."""
     helpers = JS[JS.index("const inlineConfig="):JS.index("const mapLines=")]
-    result = subprocess.run([node, "-e", helpers + r"""
+    _run_settings_harness(helpers + r"""
 const assert=require('node:assert/strict');
 const SETTINGS={}, calls=[], button={disabled:false};
 let valid=false, updated;
@@ -128,18 +134,14 @@ const t=x=>x, toast=()=>{};
   assert.equal(updated.unrelated,1);
   assert.equal(button.disabled,false);
 })().catch(e=>{console.error(e);process.exitCode=1;});
-"""], capture_output=True, text=True, timeout=15)
-    assert result.returncode == 0, result.stderr
+""")
 
 
 def test_settings_save_rejects_duplicate_writes_and_preserves_navigation():
     """Execute the shared settings handler against delayed and failed saves."""
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node is required for the shared settings form harness")
     helpers = (JS[JS.index("const j="):JS.index("const esc=")]
                + JS[JS.index("function syncRetroNav(){"):JS.index("const fld=")])
-    result = subprocess.run([node, "-e", helpers + r"""
+    _run_settings_harness(helpers + r"""
 const assert=require('node:assert/strict');
 const control={type:'checkbox',checked:true,dataset:{k:'retroachievements_compatibility'}};
 const page={innerHTML:''}, save={disabled:false,isConnected:true};
@@ -187,8 +189,7 @@ const response=(ok,body)=>({ok,json:async()=>body});
   assert.equal(translations,1);
   assert.equal(toasts.length,before);
 })().catch(error=>{console.error(error);process.exitCode=1;});
-"""], capture_output=True, text=True, timeout=15)
-    assert result.returncode == 0, result.stderr
+""")
 
 
 def test_settings_routes_round_trip(tmp_path):
