@@ -2164,32 +2164,49 @@ def _existing_destination(destination: Path) -> str:
 
 
 _MULTIPART_TAG_RE = re.compile(
-    r"(?:\s*\(\s*(?:side|disk|disc|tape|part|vol(?:ume)?)\s+[a-z0-9]+(?:\s+of\s+[a-z0-9]+)?\s*\)"
-    r"|\s*[-_]\s*(?:side|disk|disc|tape)\s+[a-z0-9]+\b)",
+    r"(?:\s*\(\s*(?P<kind1>side|disk|disc|tape|part|vol(?:ume)?)\s+(?P<num1>\d{1,2}|[a-d])(?:\s+of\s+(?:\d{1,2}|[a-d]))?\s*\)"
+    r"|\s*[-_]\s*(?P<kind2>side|disk|disc|tape)\s+(?P<num2>\d{1,2}|[a-d])\b)",
     re.IGNORECASE,
 )
 
 
 def is_multipart_game_names(names) -> bool:
-    """True when `names` are distinct sides, disks, discs or tapes of one game."""
+    """True when `names` are distinct sides, disks, discs or tapes of one game.
+
+    Requires matching parent folders, base stems and extensions, and distinct
+    canonical part identifiers (e.g. `(Disk 1)` vs `(Disk 2)`, not `(Disk 1)`
+    vs `(Disk 01)` or arbitrary words like `- Side Story`).
+    """
     items = [str(n) for n in (names or ())]
     if len(items) < 2:
         return False
     keys = set()
     tags = set()
     for raw in items:
-        leaf = Path(raw.replace("\\", "/")).name
+        norm = raw.replace("\\", "/")
+        parent = Path(norm).parent.as_posix().casefold()
+        leaf = Path(norm).name
         ext = Path(leaf).suffix.lower()
         stem = Path(leaf).stem
-        found = _MULTIPART_TAG_RE.findall(stem)
-        if not found:
+        matches = list(_MULTIPART_TAG_RE.finditer(stem))
+        if not matches:
             return False
         base = " ".join(_MULTIPART_TAG_RE.sub(" ", stem).split()).casefold()
         if not base:
             return False
-        tag = " ".join(m.strip().casefold() for m in found)
-        keys.add((base, ext))
-        tags.add(tag)
+        canonical_parts = []
+        for match in matches:
+            kind = (match.group("kind1") or match.group("kind2") or "").lower()
+            if kind == "disc":
+                kind = "disk"
+            elif kind == "volume":
+                kind = "vol"
+            num = (match.group("num1") or match.group("num2") or "").lower()
+            if num.isdigit():
+                num = str(int(num))
+            canonical_parts.append((kind, num))
+        keys.add((parent, base, ext))
+        tags.add(tuple(canonical_parts))
     return len(keys) == 1 and len(tags) == len(items)
 
 
@@ -2466,9 +2483,10 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 destination_parents[parent] = chosen.primary
         planned.append((chosen, verdict, destination))
 
-    if planned and results and any(not r.ok for r in results) and is_multipart_game_names(
+    is_multipart_set = len(chosen_sets) > 1 and is_multipart_game_names(
         [g.primary for g in chosen_sets]
-    ):
+    )
+    if is_multipart_set and planned and results and any(not r.ok for r in results):
         refused = [r for r in results if not r.ok]
         summary = (
             f"refused: incomplete multi-part set ({len(planned)} of {len(chosen_sets)} "
@@ -2476,6 +2494,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
         )
         return [*refused, ImportResult(False, None, summary)]
 
+    newly_published: list[Path] = []
     for chosen, verdict, destination in planned:
         if isinstance(source, _PathSource):
             source.transfers = {}
@@ -2554,6 +2573,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                                     results.append(ImportResult(False, destination, reason, verification=verdict))
                                     continue
                     publish_staged(staged, destination, overwrite)
+                    newly_published.append(destination)
             except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
                 results.append(ImportResult(False, destination, f"copy/extraction or publication failed: {exc}"))
                 continue
@@ -2653,11 +2673,30 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     final = destination / name
                     final.parent.mkdir(parents=True, exist_ok=True)
                     publish_staged(staged_dir / name, final, overwrite)
+                newly_published.append(destination)
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
             results.append(ImportResult(False, destination, f"set copy/extraction or publication failed: {exc}; reconcile any completed members before retrying"))
             continue
         log.info("imported %d files -> %s", len(written), destination)
         results.append(ImportResult(True, destination, verification=verdict, **_transfer_summary(source)))
+
+    if is_multipart_set and any(not r.ok for r in results) and newly_published:
+        rolled_back = 0
+        for pub in reversed(newly_published):
+            try:
+                if pub.is_dir() and not pub.is_symlink():
+                    shutil.rmtree(pub)
+                    rolled_back += 1
+                elif pub.exists() or pub.is_symlink():
+                    pub.unlink()
+                    rolled_back += 1
+            except OSError:
+                log.warning("could not roll back partial multi-part import %s", pub, exc_info=True)
+        refused = [r for r in results if not r.ok]
+        summary = (
+            f"refused: incomplete multi-part set (rolled back {rolled_back} published part(s))"
+        )
+        return [*refused, ImportResult(False, None, summary)]
 
     return results
 

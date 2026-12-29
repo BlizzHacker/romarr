@@ -54,6 +54,25 @@ def test_is_multipart_game_names_matches_sides_and_disks():
         "Game (Side 1).tap",
         "Game (Side 2).d64",
     ])
+    # Arbitrary words after Side/Disk must not be treated as part numbers.
+    assert not is_multipart_game_names([
+        "Game - Side Story.tap",
+        "Game - Side Quest.tap",
+    ])
+    # Conflicting parent folders (e.g. different regions) must not collapse.
+    assert not is_multipart_game_names([
+        "USA/Game (Disk 1).adf",
+        "Japan/Game (Disk 2).adf",
+    ])
+    # Duplicate canonical part numbers must not qualify as distinct disks.
+    assert not is_multipart_game_names([
+        "Game (Disk 1).adf",
+        "Game (Disk 01).adf",
+    ])
+    assert not is_multipart_game_names([
+        "Game (Disk 1).adf",
+        "Game - Disk 1.adf",
+    ])
 
 
 def test_multi_side_c64_archive_does_not_require_review(tmp_path):
@@ -155,3 +174,32 @@ def test_queue_import_plan_uses_longer_configurable_probe_timeout(tmp_path, monk
     res = service.queue_import_plan(0, {})
     assert "preview" in res
     assert seen_timeouts and seen_timeouts[0] >= 40.0
+
+
+def test_multi_side_staged_check_failure_rolls_back_first_side(tmp_path):
+    side1 = b"SIDE1" * 64
+    side2 = b"SIDE2" * 64
+    archive = _zip(
+        tmp_path / "C64Game.zip",
+        {
+            "C64 Game (Europe) (Side 1).tap": side1,
+            "C64 Game (Europe) (Side 2).tap": side2,
+        },
+    )
+    dats = _dat_for({
+        "C64 Game (Europe) (Side 1).tap": side1,
+        "C64 Game (Europe) (Side 2).tap": side2,
+    })
+    lib = tmp_path / "lib"
+
+    def fail_side_2(staged):
+        if "Side 2" in staged.name:
+            raise ValueError("synthetic staged_check failure on Side 2")
+
+    outcomes = import_rom(
+        archive, resolve("c64"), lib, dats=dats, require_verified=True, staged_check=fail_side_2
+    )
+    assert outcomes and all(not o.ok for o in outcomes)
+    assert any("rolled back" in o.reason for o in outcomes)
+    # Side 1 must have been rolled back so the library has zero files.
+    assert not list(lib.rglob("*.tap"))

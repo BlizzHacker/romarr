@@ -6098,36 +6098,45 @@ class ROMarr:
             self._probe_lock = lock
             self._inflight_probes = inflight
         key = id(client)
-        with lock:
-            existing = inflight.get(key)
-            if existing is not None and existing[0] is client:
-                entry = existing
-                spawn = False
-            else:
-                entry = (client, threading.Event(), {})
-                inflight[key] = entry
-                spawn = True
-        if spawn:
-            def _runner():
-                """Execute the client probe and publish its outcome to its single-flight entry."""
-                _, done_ev, box = entry
-                try:
-                    box["value"] = fn()
-                except BaseException as exc:
-                    box["exc"] = exc
-                finally:
-                    with lock:
-                        done_ev.set()
-                        if inflight.get(key) is entry:
-                            inflight.pop(key, None)
+        want = max(0.01, float(timeout))
+        deadline = time.monotonic() + want
+        while True:
+            remaining = max(0.01, deadline - time.monotonic())
+            with lock:
+                existing = inflight.get(key)
+                if existing is not None and existing[0] is client:
+                    entry = existing
+                    spawn = False
+                else:
+                    entry = (client, threading.Event(), {}, remaining)
+                    inflight[key] = entry
+                    spawn = True
+            if spawn:
+                def _runner(e=entry):
+                    """Execute the client probe and publish its outcome to its single-flight entry."""
+                    _, done_ev, box, _ = e
+                    try:
+                        box["value"] = fn()
+                    except BaseException as exc:
+                        box["exc"] = exc
+                    finally:
+                        with lock:
+                            done_ev.set()
+                            if inflight.get(key) is e:
+                                inflight.pop(key, None)
 
-            threading.Thread(target=_runner, daemon=True).start()
-        _, done_ev, box = entry
-        if not done_ev.wait(timeout=max(0.01, float(timeout))):
-            raise TimeoutError("client completed() probe timed out")
-        if "exc" in box:
-            raise box["exc"]  # type: ignore[misc]
-        return box["value"]
+                threading.Thread(target=_runner, daemon=True).start()
+            _, done_ev, box, orig_timeout = entry
+            if not done_ev.wait(timeout=max(0.01, deadline - time.monotonic())):
+                raise TimeoutError("client completed() probe timed out")
+            if "exc" in box:
+                # If we joined an earlier, shorter probe (e.g. a 5s background
+                # poll) that failed/timed out, retry once with our remaining
+                # preview budget instead of inheriting the short probe's timeout.
+                if not spawn and orig_timeout < want and (deadline - time.monotonic()) > 0.05:
+                    continue
+                raise box["exc"]  # type: ignore[misc]
+            return box["value"]
 
     def _completed_queue_downloads(self, items, *, ownership=None, timeout: float | None = None):
         """Yield `(client, completed_rows)` for queue preview checks without fetch or repair writes."""
