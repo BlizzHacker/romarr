@@ -400,6 +400,12 @@ def test_a_headered_nes_dat_entry_is_not_a_retroachievements_hash(patched_only):
         {"name": "Example (Japan)", "hash": "d" * 32}]
 
 
+def test_a_snes_dat_entry_with_a_copier_header_is_not_a_retroachievements_hash(patched_only):
+    svc, *_ = patched_only
+    svc.dats = _index((SNES_DAT, [("Example (Japan)", 512 + 1048576, "e" * 32)]))
+    assert svc._dat_bases("snes", "Example (Japan) (En).sfc") == []
+
+
 def test_repairs_do_not_wait_for_dats_still_loading(patched_only):
     import threading
     svc, *_ = patched_only
@@ -410,4 +416,5 @@ def test_repairs_do_not_wait_for_dats_still_loading(patched_only):
         svc._dat_bases("snes", "Example (Japan) (En).sfc")), daemon=True)
     worker.start()
     worker.join(timeout=5)
-    assert answer, "the Repairs page waited for the DAT load"
+    assert answer == [[{"name": "Example (Japan)", "hash": "a" * 32}]], \
+        "the Repairs page waited for the DAT load, or ignored the DATs loaded so far"

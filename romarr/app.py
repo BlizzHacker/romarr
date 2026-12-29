@@ -10974,8 +10974,8 @@ class ROMarr:
         run of the name's leading tags that is exactly a DAT entry for this
         platform, in any loaded DAT, wins; the patched name itself never does.
         For cartridges a No-Intro ROM's MD5 is its RetroAchievements hash, but
-        for NES only without the 16-byte iNES header, so a Headered DAT's entry
-        is not used. The base and the patched output are still checked by hash
+        for NES and SNES only without a header (iNES, or a 512-byte copier
+        header), so a headered entry is not used. The base and the patched output are still checked by hash
         before anything is filed. Never waits for DATs still loading.
         """
         dats = getattr(self._dats_now(), "dats", None) or ()
@@ -10994,8 +10994,8 @@ class ROMarr:
                 if game is None or len(game.roms) != 1:
                     continue
                 rom = game.roms[0]
-                if wanted == "nes" and int(rom.size or 0) % 1024:
-                    continue  # an iNES header in the DAT's file: not the RetroAchievements hash
+                if wanted in ("nes", "snes") and int(rom.size or 0) % 1024:
+                    continue  # an iNES or copier header in the DAT's file: not the RetroAchievements hash
                 digest = str(rom.md5 or "").lower()
                 if retroachievements.HASH.fullmatch(digest):
                     return [{"name": name, "hash": digest}]
