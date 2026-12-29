@@ -57,23 +57,34 @@ def backup_dir(service) -> Path:
     return service.store.path.parent / "backups"
 
 
-def latest_backup(service) -> Path | None:
-    """The newest Health backup, or None."""
+def latest_backup(service, *, raise_on_error: bool = False) -> Path | None:
+    """Find the newest backup; optionally distinguish read errors from absence."""
     try:
-        files = sorted(backup_dir(service).glob("romarr-*.json.bak"),
+        # glob() can suppress filesystem errors, which would make an unreadable
+        # directory look empty. Only a missing directory is known absence.
+        try:
+            entries = list(backup_dir(service).iterdir())
+        except FileNotFoundError:
+            return None
+        files = sorted((p for p in entries if p.match("romarr-*.json.bak")),
                        key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError:
+        if raise_on_error:
+            raise
         return None
     return files[0] if files else None
 
 
-def backup_age_seconds(service) -> float | None:
-    newest = latest_backup(service)
+def backup_age_seconds(service, *, raise_on_error: bool = False) -> float | None:
+    """Return the backup age, failing closed by default for destructive fixes."""
+    newest = latest_backup(service, raise_on_error=raise_on_error)
     if newest is None:
         return None
     try:
         return max(0.0, time.time() - newest.stat().st_mtime)
     except OSError:
+        if raise_on_error:
+            raise
         return None
 
 

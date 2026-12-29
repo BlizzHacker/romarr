@@ -219,12 +219,15 @@ def test_a_probe_that_raises_becomes_a_finding(service):
 # --- tools -------------------------------------------------------------------
 
 def test_missing_tools_are_named_with_their_consequence(service, monkeypatch):
+    """A blocked import names the missing reader and why it is needed."""
     monkeypatch.setattr(health, "_tool_path", lambda name: "")
+    service.queue.append(QueueItem(
+        game="Example", platform="psx", release="Example.7z", seeders=0,
+        state="import-failed", detail="Example.7z is a .7z archive and bsdtar is not installed"))
     report = health.build_report(service)
     assert by_id(report, "tool:bsdtar")["severity"] == "warning"
     assert "7z" in by_id(report, "tool:bsdtar")["explanation"]
-    for tool in ("tool:7z", "tool:chdman"):
-        assert by_id(report, tool)["severity"] == "info"
+    assert not {"tool:7z", "tool:chdman"} & ids(report)
 
 
 # --- jobs and queue ----------------------------------------------------------
@@ -394,6 +397,9 @@ def test_a_check_that_crashes_does_not_hide_the_others(service, monkeypatch):
     monkeypatch.setattr(health, "CHECKS", (("jobs", broken),) + tuple(
         c for c in health.CHECKS if c[0] == "tools"))
     monkeypatch.setattr(health, "_tool_path", lambda name: "")
+    service.queue.append(QueueItem(
+        game="Example", platform="psx", release="Example.7z", seeders=0,
+        state="import-failed", detail="Example.7z is a .7z archive and bsdtar is not installed"))
     report = health.build_report(service)
     assert "check-failed:jobs" in ids(report)
     assert "tool:bsdtar" in ids(report)
@@ -1024,6 +1030,186 @@ def test_library_doctor_reports_partial_coverage_on_file_read_errors(tmp_path, m
     monkeypatch.undo()
     clean = library_doctor.scan_library_health(root)
     assert clean["coverage_complete"] is True
+
+
+def test_health_report_bounds_independent_checks_and_unknown_backup(service, monkeypatch):
+    """Slow plugin/update/backup checks must not stall or look completed."""
+    release = threading.Event()
+    calls = []
+
+    def blocked_backup(_service):
+        calls.append("backup")
+        release.wait()
+        return {"exists": True, "age_seconds": 0, "fresh": True}
+
+    def blocked_check(_service, _probes):
+        calls.append("plugins")
+        release.wait()
+        return []
+
+    monkeypatch.setattr(health, "_backup_state", blocked_backup)
+    monkeypatch.setattr(health, "CHECKS", tuple(
+        (name, blocked_check if name == "plugins" else check)
+        for name, check in health.CHECKS))
+    try:
+        for _ in range(2):
+            started = time.monotonic()
+            report = health.build_report(service, deadline=.1)
+            assert time.monotonic() - started < .7
+            assert "slow:plugins" in ids(report)
+            assert "slow:backup" in ids(report)
+            assert report["status"] != "ok"
+            assert report["checks_run"] < report["checks_total"]
+            assert report["backup"] == {"exists": None, "age_seconds": None, "fresh": None}
+        assert calls.count("backup") == calls.count("plugins") == 1
+    finally:
+        release.set()
+        for thread in service.__dict__.get("_health_inflight", {}).values():
+            thread.join(2)
+
+
+@pytest.mark.parametrize("failure", ["listing", "stat"])
+def test_health_backup_read_failure_is_unknown_and_repair_refuses(service, monkeypatch, failure):
+    """An inaccessible existing backup is not evidence that no backup exists."""
+    folder = health_fixes.backup_dir(service)
+    folder.mkdir()
+    backup = folder / "romarr-test.json.bak"
+    backup.write_text("{}")
+    if failure == "listing":
+        scandir = os.scandir
+
+        def denied_listing(path):
+            if isinstance(path, (str, os.PathLike)) and Path(path) == folder:
+                raise PermissionError("backup directory unavailable")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", denied_listing)
+    else:
+        stat = Path.stat
+
+        def denied_stat(path, *args, **kwargs):
+            if path == backup:
+                raise PermissionError("backup metadata unavailable")
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", denied_stat)
+    report = health.build_report(service)
+    assert report["backup"] == {"exists": None, "age_seconds": None, "fresh": None}
+    assert "check-failed:backup" in ids(report)
+    assert health.apply_fix(service, "release-update-lock", confirm=True)["needs_backup"]
+
+
+def test_health_no_backup_directory_is_known_missing(service):
+    assert health.build_report(service)["backup"] == {
+        "exists": False, "age_seconds": None, "fresh": False}
+
+
+def test_health_report_distinguishes_timeout_and_configuration(service):
+    """Local configuration failures and timeouts are not credential refusals."""
+    service.download_clients = lambda: [
+        {"id": "timeout", "name": "Client 1", "configured": True, "ok": False,
+         "detail": "ReadTimeout: service timed out"},
+        {"id": "setup", "name": "Client 2", "configured": True, "ok": False,
+         "detail": "the API key field still holds the masked placeholder"},
+    ]
+    report = health.build_report(service)
+    assert "timeout:client:timeout" in ids(report)
+    assert "config:client:setup" in ids(report)
+    assert "credentials:client:setup" not in ids(report)
+
+
+def test_health_report_does_not_flag_unused_archive_tools(service, monkeypatch):
+    """An archive reader is optional until a real import needs it."""
+    monkeypatch.setattr(health, "_tool_path", lambda _: "")
+    from romarr import library
+    monkeypatch.setattr(library, "rar_tool", lambda: None)
+    assert not any(i.startswith("tool:") for i in ids(health.build_report(service)))
+    service.queue.append(QueueItem(
+        game="Example", platform="psx", release="Example.rar", seeders=0,
+        state="import-failed", detail="bsdtar reads one part at a time, so it cannot join them."))
+    assert "tool:rar-blocked" in ids(health.build_report(service))
+
+
+def test_health_storage_probe_uses_client_mapping_and_does_not_probe_invalid_path(service, monkeypatch, tmp_path):
+    """Report the actual local mapped path and skip a malformed override."""
+    local = tmp_path / "mounted"
+    local.mkdir()
+    (local / "complete").mkdir()
+    service.store.settings["download_clients"] = [
+        {"id": "valid", "save_path": "/remote/complete", "remote_path": "/remote", "local_path": str(local)},
+        {"id": "invalid", "save_path": "/untouched", "remote_path": "/untouched", "local_path": ""},
+        {"id": "disabled", "enable": False, "save_path": "/disabled"},
+    ]
+    written = []
+    monkeypatch.setattr(health, "_write_probe", lambda path: written.append(path))
+    report = health.build_report(service)
+    assert local / "complete" in written
+    assert Path("/remote/complete") not in written
+    assert Path("/untouched") not in written
+    assert Path("/disabled") not in written
+    assert "storage:mapping:download-folder-2" in ids(report)
+
+
+def test_health_report_missing_or_unreadable_storage_is_not_healthy(service, monkeypatch, tmp_path):
+    """Missing paths or failed disk capacity queries are explicit findings."""
+    missing = tmp_path / "absent"
+    monkeypatch.setattr(health, "_watched_paths", lambda _: {"library 1": missing})
+    monkeypatch.setattr(health, "_read_probe", lambda _: FileNotFoundError(errno.ENOENT, "not found"))
+    monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError(errno.ENOENT, "not found"))
+    monkeypatch.setattr(health, "_free_bytes", lambda _: None)
+    report = health.build_report(service)
+    assert "storage:missing:library-1" in ids(report)
+    assert "disk:unavailable:library-1" in ids(report)
+
+
+def test_health_report_configured_dat_and_local_scanner_capability(service, monkeypatch):
+    """Warn only for configured DAT and scanner capabilities that are missing."""
+    from romarr import scanners
+    monkeypatch.setattr(scanners, "defender_path", lambda: "")
+    service.store.settings["dat_path"] = "/not-loaded"
+    service.store.settings["scanner_defender_enabled"] = True
+    monkeypatch.setattr(service, "dats_status", lambda: {"loaded": 0, "loading": False})
+    report = health.build_report(service)
+    assert "capability:dats" in ids(report)
+    assert "capability:defender" in ids(report)
+
+
+def test_health_mapping_rejects_traversal_and_invalid_global_prefix(service, tmp_path):
+    """A health write probe must never use a mapping to leave its local mount."""
+    local = tmp_path / "mount"
+    local.mkdir()
+    service.store.settings["remote_path_mappings"] = [{"remote": "/remote", "local": str(local)}]
+    with pytest.raises(ValueError):
+        health._download_probe_path(service, {"save_path": "/remote/../outside"})
+    service.store.settings["remote_path_mappings"].append({"remote": "/remote/complete", "local": ""})
+    with pytest.raises(ValueError):
+        health._download_probe_path(service, {"save_path": "/remote/complete"})
+    assert health._download_probe_path(service, {"save_path": "/remote/other"}) == local / "other"
+
+
+def test_health_romm_version_timeout_becomes_warning(service, monkeypatch):
+    """An unavailable version result cannot silently count as a completed check."""
+    release = threading.Event()
+    monkeypatch.setattr(health, "_romm_versions", lambda _: release.wait(1))
+    try:
+        report = health.build_report(service, deadline=.1)
+        assert "slow:romm_versions" in ids(report)
+        assert report["checks_run"] < report["checks_total"]
+    finally:
+        release.set()
+        service._health_inflight["romm_versions"].join(2)
+
+
+def test_health_does_not_claim_root_only_mapping_works_when_importer_cannot_resolve_it(service, tmp_path):
+    """Do not probe a filesystem root mapping the actual importer cannot use."""
+    from romarr.library import map_remote_path
+    mapping = {"remote": "/__romarr_health_example__", "local": tmp_path.anchor}
+    raw = mapping["remote"] + "/child"
+    intended = Path(tmp_path.anchor) / "child"
+    assert map_remote_path(raw, [mapping]) != intended
+    service.store.settings["remote_path_mappings"] = [mapping]
+    with pytest.raises(ValueError):
+        health._download_probe_path(service, {"save_path": raw})
 
 
 def test_http_library_doctor_uses_enabled_configured_roots(served, tmp_path, caplog):

@@ -209,6 +209,15 @@ def test_repair_failure_survives_replaced_findings():
     assert "Action Failed" in result["actionFeedback"]
 
 
+def test_partial_health_report_shows_completed_and_total_checks():
+    """A bounded partial report does not present all checks as complete."""
+    result = run_health({**REPORT, "status": "warning", "checks_run": 10,
+                         "checks_total": 12, "backup": {"exists": None},
+                         "findings": [finding(title="Check timed out", severity="warning")]})
+    assert "10/12" in result["summary"]
+    assert "Unknown" in result["summary"]
+
+
 def test_doctor_displays_partial_and_unavailable_root_coverage():
     """Available results remain visible without claiming missing coverage is healthy."""
     roots = [
