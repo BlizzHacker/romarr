@@ -45,6 +45,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
+import math
 from typing import Iterator, NamedTuple
 import os
 import platform as host_platform
@@ -6088,7 +6089,7 @@ class ROMarr:
         except (TypeError, ValueError):
             return False
 
-    def _call_with_timeout(self, client, fn, timeout: float):
+    def _call_with_timeout(self, client, fn, timeout: float, *, scope=None):
         """Run a completion probe within a wall-clock wait, capping to one in-flight probe per client."""
         lock = getattr(self, "_probe_lock", None)
         inflight = getattr(self, "_inflight_probes", None)
@@ -6098,7 +6099,11 @@ class ROMarr:
             self._probe_lock = lock
             self._inflight_probes = inflight
         key = id(client)
-        want = max(0.01, float(timeout))
+        want = float(timeout)
+        if not math.isfinite(want) or want < 0.01:
+            want = float(self.QUEUE_PROBE_TIMEOUT)
+        want = min(want, 600.0)
+        want_scope = frozenset(scope) if scope is not None else None
         deadline = time.monotonic() + want
         while True:
             remaining = max(0.01, deadline - time.monotonic())
@@ -6108,13 +6113,13 @@ class ROMarr:
                     entry = existing
                     spawn = False
                 else:
-                    entry = (client, threading.Event(), {}, remaining)
+                    entry = (client, threading.Event(), {}, remaining, want_scope)
                     inflight[key] = entry
                     spawn = True
             if spawn:
                 def _runner(e=entry):
                     """Execute the client probe and publish its outcome to its single-flight entry."""
-                    _, done_ev, box, _ = e
+                    _, done_ev, box, _, _ = e
                     try:
                         box["value"] = fn()
                     except BaseException as exc:
@@ -6126,9 +6131,19 @@ class ROMarr:
                                 inflight.pop(key, None)
 
                 threading.Thread(target=_runner, daemon=True).start()
-            _, done_ev, box, orig_timeout = entry
+            _, done_ev, box, orig_timeout, orig_scope = entry
             if not done_ev.wait(timeout=max(0.01, deadline - time.monotonic())):
                 raise TimeoutError("client completed() probe timed out")
+            # If we waited on an in-flight probe that did not cover our requested
+            # rows (e.g. a background poll excluding a failed row), run our own
+            # probe once the slot clears.
+            scope_missed = (
+                not spawn
+                and want_scope is not None
+                and (orig_scope is None or not (want_scope <= orig_scope))
+            )
+            if scope_missed and (deadline - time.monotonic()) > 0.05:
+                continue
             if "exc" in box:
                 # If we joined an earlier, shorter probe (e.g. a 5s background
                 # poll) that failed/timed out, retry once with our remaining
@@ -6136,7 +6151,13 @@ class ROMarr:
                 if not spawn and orig_timeout < want and (deadline - time.monotonic()) > 0.05:
                     continue
                 raise box["exc"]  # type: ignore[misc]
-            return box["value"]
+            value = box["value"]
+            # Some clients (qBittorrent/SABnzbd) catch timeouts and return [];
+            # if a shorter shared probe returned empty, run a fresh probe with
+            # our remaining preview budget.
+            if not spawn and orig_timeout < want and not value and (deadline - time.monotonic()) > 0.05:
+                continue
+            return value
 
     def _completed_queue_downloads(self, items, *, ownership=None, timeout: float | None = None):
         """Yield `(client, completed_rows)` for queue preview checks without fetch or repair writes."""
@@ -6185,7 +6206,10 @@ class ROMarr:
                             return selective
 
                     candidates = (
-                        self._call_with_timeout(client, _probe_selective, bounded)
+                        self._call_with_timeout(
+                            client, _probe_selective, bounded,
+                            scope=[id(it) for it in items],
+                        )
                         if deadline is not None else _probe_selective()
                     )
                 elif isinstance(client, DebridClient):
@@ -6280,7 +6304,7 @@ class ROMarr:
         if raw:
             try:
                 val = float(raw)
-                if val >= 1.0:
+                if math.isfinite(val) and 1.0 <= val <= 600.0:
                     return val
             except ValueError:
                 pass

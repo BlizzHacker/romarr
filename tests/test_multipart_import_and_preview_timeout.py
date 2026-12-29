@@ -73,6 +73,16 @@ def test_is_multipart_game_names_matches_sides_and_disks():
         "Game (Disk 1).adf",
         "Game - Disk 1.adf",
     ])
+    # Reordered duplicate tags must not qualify as distinct parts.
+    assert not is_multipart_game_names([
+        "Game (Disk 1) (Side A).adf",
+        "Game (Side A) (Disk 1).adf",
+    ])
+    # Per-disk archives inside one folder still group together.
+    assert is_multipart_game_names([
+        "Game (Disk 1).zip/Game (Disk 1).adf",
+        "Game (Disk 2).zip/Game (Disk 2).adf",
+    ])
 
 
 def test_multi_side_c64_archive_does_not_require_review(tmp_path):
