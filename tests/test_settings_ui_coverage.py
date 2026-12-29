@@ -99,8 +99,17 @@ def _run_settings_harness(script: str):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is required for the settings form harness")
-    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
+    watchdog = r"""
+const harnessTimer=setTimeout(()=>{
+  console.error('Settings harness timed out');
+  process.exit(1);
+},5000);
+const harnessComplete=()=>{clearTimeout(harnessTimer);console.log('settings-harness-complete');};
+const harnessFailed=error=>{clearTimeout(harnessTimer);console.error(error);process.exitCode=1;};
+"""
+    result = subprocess.run([node, "-e", watchdog + script], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1:] == ["settings-harness-complete"], result.stdout
 
 
 def test_inline_config_serializes_only_its_controls():
@@ -133,35 +142,40 @@ const t=x=>x, toast=()=>{};
   assert.deepEqual(SETTINGS,changed);
   assert.equal(updated.unrelated,1);
   assert.equal(button.disabled,false);
-})().catch(e=>{console.error(e);process.exitCode=1;});
+})().then(harnessComplete,harnessFailed);
 """)
 
 
 def test_settings_save_rejects_duplicate_writes_and_preserves_navigation():
     """Execute the shared settings handler against delayed and failed saves."""
     helpers = (JS[JS.index("const j="):JS.index("const esc=")]
+               + JS[JS.index("async function loadI18n("):JS.index("let appProfile=")]
                + JS[JS.index("function syncRetroNav(){"):JS.index("const fld=")])
     _run_settings_harness(helpers + r"""
 const assert=require('node:assert/strict');
 const control={type:'checkbox',checked:true,dataset:{k:'retroachievements_compatibility'}};
 const page={innerHTML:''}, save={disabled:false,isConnected:true};
-const link={hidden:true}, calls=[], toasts=[];
-let pageVersion=1, SETTINGS={ui_language:'en'}, translations=0;
+const link={hidden:true}, calls=[], languageCalls=[], toasts=[];
+let pageVersion=1, SETTINGS={ui_language:'en'}, I18N={language:'en'}, I18N_REQUEST=0;
 const $=id=>id==='#page'?page:save;
-const document={querySelectorAll:()=>[control],getElementById:()=>link};
+const document={querySelectorAll:()=>[control],getElementById:()=>link,documentElement:{lang:'en'}};
 const toast=message=>toasts.push(message), esc=x=>x,t=x=>x;
-const loadI18n=async()=>{translations++;};
+const applyI18n=()=>{}, watchI18n=()=>{};
 const fetch=(url,options)=>{
+  if(url.startsWith('/api/v1/i18n'))
+    return new Promise((resolve,reject)=>languageCalls.push({resolve,reject,url}));
   assert.equal(url,'/api/v1/config');assert.equal(options.method,'PUT');
   return new Promise((resolve,reject)=>calls.push({resolve,reject,patch:JSON.parse(options.body)}));
 };
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const response=(ok,body)=>({ok,json:async()=>body});
 (async()=>{
   settingsPage('title','help','body');
   const first=save.onclick();
   assert.equal(save.disabled,true);
-  await save.onclick();
+  const duplicate=save.onclick();
   assert.equal(calls.length,1);
+  await duplicate;
   calls[0].resolve(response(false,{error:'Save failed'}));
   await first;
   assert.deepEqual(toasts,['Save failed']);
@@ -180,15 +194,43 @@ const response=(ok,body)=>({ok,json:async()=>body});
   assert.equal(toasts.at(-1),'Saved');
   assert.equal(save.disabled,false);
   const third=save.onclick();
-  pageVersion++;save.isConnected=false;
-  const before=toasts.length;
   calls[3].resolve(response(true,{retroachievements_compatibility:false,ui_language:'es'}));
   await third;
+  assert.equal(save.disabled,false);
   assert.equal(link.hidden,true);
   assert.equal(SETTINGS.ui_language,'es');
-  assert.equal(translations,1);
+  assert.equal(languageCalls.length,1);
+  assert.equal(toasts.at(-1),'Saved');
+  const fourth=save.onclick();
+  calls[4].resolve(response(true,{retroachievements_compatibility:true,ui_language:'fr'}));
+  await fourth;
+  assert.equal(save.disabled,false);
+  assert.equal(languageCalls.length,2);
+  languageCalls[1].resolve(response(true,{language:'fr'}));
+  await settle();
+  languageCalls[0].resolve(response(true,{language:'es'}));
+  await settle();
+  assert.equal(document.documentElement.lang,'fr');
+  const fifth=save.onclick();
+  calls[5].resolve(response(true,{retroachievements_compatibility:true,ui_language:'de'}));
+  await fifth;
+  languageCalls[2].reject(new Error('translation unavailable'));
+  await settle();
+  assert.equal(SETTINGS.ui_language,'de');
+  assert.equal(save.disabled,false);
+  assert.equal(toasts.at(-1),'Saved');
+  const stale=save.onclick();
+  pageVersion++;save.isConnected=false;
+  const before=toasts.length;
+  calls[6].resolve(response(true,{retroachievements_compatibility:false,ui_language:'es'}));
+  await stale;
+  assert.equal(link.hidden,true);
+  assert.equal(SETTINGS.ui_language,'es');
+  languageCalls[3].resolve(response(true,{language:'es'}));
+  await settle();
+  assert.equal(document.documentElement.lang,'es');
   assert.equal(toasts.length,before);
-})().catch(error=>{console.error(error);process.exitCode=1;});
+})().then(harnessComplete,harnessFailed);
 """)
 
 

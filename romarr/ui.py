@@ -2554,10 +2554,15 @@ function watchI18n(){
   });
   I18N_OBSERVER.observe(document.body,{childList:true,subtree:true,characterData:true});
 }
+let I18N_REQUEST=0;
 async function loadI18n(lang=''){
+  const request=++I18N_REQUEST;
+  let translations;
   try{
-    I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
+    translations=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
   }catch(_){return;}
+  if(request!==I18N_REQUEST)return;
+  I18N=translations;
   document.documentElement.lang=I18N.language||'en';
   applyI18n();
   watchI18n();
@@ -12046,8 +12051,9 @@ function settingsPage(title, help, body, after){
       // Other settings pages reuse this cache even after the saving form closes.
       SETTINGS=saved;
       syncRetroNav();
-      if(relang) await loadI18n();
       if(current())toast(t('Saved'));
+      // The saved settings are already committed; locale refresh must not block another save.
+      if(relang) loadI18n().catch(()=>{});
     }catch(_){
       if(current())toast('Could not save settings.');
     }finally{
