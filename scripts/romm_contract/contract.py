@@ -144,7 +144,22 @@ class Contract:
         while time.monotonic() < deadline:
             count = self.romm.count()
             if count >= len(SEEDED_ROMS):
-                return f"scan found {count} ROMs"
+                # Wait until RomM finishes attaching file rows to every scanned ROM;
+                # returning as soon as the ROM rows appear races /content/ downloads
+                # (RomM answers 404 "No files found for ROM <id>") and soundtrack moves.
+                try:
+                    resp = requests.get(
+                        f"{self.base}/api/roms",
+                        params={"limit": max(10, len(SEEDED_ROMS)), "with_files": "true"},
+                        headers=self.romm._headers(),
+                        timeout=30,
+                    )
+                    items = resp.json().get("items") if resp.ok else None
+                    if isinstance(items, list) and len(items) >= len(SEEDED_ROMS):
+                        if all(item.get("files") for item in items):
+                            return f"scan found {count} ROMs"
+                except Exception:
+                    pass
             time.sleep(3)
         raise AssertionError(f"after {SCAN_TIMEOUT}s RomM lists {count} ROMs, "
                              f"expected {len(SEEDED_ROMS)}")
