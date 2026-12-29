@@ -17226,8 +17226,9 @@ RENDER.health=async()=>{
     const formatReview=reviewFiles.length?'<details class="doctor-detail"><summary>'+esc(t('Files Requiring Format Review'))+' ('+esc(fmt(reviewFiles.length))+(reviewCount>reviewFiles.length?' '+esc(t('of'))+' '+esc(fmt(reviewCount)):'')+')</summary>'
       +'<p class="help">'+esc(t('These files require format or disc-set verification before compression. Savings are not estimated.'))+'</p><ul class="health-detail-list">'+reviewFiles.map(r=>detailRow(String(r.path||''),'',fmtBytes(r.size_bytes||0))).join('')+'</ul></details>':'';
     const hasDiscSets=Number.isInteger(s.broken_descriptors)&&s.broken_descriptors>=0;
-    const discIssues=[...d.broken_cues,...(Array.isArray(d.broken_descriptors)?d.broken_descriptors:[])];
-    const broken=detailList('Disc Set Issues',discIssues,r=>'<code>'+esc(r.cue||r.descriptor)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')));
+    // Each descriptor category has its own 200-example server budget.
+    const discIssues=[...d.broken_cues.slice(0,200),...(Array.isArray(d.broken_descriptors)?d.broken_descriptors.slice(0,200):[])];
+    const broken=detailList('Disc Set Issues',discIssues,r=>'<code>'+esc(r.cue||r.descriptor)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')),400);
     const duplicates=detailList('Possible Duplicates',d.duplicate_groups,g=>'<b>'+esc(g.platform)+'</b> — '+esc(g.title)+' ('+esc(fmt(g.count))+' files, ~'+esc(fmtBytes(g.reclaimable_bytes||0))+'): '+(g.files||[]).map(f=>'<code>'+esc(f)+'</code>').join(', '),50);
     const empty=detailList('Empty Files',d.empty_files,r=>'<code>'+esc(r)+'</code>');
     out.innerHTML=truncBanner+(checked===0?statusMarkup('info','No files were checked.',''):'')

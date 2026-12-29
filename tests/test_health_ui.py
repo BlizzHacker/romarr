@@ -300,6 +300,24 @@ def test_doctor_displays_gdi_and_playlist_issues_with_cue_findings():
 
 
 
+def test_doctor_keeps_broken_descriptors_visible_with_full_cue_list(tmp_path):
+    """Each server-capped category remains accessible in the shared disclosure."""
+    from romarr.library_doctor import scan_library_health
+
+    for index in range(200):
+        (tmp_path / f"broken-{index:03}.cue").write_text('FILE "missing.bin" BINARY\n')
+    (tmp_path / "broken-game.gdi").write_text("1\n1 0 4 2352 missing-track.bin 0\n")
+    (tmp_path / "broken-game.m3u8").write_text("missing-disc.chd\n")
+    report = scan_library_health(tmp_path)
+    assert report["summary"]["broken_cues"] == 200
+    assert report["summary"]["broken_descriptors"] == 2
+    html = run_health(REPORT, "doctor", doctor=report)["doctor"]
+    assert ">202</b><span>Disc Set Issues</span>" in html
+    assert "Disc Set Issues (202)" in html
+    assert all(name in html for name in ("broken-000.cue", "broken-199.cue",
+                                        "broken-game.gdi", "broken-game.m3u8"))
+
+
 def test_doctor_keeps_unverified_disc_formats_separate_from_savings(tmp_path):
     """The actual scan renders uncertain image formats without a false savings claim."""
     from romarr.library_doctor import scan_library_health
