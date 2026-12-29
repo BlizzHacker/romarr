@@ -15,8 +15,24 @@ def _load_contract():
     return mod
 
 
+class _Resp:
+    def __init__(self, *, ok=True, status_code=200, payload=None):
+        self.ok = ok
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
 def test_rescan_and_wait_falls_back_to_content_probe_for_romm_5_4(monkeypatch):
-    """RomM 5.4.0 returns empty `files` for single-file ROMs; probe /content/."""
+    """RomM 5.4.0 may return a plain list on /api/roms and empty `files` on detail; stream-probe /content/."""
     mod = _load_contract()
     contract = mod.Contract("http://127.0.0.1:8089", expect_version="5.4.0")
     contract.romm = SimpleNamespace(
@@ -24,37 +40,29 @@ def test_rescan_and_wait_falls_back_to_content_probe_for_romm_5_4(monkeypatch):
         count=lambda: 2,
         _headers=lambda: {"Authorization": "Bearer tok"},
     )
-    calls: list[str] = []
+    calls: list[tuple[str, bool]] = []
 
-    def fake_get(url, params=None, headers=None, timeout=None):
-        calls.append(url)
+    def fake_get(url, params=None, headers=None, timeout=None, stream=False):
+        calls.append((url, bool(stream)))
         if url.endswith("/api/roms"):
-            return SimpleNamespace(
-                ok=True,
-                status_code=200,
-                json=lambda: {"items": [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]},
-            )
+            return _Resp(payload=[{"id": 1, "name": "A"}, {"id": 2, "name": "B"}])
         if url.endswith("/api/roms/1"):
-            return SimpleNamespace(
-                ok=True, status_code=200, json=lambda: {"id": 1, "files": [], "fs_name": "A.nes"}
-            )
+            return _Resp(payload={"id": 1, "files": [], "fs_name": "A.nes"})
         if url.endswith("/api/roms/2"):
-            return SimpleNamespace(
-                ok=True, status_code=200, json=lambda: {"id": 2, "files": [], "fs_name": "B.gba"}
-            )
+            return _Resp(payload={"id": 2, "files": [], "fs_name": "B.gba"})
         if "/content/" in url:
-            return SimpleNamespace(ok=True, status_code=206, json=lambda: {})
-        return SimpleNamespace(ok=False, status_code=404, json=lambda: {})
+            return _Resp(status_code=200, payload={})
+        return _Resp(ok=False, status_code=404, payload={})
 
     monkeypatch.setattr(mod.requests, "get", fake_get)
     result = contract.rescan_and_wait()
     assert result == "scan found 2 ROMs"
     assert calls == [
-        "http://127.0.0.1:8089/api/roms",
-        "http://127.0.0.1:8089/api/roms/1",
-        "http://127.0.0.1:8089/api/roms/1/content/A.nes",
-        "http://127.0.0.1:8089/api/roms/2",
-        "http://127.0.0.1:8089/api/roms/2/content/B.gba",
+        ("http://127.0.0.1:8089/api/roms", False),
+        ("http://127.0.0.1:8089/api/roms/1", False),
+        ("http://127.0.0.1:8089/api/roms/1/content/A.nes", True),
+        ("http://127.0.0.1:8089/api/roms/2", False),
+        ("http://127.0.0.1:8089/api/roms/2/content/B.gba", True),
     ]
 
 
