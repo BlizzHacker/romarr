@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.32.4
+PackageVersion: 1.32.5
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,9 +29,9 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Full SABnzbd history paging: \SABnzbd.completed()\ and \SABnzbd._jobs()\ now page through the full category history (\start\ / \limit=100\, bounded by configured timeout) instead of stopping at the newest 100 entries.
-  - Direct per-job liveness lookup: \_download_liveness()\ now checks \SABnzbd.job_completed(nzo_id)\ (\history?nzo_ids=...\) before retiring a row as stalled, so completed downloads behind a large backlog are never blocklisted, while genuinely missing jobs still retire normally.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.4
+  - Settings → Media Management → Per-platform allowed indexers & plugins: Restrict any platform (e.g. Windows PC) to search only selected indexers (including an All Hydra sources group) and/or specific ROM Hub plugins (such as \ROM Hub: repacks\), skipping noisy indexers in both Interactive Search and automated Wanted searches.
+  - API: Added \GET /api/v1/search/sources\ (documented in OpenAPI) returning all configured search sources.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.5
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

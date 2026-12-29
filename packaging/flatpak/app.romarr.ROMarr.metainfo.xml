@@ -87,6 +87,15 @@
   </keywords>
 
   <releases>
+    <release version="1.32.5" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.5</url>
+      <description>
+        <ul>
+          <li>Settings → Media Management → Per-platform allowed indexers &amp; plugins: Restrict any platform (e.g. Windows PC) to search only selected indexers (including an All Hydra sources group) and/or specific ROM Hub plugins (such as \ROM Hub: repacks\), skipping noisy indexers in both Interactive Search and automated Wanted searches.</li>
+          <li>API: Added \GET /api/v1/search/sources\ (documented in OpenAPI) returning all configured search sources.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.32.4" date="2026-12-29">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.4</url>
       <description>
