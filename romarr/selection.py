@@ -515,6 +515,9 @@ class Release:
     # Safe https:// browser instant-play URL offered by a StreamProvider plugin
     # (for example Vimm.net's hosted EmulatorJS player page).
     play_url: str = ""
+    # Why only a person may choose this release, or "". `best_release` skips
+    # it, so no request, sweep or RSS grab takes it; see `platform_evidence`.
+    manual_only: str = ""
 
 
 def resolve_collection_folder(folder: str):
@@ -1137,6 +1140,27 @@ MAX_ALIAS_TITLES = 16
 #: An alias needs at least this many letters/digits to be weighed. IGDB lists
 #: abbreviations ("SMB", "FF") that would otherwise name far too much.
 _MIN_ALIAS_CHARS = 4
+
+
+#: Latin letters that do not split into a plain letter and an accent.
+_PLAIN_LETTERS = str.maketrans({"\u00df": "ss", "\u00e6": "ae", "\u00c6": "AE",
+                                "\u0153": "oe", "\u0152": "OE", "\u00f8": "o",
+                                "\u00d8": "O", "\u0142": "l", "\u0141": "L"})
+_ACCENTED_LATIN = re.compile(r"([A-Za-z])[\u0300-\u036f]+")
+
+
+def search_spellings(title: str) -> tuple[str, ...]:
+    """How to ask an indexer for `title`: without accents first, then as written.
+
+    Release names are nearly always plain: "Viva Pi\u00f1ata" found no usable
+    Xbox 360 copy where "Viva Pinata" found nine. Only Latin letters change,
+    as the marks of other scripts are part of the letter.
+    """
+    split = unicodedata.normalize("NFD", title or "")
+    plain = unicodedata.normalize("NFC", _ACCENTED_LATIN.sub(r"\1", split))
+    plain = plain.translate(_PLAIN_LETTERS)
+    written = unicodedata.normalize("NFC", title or "")
+    return (title,) if plain == written else (plain, title)
 
 
 def clean_aliases(wanted: str, aliases=None) -> tuple[str, ...]:
@@ -2186,8 +2210,10 @@ def best_release(releases: list[Release], wanted: str,
     `aliases` are the game's other titles, and `owned` what the library has of
     its updates; see `judge`. Of the same update in several versions the newest
     goes first (`newest_first`), because an older one would only be replaced.
+    A release marked `manual_only` is never the pick.
     """
     aliases = clean_aliases(wanted, aliases)
+    releases = [r for r in releases if not getattr(r, "manual_only", "")]
     ranked = [(judge(r, wanted, platform, profile=profile,
                      blocklist=blocklist, parts=parts,
                      preferred_group=preferred_group,

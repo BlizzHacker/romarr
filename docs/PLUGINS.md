@@ -63,6 +63,16 @@ For headless installations, set `ROM_HUB_ARCHIVE_ORG_EMAIL_FILE` and `ROM_HUB_AR
 
 Credentials are stored by ROM Hub, not in ROMarr's settings or plugin configuration. Plugins run with the ROMarr service account's filesystem access, so only install plugins you trust. On headless Linux, the default store keeps its encryption key beside the encrypted file; use an externally supplied `ROM_HUB_SECRET_KEY` or an OS keyring if filesystem readers are in your threat model. Do not put passwords in the Nix store.
 
+### Archive.org and platforms it cannot emulate
+
+Archive.org files games under the emulator that plays them in the browser, so it has no such label for the Xbox 360, Wii, PS3, Switch and similar platforms. An Archive.org plugin that searches those platforms by title (one that sends `requested_platform` with its results) lets ROMarr work out what each item is for from its title, tags and description. The version ROMarr installs by default does not do this yet. Items are sorted into:
+
+- **Confirmed for your platform:** used by both automatic searches and Interactive Search.
+- **For another platform:** refused, such as the PC copy of an Xbox 360 game.
+- **Unclear:** shown in Interactive Search with the reason, and never grabbed automatically. This covers items that do not say what they are for, titles with unexplained extra words, development builds, demos and press material.
+
+When an automatic search finds only unclear items, its error says how many there are to choose from. An item that turns out to be unusable, such as a disc image split into parts, is blocklisted and the next result is tried.
+
 ### Browser-assisted sources
 
 For The ROM Depot, open **Hub → Plugins**, open **The ROM Depot**, and search

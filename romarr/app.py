@@ -80,7 +80,7 @@ from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from .play_time import PlayTime
 from .indexer_status import GrabPacer, IndexerStatus
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
-from . import folder_covers, retro_metadata, retroachievements, scrape_media
+from . import folder_covers, platform_evidence, retro_metadata, retroachievements, scrape_media
 from . import replacement  # a verified download replaces a library file
 from . import repairs  # the case-by-case repairs page
 from . import save_sync  # noqa: F401 - game saves across devices
@@ -185,7 +185,7 @@ LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
 from .scheduler import RetryJobSoon, Scheduler, next_search_due
 from .selection import (Release, best_release, clean_aliases, clean_group_name,
-                        infer_platform, judge, protocol_rank, score,
+                        infer_platform, judge, protocol_rank, score, search_spellings,
                         collection_content_kind, collection_content_refusal,
                         is_extra, is_xbox360_add_on, newest_first, package_class)
 from . import package_facts, update_versions
@@ -4494,6 +4494,17 @@ class ROMarr:
             # left empty so inference falls back to the title.
             reported = resolve(str(row.get("platform") or "")) if row.get("platform") else None
             hint = reported.slug if reported is not None else ""
+            manual_only = ""
+            if platform is not None and not row.get("platform") and extra.get("requested_platform"):
+                # The plugin matched the title only, for a platform its source
+                # does not catalogue. What the source says about the item
+                # stands in for the category an indexer would have given.
+                hint, manual_only = platform_evidence.read(
+                    platform, game, str(row["title"]),
+                    subjects=str(extra.get("subjects") or ""),
+                    collections=str(extra.get("collections") or ""),
+                    description=str(extra.get("description") or ""),
+                    aliases=self._title_aliases(game, platform) or ())
             is_minerva = plugin_slug == "minerva-archive"
             magnet = str(row.get("magnet") or "")
             file_path = str(extra.get("path") or "")
@@ -4558,6 +4569,7 @@ class ROMarr:
                 info_url=str(row.get("url") or ""),
                 platform_hint=hint,
                 play_url=safe_play,
+                manual_only=manual_only,
             ))
         return out
 
@@ -4679,9 +4691,12 @@ class ROMarr:
         # concurrently so fast sources (Hydra, Redump, fast Torznab/Newznab)
         # never sit blocked behind a slow Prowlarr fan-out. Merge order stays
         # deterministic: bare title -> platform-qualified -> aliases -> ROM Hub.
-        terms = [game]
+        # An accented title is asked for without its accents too.
+        plain, *as_written = search_spellings(game)
+        terms = [plain]
         if platform is not None:
-            terms.append(f"{game} {platform.name}")
+            terms.append(f"{plain} {platform.name}")
+        terms += as_written
         # A replacement also asks for the releases it names, by their own
         # titles: "Lunar Chase (USA) (Proto 2)" is a release of the set "X",
         # and no search for "X" finds it. Every source is asked, ROM Hub too.
@@ -4692,7 +4707,8 @@ class ROMarr:
             if extra >= ALIAS_SEARCH_TERMS:
                 break
             extra += 1
-            terms.append(alias)
+            terms.extend(search_spellings(alias))
+        terms = list(dict.fromkeys(terms))
 
         pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1 + len(named)))
         with ThreadPoolExecutor(max_workers=pool_size) as pool:
@@ -4991,6 +5007,15 @@ class ROMarr:
                 detail += f"; {same} {'is' if same == 1 else 'are'} the file being replaced"
             if blocked := sum(1 for row in available if row in self.blocklist):
                 detail += f"; {blocked} {'is' if blocked == 1 else 'are'} on the blocklist"
+            to_choose = sum(
+                1 for r in available if getattr(r, "manual_only", "")
+                and score(r, game, platform, profile=self.profile_for(platform),
+                          blocklist=self.blocklist, parts=asked,
+                          preferred_group=self._preferred_group(game, platform),
+                          dat_entry=self._dat_entry_for(platform),
+                          aliases=self._title_aliases(game, platform), owned=owned) > 0)
+            if to_choose:
+                detail += f"; {to_choose} to choose from in Interactive Search"
             if backing_off:
                 detail += (f" ({backing_off} from indexers backing off "
                            "after refusing a grab)")
@@ -5762,7 +5787,19 @@ class ROMarr:
                         privacy = client._private_ids()
                         client = copy(client)
                         client._privacy = privacy
-                    p_rel = list(client.search(game) or [])
+                    spellings = search_spellings(game)
+                    failures = []
+                    for spelling in spellings:
+                        have = {(r.title, r.download_url) for r in p_rel}
+                        try:
+                            p_rel += [r for r in client.search(spelling) or []
+                                      if (r.title, r.download_url) not in have]
+                        except Exception as err:  # noqa: BLE001 - the other spelling may answer
+                            failures.append(err)
+                            log.warning("interactive search prowlarr failed for %r: %s",
+                                        spelling, loggable_search_error(err))
+                    if len(failures) == len(spellings):
+                        p_err = failures[0]
                     _SEARCH_REPORT.left_out = [
                         {"indexer": name, "seconds": max(1, round(waiting))}
                         for name, waiting in sorted((getattr(client, "left_out", None) or {}).items(),
@@ -5878,7 +5915,9 @@ class ROMarr:
                 "reasons": (verdict.why()
                             + (["Fallback download protocol"]
                                if verdict.accepted and fallback_rank else [])
-                            + (["A newer update is on offer"] if id(r) in older else [])),
+                            + (["A newer update is on offer"] if id(r) in older else [])
+                            + ([f"Not grabbed automatically: {r.manual_only}"]
+                               if getattr(r, "manual_only", "") else [])),
                 "grabbable": bool(r.download_url) and not collection_content_refusal(r),
                 "grab_refusal": (
                     collection_content_refusal(r)
@@ -18564,6 +18603,9 @@ class ROMarr:
         Retry and kept the game from being searched. The release is not
         blamed, as the cause is as often a plugin's settings as a dead link:
         the game stays on Wanted, whose backoff decides the next search.
+        The exception is a plugin saying `ItemUnusable`: that item can never
+        be imported, so it is blamed, and `retire_dead_downloads` blocklists
+        it and tries the next release instead of choosing it again.
         """
         # Read before the job lists: a grab records its job first and its row
         # second, so the lists below know the job of every row in here. A row
@@ -18603,6 +18645,7 @@ class ROMarr:
                 dead.append((row, job["detail"] or "the download failed"))
             for row, detail in dead:
                 row.state, row.detail = "failed", detail
+                row.release_fault = "ItemUnusable:" in detail
                 if row.external_request_id:
                     # Under the store's lock, so one save holds both outcomes and
                     # a restart cannot leave the peer waiting on a failed row.

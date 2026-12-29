@@ -7,7 +7,7 @@ import requests
 from romarr.app import ROMarr
 from romarr.indexers import Prowlarr, ProwlarrConfig
 from romarr.platforms import resolve
-from romarr.selection import Release
+from romarr.selection import Release, search_spellings
 
 
 def release(title, url):
@@ -473,3 +473,61 @@ def test_hub_search_runs_batches_sequentially_on_inprocess_runtime(monkeypatch):
     assert err == ""
     assert max_active == 1
     assert {r["plugin"] for r in rows} == {"vimm-net", "archive-org"}
+
+
+@pytest.mark.parametrize("title, spellings", [
+    ("Viva Pi\u00f1ata", ("Viva Pinata", "Viva Pi\u00f1ata")),
+    ("Pok\u00e9mon Snap", ("Pokemon Snap", "Pok\u00e9mon Snap")),
+    ("R\u00f8ki", ("Roki", "R\u00f8ki")),
+    ("Halo 3", ("Halo 3",)),
+    ("\u30c9\u30e9\u30b4\u30f3", ("\u30c9\u30e9\u30b4\u30f3",)),
+    ("\ube44\ubc14 \ud53c\ub0d0\ud0c0", ("\ube44\ubc14 \ud53c\ub0d0\ud0c0",)),
+])
+def test_only_latin_accents_are_dropped_for_a_search(title, spellings):
+    assert search_spellings(title) == spellings
+
+
+def test_an_accented_title_is_searched_as_releases_spell_it(tmp_path):
+    """Both ways of searching find the copy that is named without the accent."""
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    asked = []
+    copy_found = release("Viva Pinata USA XBOX360-pSy360", "x")
+
+    def search(term):
+        asked.append(term)
+        return [copy_found] if term.isascii() else []
+
+    service.prowlarr = SimpleNamespace(search=search)
+    service.indexers = []
+    service._hub_releases = lambda *a, **k: []
+    assert service._search_releases("Viva Pi\u00f1ata", resolve("xbox360")) == [copy_found]
+    assert sorted(asked) == ["Viva Pinata", "Viva Pinata Xbox 360", "Viva Pi\u00f1ata"]
+    assert service.candidates("Viva Pi\u00f1ata")["found"] == 1
+
+
+def test_an_accented_other_title_is_searched_both_ways(tmp_path):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    asked = []
+    service.prowlarr = SimpleNamespace(search=lambda term: asked.append(term) or [])
+    service.indexers = []
+    service._hub_releases = lambda *a, **k: []
+    service._title_aliases = lambda *a: ["Pok\u00e9mon Snap"]
+    service._search_releases("Pocket Monsters Snap", resolve("n64"))
+    assert {"Pokemon Snap", "Pok\u00e9mon Snap"} <= set(asked) and len(asked) == len(set(asked))
+
+
+@pytest.mark.parametrize("broken", ["Viva Pinata", "Viva Pi\u00f1ata", "both"])
+def test_one_spelling_failing_keeps_what_the_other_found(tmp_path, broken):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+
+    def search(term):
+        if broken in (term, "both"):
+            raise TimeoutError("source timeout")
+        return [release("Viva Pinata", "x")]
+
+    service.prowlarr = SimpleNamespace(search=search)
+    service.indexers = []
+    service._hub_releases = lambda *a, **k: []
+    out = service.candidates("Viva Pi\u00f1ata")
+    assert bool(out.get("error")) == (broken == "both")
+    assert broken == "both" or out["found"] == 1

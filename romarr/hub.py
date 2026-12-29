@@ -1894,7 +1894,10 @@ def search(query: str, platform: str | None = None, limit: int = 25,
 
     rows = []
     for plugin_slug, p_rows in by_plugin.items():
-        rows.extend(p_rows[:limit])
+        # A plugin that could only match titles (see `platform_evidence`) mixes
+        # other machines' copies in, so what it sent is all judged.
+        judged_later = any((row.get("extra") or {}).get("requested_platform") for row in p_rows)
+        rows.extend(p_rows[:call_limit if judged_later else limit])
     return rows, auth_error
 
 
@@ -2020,6 +2023,15 @@ def manual_pdf_link(identifier: str, platform: str) -> str:
     return ""
 
 
+def _plan_folder(result) -> str:
+    """A folder name of its own for one result's files."""
+    import hashlib
+    source = str(getattr(result, "source_id", "") or "")
+    title = re.sub(r"[^\w ()\[\]-]+", " ", str(getattr(result, "title", "") or ""))
+    name = " ".join(title.split())[:80].strip() or "download"
+    return f"{name} {hashlib.sha256(source.encode('utf-8')).hexdigest()[:8]}"
+
+
 def fetch(row: dict, dest_dir) -> dict:
     """Download one search result into `dest_dir` through its plugin.
 
@@ -2082,6 +2094,11 @@ def fetch(row: dict, dest_dir) -> dict:
                 dl_transport = _wrap_plugin_cookie_transport(dl_transport, session_cookie, cookie_hosts)
             plan_platform = str(getattr(plan, "platform", "") or getattr(result, "platform", "") or "")
             allows_inst = payload_guard.allows_installers_for(slug, plan_platform)
+            if len(plan.files) > 1 and not any(getattr(f, "subdir", None) for f in plan.files):
+                # Several files are reported to the importer as their folder,
+                # which must not be the one every other download shares.
+                dest /= _plan_folder(result)
+                dest.mkdir(parents=True, exist_ok=True)
             with HttpDownloader(allowlist=allowlist, transport=dl_transport) as downloader:
                 files = []
                 for f in plan.files:
