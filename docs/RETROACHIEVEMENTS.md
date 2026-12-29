@@ -218,6 +218,19 @@ case's `key` and the release's `hash`):
   expected and the old file to replace. A file the patch does not fit changes
   nothing.
 
+**Remove the Unsupported Copy** appears when a release RetroAchievements
+supports is already in the same library as the case's file (the case shows
+**A supported copy is already in the library**). After you confirm, it deletes
+only the case's own file, through the same checks as a replacement: never the
+supported copy, never outside the library, never through a symlink. RomM's
+entry for it is cleaned up as after a repair, and a replacement request that
+still points at the file ends (`POST /api/v1/repairs/remove-copy`).
+
+Removing a blocklist entry for a release refused for its RetroAchievements
+hash recovers nothing: the download is not imported, and the game is not put
+back on Wanted, since it is a known wrong release for the repair that fetched
+it.
+
 **Import the Staged File** imports a file already on the server through
 Manual Import, with the release's hash expected.
 

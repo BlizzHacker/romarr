@@ -8747,6 +8747,58 @@ class ROMarr:
                     found.append({"name": match.game, "hash": digest})
         return found
 
+    def remove_unsupported_copy(self, key) -> tuple[int, dict]:
+        """Delete a case's unsupported file when a supported copy is already beside it.
+
+        Only for a case that is both-present: a release RetroAchievements
+        supports is in the same library as the case's own file. The file goes
+        through the verified retire path (never the supported copy, never
+        outside the library root, never through a symlink), RomM's entry for
+        it is cleaned up as after a repair, and a Wanted replacement request
+        that still points at it ends.
+        """
+        if not isinstance(key, str) or len(key) > 200:
+            return 400, {"ok": False, "error": "key is required"}
+        case = next((c for c in self.repair_cases()["cases"] if c["key"] == key), None)
+        if case is None:
+            return 404, {"ok": False, "error": "That repair case is no longer listed."}
+        if case["state"] != "both-present" or not case["current_file"]:
+            return 409, {"ok": False, "error": "Only a file whose supported copy is already in the "
+                                               "library can be removed this way."}
+        try:
+            current = replacement.replacement_target(case["current_file"], self._replacement_roots())
+        except ValueError as err:
+            return 409, {"ok": False, "error": f"The file cannot be removed: {err}."}
+        roots = sorted((r.resolve() for r in self._replacement_roots() if current.is_relative_to(r.resolve())),
+                       key=lambda r: len(r.parts), reverse=True)
+        if not roots:
+            return 409, {"ok": False, "error": "The file is not inside a library."}
+        root = roots[0]
+        hashes = {c["hash"] for c in case["candidates"]}
+        kept = [Path(f["path"]) for f in self._library_ra_files()
+                if f["platform"] == case["platform"] and f["hash"] in hashes
+                and Path(f["path"]).resolve().is_relative_to(root)
+                and Path(f["path"]).resolve() != current]
+        if not kept:
+            return 409, {"ok": False, "error": "The supported copy is not in the same library as this "
+                                               "file, so it is kept."}
+        cfg, backend = next(((c, lib) for c, lib in self.game_libraries
+                             if self.library_root(c).resolve() == root), ({}, None))
+        game = case["title"] or Path(case["current_name"]).stem
+        retired = self._retire_file(current, kept, root, game=game, slug=case["platform"],
+                                    label=str(cfg.get("name") or ""), release=kept[0].name)
+        if not retired.ok:
+            return 409, {"ok": False, "error": f"The file was kept: {retired.detail}."}
+        for wanted in list(self.store.wanted):
+            if wanted.replaces and Path(wanted.replaces) == current:
+                self.store.fulfil(wanted.game, wanted.platform)
+        if backend is not None and self.store.settings.get("rescan_after_import", True):
+            self._rescan_library(backend, cfg, case["platform"],
+                                 platform_folders=self.platform_folders(cfg))
+        return 200, {"ok": True, "removed": str(current), "kept": [str(k) for k in kept],
+                     "message": f"Removed {current.name}. {kept[0].name}, which RetroAchievements "
+                                "supports, stays."}
+
     def _repair_staging_dir(self) -> Path:
         folder = self.store.path.parent / "cache" / "repair-staging"
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -23408,6 +23460,12 @@ def make_handler(service: ROMarr):
                     return self._json(409, {"ok": False, "error": "Turn on RetroAchievements compatibility "
                                                                    "in Media Management to repair files."})
                 code, result = service.repair_case(body.get("key"), body.get("hash"))
+                return self._json(code, result)
+            if route.path == "/api/v1/repairs/remove-copy":
+                if not service.retroachievements_compatibility():
+                    return self._json(409, {"ok": False, "error": "Turn on RetroAchievements compatibility "
+                                                                   "in Media Management to repair files."})
+                code, result = service.remove_unsupported_copy(body.get("key"))
                 return self._json(code, result)
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})

@@ -310,3 +310,30 @@ def test_show_releases_with_downloads_off_shows_the_notice_without_an_error(mana
     pw.expect(page.locator("#page")).to_contain_text("Download Plugin Required")
     page.wait_for_timeout(200)
     assert errors == [], errors
+
+
+def test_a_both_present_case_offers_to_remove_only_its_own_file(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "state": "both-present"},))
+    posted = []
+    page.on("request", lambda r: posted.append((r.url, r.post_data))
+            if r.method == "POST" and "/api/v1/repairs/remove-copy" in r.url else None)
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.message), dialog.accept()))
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Remove the Unsupported Copy", exact=True).click()
+    pw.expect(card.locator(".repair-result")).to_have_text("Removed.")
+    assert asked and CASE["current_name"] in asked[0], asked
+    assert posted and '"key":"snes:case"' in posted[0][1].replace(" ", ""), posted
+
+
+def test_an_open_case_has_no_remove_button(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page)
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card).to_have_count(1)
+    pw.expect(card.get_by_role("button", name="Remove the Unsupported Copy", exact=True)).to_have_count(0)

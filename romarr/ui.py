@@ -5938,6 +5938,7 @@ RENDER.repairs=async()=>{
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
       ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
         <button class="btn" data-repair-act="repair">Repair With This Release</button>
+        ${c.state==='both-present'?'<button class="btn ghost" data-repair-remove title="A release RetroAchievements supports is already in this library">Remove the Unsupported Copy</button>':''}
         ${releases}
         <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
         <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
@@ -5988,6 +5989,24 @@ RENDER.repairs=async()=>{
     }
     $('#s-plat').dispatchEvent(new Event('change'));
     $('#s-go').click();
+  });
+  // A supported copy is already beside this file: delete only this one, after asking.
+  $('#page').querySelectorAll('[data-repair-remove]').forEach(btn=>btn.onclick=async()=>{
+    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
+    if(!confirm('Delete '+c.current_name+'?\n\nA release RetroAchievements supports is already in this library and stays.'))return;
+    const out=box.querySelector('.repair-result');
+    btn.disabled=true;
+    let r;
+    try{r=await send('/api/v1/repairs/remove-copy',{key:c.key});}
+    catch(_){r={ok:false,message:'The request failed. Try again.'};}
+    if(!here())return;
+    btn.disabled=false;
+    if(out)out.textContent=r.ok?(r.message||'Removed.'):(r.message||'Refused.');
+    if(r.ok){
+      box.dataset.done='1';
+      box.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+      setTimeout(()=>box.remove(),8000);
+    }
   });
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
