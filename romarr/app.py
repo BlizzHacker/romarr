@@ -3564,6 +3564,8 @@ class ROMarr:
                     log.warning("Skipping stored indexer with invalid configuration")
                     continue
                 if indexer is not None:
+                    indexer._romarr_config_id = str(cfg.get("id") or "").strip()
+                    indexer._romarr_type = str(cfg.get("type") or "").strip().lower()
                     direct.append(indexer)
             self.indexers = direct
 
@@ -4400,7 +4402,7 @@ class ROMarr:
         include_browser = bool(include_browser or getattr(_SEARCH_REPORT, "include_browser", False))
         hub_enabled = self._hub_enabled()
         ready_without_hub: set[str] = set()
-        if only is None and not hub_enabled:
+        if not hub_enabled:
             searchable = hub.searchable_plugins()
             ready: list[str] = []
             if self._minerva_search_ready(searchable):
@@ -4408,12 +4410,19 @@ class ROMarr:
             if self._repacks_search_ready(searchable):
                 ready.append("repacks")
             ready_without_hub = set(ready)
-            if not include_browser:
-                if not ready:
+            if only is None:
+                if not include_browser:
+                    if not ready:
+                        return []
+                    only = ready[0] if len(ready) == 1 else tuple(ready)
+                elif not searchable:
                     return []
-                only = ready[0] if len(ready) == 1 else tuple(ready)
-            elif not searchable:
-                return []
+            elif not include_browser:
+                requested = (only,) if isinstance(only, str) else tuple(only)
+                allowed_ready = tuple(p for p in requested if p in ready_without_hub)
+                if not allowed_ready:
+                    return []
+                only = allowed_ready[0] if len(allowed_ready) == 1 else allowed_ready
         from .selection import Release
         try:
             search_options = {"only": only} if only else {}
@@ -4574,6 +4583,62 @@ class ROMarr:
             ))
         return out
 
+    def available_search_sources(self) -> list[dict]:
+        """Every configured search source (Prowlarr, direct indexers, ROM Hub plugins)."""
+        out: list[dict] = []
+        prowlarr = getattr(self, "prowlarr", None)
+        if isinstance(prowlarr, Prowlarr) and getattr(getattr(prowlarr, "_config", None), "base_url", ""):
+            out.append({"id": "prowlarr", "label": "Prowlarr", "kind": "prowlarr"})
+        has_hydra = False
+        for cfg in self.store.list_items("indexers"):
+            if not cfg.get("enable", True):
+                continue
+            itype = str(cfg.get("type") or "").strip().lower()
+            if itype == "prowlarr":
+                continue
+            if itype == "hydra":
+                has_hydra = True
+            cfg_id = str(cfg.get("id") or "").strip()
+            name = str(cfg.get("name") or cfg_id or itype or "Indexer").strip()
+            sid = f"indexer:{cfg_id}".lower() if cfg_id else f"indexer:{name}".lower()
+            label = f"{name} ({itype})" if itype else name
+            out.append({"id": sid, "label": label, "kind": "indexer", "type": itype})
+        if has_hydra:
+            out.append({"id": "indexer-type:hydra", "label": "All Hydra sources", "kind": "group", "type": "hydra"})
+        try:
+            plugins = list(hub.searchable_plugins() or [])
+        except Exception:
+            plugins = []
+        for slug in sorted(plugins):
+            out.append({"id": f"hub:{slug}".lower(), "label": f"ROM Hub: {slug}", "kind": "hub"})
+        return out
+
+    def _allowed_sources_for(self, platform) -> set[str] | None:
+        """Allowed search source IDs for `platform`, or None when unrestricted."""
+        if platform is None:
+            return None
+        mapping = self.store.settings.get("platform_sources") or {}
+        if not isinstance(mapping, dict):
+            return None
+        slug = str(getattr(platform, "slug", "") or "").strip().lower()
+        entries = mapping.get(slug)
+        if not entries:
+            return None
+        return {str(s).strip().lower() for s in entries if str(s).strip()}
+
+    @staticmethod
+    def _indexer_allowed(label: str, client: object, allowed: set[str]) -> bool:
+        """True when a direct indexer matches the platform's allowed source set."""
+        cfg_id = str(getattr(client, "_romarr_config_id", "") or "").strip().lower()
+        itype = str(getattr(client, "_romarr_type", "") or "").strip().lower()
+        lbl = str(label or getattr(client, "name", "") or "").strip().lower()
+        candidates = {lbl, f"indexer:{lbl}"}
+        if cfg_id:
+            candidates.add(f"indexer:{cfg_id}")
+        if itype:
+            candidates.add(f"indexer-type:{itype}")
+        return bool(candidates & allowed)
+
     def _search_releases(self, game: str, platform) -> list:
         """Find releases for a game, favouring recall over a tidy query.
 
@@ -4597,9 +4662,29 @@ class ROMarr:
         # limited or mid-login is the normal case across a dozen trackers, not
         # an outage worth abandoning the search for.
         prowlarr = self.prowlarr
-        sources: list[tuple[str, object]] = [("prowlarr", prowlarr)]
+        allowed_sources = self._allowed_sources_for(platform)
+        sources: list[tuple[str, object]] = []
+        use_prowlarr = allowed_sources is None or "prowlarr" in allowed_sources
+        if use_prowlarr:
+            sources.append(("prowlarr", prowlarr))
         searchable = self._searchable_indexers()
+        if allowed_sources is not None:
+            searchable = [
+                (label, client) for label, client in searchable
+                if self._indexer_allowed(label, client, allowed_sources)
+            ]
         sources += searchable
+        allowed_hub: tuple[str, ...] | None = None
+        use_hub = True
+        if allowed_sources is not None:
+            hub_plugins = tuple(
+                s.split(":", 1)[1] for s in sorted(allowed_sources)
+                if s.startswith("hub:") and s.split(":", 1)[1]
+            )
+            if hub_plugins:
+                allowed_hub = hub_plugins
+            else:
+                use_hub = False
         timing_lock = threading.Lock()
         by_source: dict[str, dict] = {}
         # Direct indexers that refused or failed during this search. Its
@@ -4620,7 +4705,8 @@ class ROMarr:
         asked = {id(client) for _, client in searchable}
         note_left_out({getattr(i, "name", "indexer"):
                        self.indexer_status.blocked_for(getattr(i, "name", ""))
-                       for i in getattr(self, "indexers", []) if id(i) not in asked})
+                       for i in getattr(self, "indexers", [])
+                       if id(i) not in asked and self.indexer_status.blocked_for(getattr(i, "name", ""))})
 
         def record_timing(label: str, elapsed_ms: int, count: int) -> None:
             with timing_lock:
@@ -4679,7 +4765,10 @@ class ROMarr:
             if include_browser:
                 _SEARCH_REPORT.include_browser = True
             try:
-                found = list(self._hub_releases(query, platform) or [])
+                if allowed_hub is not None:
+                    found = list(self._hub_releases(query, platform, only=allowed_hub) or [])
+                else:
+                    found = list(self._hub_releases(query, platform) or [])
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
@@ -4713,9 +4802,9 @@ class ROMarr:
 
         pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1 + len(named)))
         with ThreadPoolExecutor(max_workers=pool_size) as pool:
-            hub_search = pool.submit(timed_hub)
+            hub_search = pool.submit(timed_hub) if use_hub else None
             privacy = {}
-            if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
+            if use_prowlarr and isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
                 try:
                     privacy = prowlarr._private_ids()
                 except Exception as err:
@@ -4725,8 +4814,9 @@ class ROMarr:
                 for term in terms
                 for label, source in sources
             ]
-            searches.append(hub_search)
-            searches.extend(pool.submit(timed_hub, title) for title in named)
+            if hub_search is not None:
+                searches.append(hub_search)
+                searches.extend(pool.submit(timed_hub, title) for title in named)
         seen: set[tuple[str, str, str]] = set()
         merged = []
         for search in searches:
@@ -20992,6 +21082,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, {"items": service.store.missing()})
             if route.path == "/api/v1/search/bulk":
                 return self._json(200, service.bulk_search.status())
+            if route.path == "/api/v1/search/sources":
+                return self._json(200, {"sources": service.available_search_sources()})
             if route.path == "/api/v1/queue/import-plan":
                 if not service.downloads_allowed():
                     return self._downloads_blocked_error()

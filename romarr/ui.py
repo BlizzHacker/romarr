@@ -12227,6 +12227,19 @@ RENDER.media=()=>settingsPage('Media Management',
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        Optional per-platform directory names under your library root (e.g. <code>win = Windows</code>).
        Defaults to RomM's canonical filesystem slugs when blank.</div></div>`
+  +`<div class="field" id="psrc-wrap"><label>Per-platform allowed indexers &amp; plugins</label>
+     <div style="color:var(--dim);font-size:11.5px;margin-bottom:6px">
+       Restrict a platform (e.g. Windows PC) to search only specific indexers or ROM Hub plugins
+       such as Hydra sources and <code>ROM Hub: repacks</code>. Platforms not listed search all enabled sources.</div>
+     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+       <select id="psrc-platform" style="min-width:220px"></select>
+       <button type="button" class="btn small" id="psrc-save">Save platform sources</button>
+       <button type="button" class="btn small ghost" id="psrc-clear">Allow all sources</button>
+     </div>
+     <div id="psrc-checks" style="display:flex;flex-wrap:wrap;gap:8px 16px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;min-height:36px">
+       <span class="muted">Loading configured sources…</span>
+     </div>
+     <div id="psrc-summary" style="color:var(--dim);font-size:11.5px;margin-top:6px"></div></div>`
   +chk('overwrite_existing','Overwrite an existing file',SETTINGS.overwrite_existing)
   +chk('reconcile_after_import','Reconcile Wanted aliases against verified library files after an import',SETTINGS.reconcile_after_import!==false)
   +`</details>`
@@ -12303,11 +12316,83 @@ RENDER.media=()=>settingsPage('Media Management',
   ()=>{
     // XCI compression usually fails its round-trip; say so when it is ticked.
     const box=document.querySelector('[data-k="compress_switch_xci"]');
-    if(!box) return;
-    box.onchange=()=>{
-      $('#s-xci-warn').style.display=box.checked?'':'none';
-      if(box.checked) toast(XCI_WARNING);
+    if(box){
+      box.onchange=()=>{
+        $('#s-xci-warn').style.display=box.checked?'':'none';
+        if(box.checked) toast(XCI_WARNING);
+      };
+    }
+    // Per-platform allowed indexers & plugins (#889).
+    const selEl=$('#psrc-platform'), chkEl=$('#psrc-checks'), sumEl=$('#psrc-summary');
+    const saveBtn=$('#psrc-save'), clearBtn=$('#psrc-clear');
+    if(!selEl||!chkEl||!saveBtn||!clearBtn) return;
+    let allSources=[], discovered=false, saving=false;
+    saveBtn.disabled=true;
+    const curMap=()=>Object.assign({},SETTINGS.platform_sources||{});
+    const renderPlatforms=()=>{
+      const m=curMap(), prev=selEl.value||'win';
+      const plats=(typeof PLATFORMS!=='undefined'&&PLATFORMS.length)?PLATFORMS:[{slug:'win',name:'Windows'}];
+      selEl.innerHTML=plats.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)} (${esc(p.slug)})${m[p.slug]&&m[p.slug].length?' ★':''}</option>`).join('');
+      if(plats.some(p=>p.slug===prev)) selEl.value=prev;
     };
+    const renderChecks=()=>{
+      const m=curMap(), slug=selEl.value, chosen=new Set(m[slug]||[]);
+      const knownIds=new Set(allSources.map(s=>s.id));
+      const extras=[...chosen].filter(id=>!knownIds.has(id)).map(id=>({id,label:`${id} (disabled/saved)`}));
+      const list=[...allSources,...extras];
+      if(!list.length){
+        chkEl.innerHTML='<span class="muted">No indexers or ROM Hub search plugins configured yet.</span>';
+      }else{
+        chkEl.innerHTML=list.map(s=>`<label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:normal"><input type="checkbox" class="psrc-box" value="${esc(s.id)}"${chosen.has(s.id)?' checked':''}> ${esc(s.label)}</label>`).join('');
+      }
+      const entries=Object.entries(m).filter(([,v])=>Array.isArray(v)&&v.length);
+      sumEl.innerHTML=entries.length
+        ? 'Active restrictions: '+entries.map(([k,v])=>`<code>${esc(k)}</code> &rarr; ${v.map(esc).join(', ')}`).join(' · ')
+        : 'No per-platform source restrictions set (every platform searches all enabled sources).';
+    };
+    const saveMap=async(next,msg)=>{
+      if(saving) return;
+      saving=true; saveBtn.disabled=true; clearBtn.disabled=true;
+      try{
+        const patch={}; patch.platform_sources=next;
+        const r=await outcome(j('/api/v1/config',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(patch)}),msg);
+        if(r&&document.contains(chkEl)){
+          SETTINGS.platform_sources=r.platform_sources||next;
+          renderPlatforms(); renderChecks();
+        }
+      }finally{
+        saving=false;
+        if(document.contains(chkEl)){ saveBtn.disabled=!discovered; clearBtn.disabled=false; }
+      }
+    };
+    selEl.onchange=()=>{ if(discovered) renderChecks(); };
+    saveBtn.onclick=()=>{
+      if(!discovered||saving) return;
+      const slug=selEl.value;
+      const picked=[...chkEl.querySelectorAll('.psrc-box:checked')].map(el=>el.value);
+      const next=curMap();
+      if(picked.length) next[slug]=picked; else delete next[slug];
+      saveMap(next,picked.length?`Restricted ${slug} to ${picked.length} source(s)`:`Cleared restriction for ${slug}`);
+    };
+    clearBtn.onclick=()=>{
+      if(saving) return;
+      const slug=selEl.value, next=curMap();
+      delete next[slug];
+      saveMap(next,`Cleared source restriction for ${slug}`);
+    };
+    renderPlatforms();
+    j('/api/v1/search/sources').then(d=>{
+      if(!document.contains(chkEl)) return;
+      allSources=(d&&d.sources)||[];
+      discovered=true;
+      saveBtn.disabled=false;
+      renderChecks();
+    }).catch(()=>{
+      if(!document.contains(chkEl)) return;
+      discovered=false;
+      saveBtn.disabled=true;
+      chkEl.innerHTML='<span class="muted">Could not load search sources.</span>';
+    });
   });
 
 // Switch package tools on the Switch page: per-file actions and the job list
