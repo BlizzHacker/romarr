@@ -234,6 +234,57 @@ def test_configured_doctor_excludes_alias_subtree_by_identity(tmp_path, monkeypa
         assert all(row["coverage_complete"] for row in report["roots"])
 
 
+def test_configured_doctor_resolves_missing_entry_ids_in_enumerated_view(tmp_path, monkeypatch):
+    """Complete Windows-style missing entry IDs from the actual pinned mount view."""
+    import os
+    from contextlib import contextmanager
+
+    from romarr import library_doctor
+
+    parent, alias = tmp_path / "parent", tmp_path / "alias"
+    subtree = parent / "nested"
+    subtree.mkdir(parents=True)
+    alias.mkdir()
+    (parent / "other.nes").write_bytes(b"other")
+    (alias / "shared.nes").write_bytes(b"shared")
+    alias_path, alias_id = library_doctor._verified_root(alias)
+    real_scandir = library_doctor._scoped_scandir
+    raw_scandir = os.scandir
+
+    class MissingIdentity:
+        """Model stat metadata lacking the file identity on Windows."""
+
+        def __init__(self, entry):
+            """Keep the real entry and expose its name."""
+            self.entry = entry
+            self.name = entry.name
+
+        def stat(self, *, follow_symlinks):
+            """Return normal metadata except for the missing identity fields."""
+            values = list(self.entry.stat(follow_symlinks=follow_symlinks))
+            values[1:4] = (0, 0, 0)
+            return os.stat_result(values)
+
+    @contextmanager
+    def scandir_without_ids(path):
+        """Return entries with the same identity omission as Windows scandir."""
+        with raw_scandir(path) as entries:
+            yield (MissingIdentity(entry) for entry in entries)
+
+    def alias_scandir(base, path, identity, **kwargs):
+        """Enumerate the actual shared physical directory under an alternate path."""
+        if path == subtree.resolve():
+            return real_scandir(alias_path, alias_path, alias_id, **kwargs)
+        return real_scandir(base, path, identity, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir_without_ids)
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", alias_scandir)
+    for roots in ([parent, alias], [alias, parent]):
+        report = scan_configured_libraries(roots)
+        assert report["coverage_complete"]
+        assert report["total_files"] == 2 and report["total_bytes"] == 11
+
+
 def test_configured_doctor_counts_shared_intermediate_directory_once(tmp_path, monkeypatch):
     """Two distinct roots can share a nested pinned directory without either root being an alias."""
     from romarr import library_doctor
