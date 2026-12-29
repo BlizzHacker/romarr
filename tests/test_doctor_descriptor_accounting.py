@@ -102,6 +102,7 @@ def test_directory_budget_root_only_preserves_root_files(tmp_path):
 def test_descriptor_modified_without_size_change_is_not_read(tmp_path):
     """A descriptor replaced in place with same-size content has a different snapshot."""
     import os
+
     import pytest
 
     base = tmp_path.resolve()
