@@ -35,7 +35,7 @@ from .format_catalog import (
     upstream,
 )
 from .format_scan import (
-    KIND_3DS, KIND_CARTRIDGE, KIND_COMPRESSED, KIND_CUE, KIND_GDI, KIND_ISO,
+    KIND_3DS, KIND_CARTRIDGE, KIND_COMPRESSED, KIND_CUE, KIND_GDI, KIND_ISO, KIND_RAW_CD,
     KIND_SWITCH, KIND_UNSUPPORTED, KIND_WUD, DiscSet, ScanResult, SourceUnit,
     infer_platform, scan,
 )
@@ -52,7 +52,7 @@ CD_LIMIT_BYTES = 737_280_000
 
 #: Which source kinds each target format can be made from.
 ACCEPTS: dict[str, frozenset[str]] = {
-    "chd-cd": frozenset({KIND_CUE, KIND_ISO}),
+    "chd-cd": frozenset({KIND_CUE, KIND_ISO, KIND_RAW_CD}),
     "chd-dvd": frozenset({KIND_ISO}),
     "chd-gd": frozenset({KIND_GDI}),
     "rvz": frozenset({KIND_ISO}), "wia": frozenset({KIND_ISO}),
@@ -329,6 +329,13 @@ def _ready(item: PlanItem, unit: SourceUnit, fmt: Format, spec: dict,
     item.expected_output = str(target)
     item.action = "convert"
     _estimate(item, fmt)
+    if unit.kind == KIND_RAW_CD:
+        item.verification = "round trip checks data bytes; original track layout is unknown"
+        item.warnings.append("This is a possible single data track with no original cue sheet. "
+                             "Select individually only after confirming the disc layout. "
+                             "The original is kept and is not eligible for cleanup.")
+        # The trial produces an additional file, not reclaimable space.
+        item.estimated_saving_bytes = (0, 0)
     item.companions = _companions(unit, spec, out_dir == unit.primary.parent)
     if fmt.unverifiable or not fmt.restore_mode:
         item.warnings.append("output cannot be verified byte for byte, so cleanup "
@@ -352,7 +359,7 @@ def _ready(item: PlanItem, unit: SourceUnit, fmt: Format, spec: dict,
             item.status, item.code = BLOCKED, "tool-unavailable"
             item.reason = (f"the {fmt.tool} tool is unavailable: " +
                            UNAVAILABLE_REASON.get(fmt.tool, "its prerequisites are missing"))
-    item.cleanup_possible = not (fmt.unverifiable or not fmt.restore_mode)
+    item.cleanup_possible = unit.kind != KIND_RAW_CD and not (fmt.unverifiable or not fmt.restore_mode)
     return item
 
 

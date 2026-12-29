@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import os
 import re
+import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
@@ -32,6 +34,7 @@ MAX_SHEET_BYTES = 1024 * 1024
 KIND_CUE = "cue"
 KIND_GDI = "gdi"
 KIND_ISO = "iso"
+KIND_RAW_CD = "raw-cd"
 KIND_SWITCH = "switch"
 KIND_3DS = "n3ds"
 KIND_WUD = "wud"
@@ -52,7 +55,7 @@ _UNSUPPORTED_IMAGES: dict[str, str] = {
     ".ccd": "CloneCD image (.ccd/.img/.sub): chdman cannot read it; convert it to bin/cue first",
     ".mds": "Alcohol 120% image (.mds/.mdf): chdman cannot read it; convert it to bin/cue first",
     ".cdi": "DiscJuggler image: chdman cannot read it; convert it to bin/cue or gdi first",
-    ".nrg": "Nero image: chdman cannot read it; convert it to bin/cue first",
+    ".nrg": "Nero image: Compressatorium does not accept it; convert it to bin/cue first",
     ".ciso": "CISO image: Compressatorium has no CISO mode; restore it to an ISO first",
     ".gcm": "GameCube .gcm: Compressatorium's dolphin tool takes .iso; rename it if it is a plain disc image",
 }
@@ -67,6 +70,15 @@ _ROLES: dict[str, tuple[str, ...]] = {
     "info": (".nfo", ".txt", ".diz", ".md", ".pdf", ".xml", ".dat", ".ini"),
 }
 _PLAYLISTS = (".m3u", ".m3u8")
+
+# Bare raw data tracks are not discs with a known table of contents. A probe
+# can identify a narrow, plausible single-data-track shape, never reconstruct
+# missing track metadata or prove the original disc layout.
+RAW_CD_SUFFIXES = frozenset({".bin", ".img", ".mdf"})
+RAW_CD_SIDECARS = frozenset({".cue", ".gdi", ".ccd", ".mds", ".sub", ".toc"})
+RAW_SECTOR_BYTES = 2352
+_CD_SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
+_MAX_RAW_SECTORS = 80 * 60 * 75
 
 
 @dataclass(frozen=True)
@@ -228,6 +240,115 @@ def infer_platform(path: Path, root: Path, explicit: str = "") -> str:
     return next(iter(claims)) if len(claims) == 1 else ""
 
 
+def _bcd(number: int) -> int:
+    """Pack an address component into the sector's binary-coded decimal."""
+    return (number // 10) << 4 | (number % 10)
+
+
+def raw_sector_matches(sector: bytes, index: int, mode: str) -> bool:
+    """A full raw sector with the requested data mode and contiguous MSF."""
+    minute, remain = divmod(index + 150, 60 * 75)
+    second, frame = divmod(remain, 75)
+    if mode not in ("MODE1/2352", "MODE2/2352") or not 0 <= index < _MAX_RAW_SECTORS:
+        return False
+    mode_byte = 1 if mode == "MODE1/2352" else 2
+    if (len(sector) != RAW_SECTOR_BYTES or sector[:12] != _CD_SYNC
+            or sector[12:16] != bytes((_bcd(minute), _bcd(second),
+                                       _bcd(frame), mode_byte))):
+        return False
+    # XA Mode 2 repeats its subheader. It may contain Form 1 or Form 2 data.
+    return mode_byte == 1 or sector[16:20] == sector[20:24]
+
+
+def raw_cd_track_mode(suffix: str, size: int,
+                      read_at: Callable[[int, int], bytes]) -> str | None:
+    """Bounded probe for a raw data CD, not an inference of its missing TOC."""
+    sectors, remainder = divmod(size, RAW_SECTOR_BYTES)
+    if (suffix.lower() not in RAW_CD_SUFFIXES or remainder
+            or not 18 <= sectors <= _MAX_RAW_SECTORS):
+        return None
+    first = read_at(0, RAW_SECTOR_BYTES)
+    if len(first) != RAW_SECTOR_BYTES or first[15] not in (1, 2):
+        return None
+    mode = f"MODE{first[15]}/2352"
+    last = read_at((sectors - 1) * RAW_SECTOR_BYTES, RAW_SECTOR_BYTES)
+    if not raw_sector_matches(first, 0, mode) or not raw_sector_matches(last, sectors - 1, mode):
+        return None
+    data_offset = 16 if first[15] == 1 else 24
+    primary = False
+    # Read at most 32 volume descriptors. An ISO9660 data volume must describe
+    # the whole file, not merely a data track followed by undisclosed audio.
+    for index in range(16, min(sectors, 48)):
+        sector = read_at(index * RAW_SECTOR_BYTES, RAW_SECTOR_BYTES)
+        if not raw_sector_matches(sector, index, mode):
+            return None
+        if first[15] == 2 and sector[18] & 0x20:  # XA Form 2 is not a 2048-byte descriptor
+            return None
+        data = sector[data_offset:data_offset + 2048]
+        if data[1:7] != b"CD001\x01":
+            return None
+        if data[0] == 1:
+            if (primary or int.from_bytes(data[80:84], "little") != sectors
+                    or int.from_bytes(data[84:88], "big") != sectors
+                    or int.from_bytes(data[128:130], "little") != 2048
+                    or int.from_bytes(data[130:132], "big") != 2048):
+                return None
+            primary = True
+        elif data[0] == 255:
+            return mode if primary else None
+        elif data[0] not in (0, 2, 3):
+            return None
+    return None
+
+
+def _raw_sidecars(folder: Path) -> set[str]:
+    """Names whose images have sheet or subchannel metadata, even a symlink."""
+    return {p.stem.casefold() for p in folder.iterdir()
+            if p.suffix.lower() in RAW_CD_SIDECARS}
+
+
+def raw_cd_sidecar(path: Path) -> bool:
+    """Never treat a sheet-dependent or subchannel image as a loose track."""
+    return path.stem.casefold() in _raw_sidecars(path.parent)
+
+
+def open_raw_cd(path: Path):
+    """Open a regular non-symlink file, checking the opened identity."""
+    if path.is_symlink() or not path.is_file():
+        raise OSError("raw CD image is not a regular file")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        st = os.fstat(descriptor)
+        named = path.lstat()
+        if (not stat.S_ISREG(st.st_mode) or not stat.S_ISREG(named.st_mode)
+                or not os.path.samestat(st, named)):
+            raise OSError("raw CD image changed or is not a regular file")
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _raw_cd_unit(path: Path, sidecar: bool) -> SourceUnit:
+    """Recognise a plausible raw data track, or explain why it needs a sheet."""
+    mode = None
+    try:
+        if not sidecar:
+            with open_raw_cd(path) as source:
+                def read_at(offset, length):
+                    source.seek(offset)
+                    return source.read(length)
+                mode = raw_cd_track_mode(path.suffix, os.fstat(source.fileno()).st_size, read_at)
+    except OSError:
+        pass
+    if mode:
+        return SourceUnit(path, KIND_RAW_CD, [path], track_modes=(mode,))
+    return SourceUnit(path, KIND_UNSUPPORTED, [path],
+                      unsupported="a raw image without a supported single-data-track layout; "
+                                  "a cue sheet or original image descriptor is required")
+
+
 # -------------------------------------------------------------- sheets --
 
 def _cue_unit(path: Path) -> tuple[SourceUnit, set[Path]]:
@@ -360,17 +481,27 @@ def scan(root: str | Path) -> ScanResult:
             continue
         units.append(unit)
         consumed.update(tracks)
+    descriptors = {(p.parent, p.stem.casefold(), p.suffix.lower()) for p in files
+                   if p.suffix.lower() in (".ccd", ".mds")}
+    sidecars: dict[Path, set[str] | None] = {}
     for path in files:
         if path in consumed or path.suffix.lower() in (".cue", ".gdi"):
             continue
         if path.suffix.lower() in _PLAYLISTS:
             result.playlists.append(_playlist(path))
             continue
-        if path.suffix.lower() == ".bin":
-            units.append(SourceUnit(
-                path, KIND_UNSUPPORTED, [path],
-                unsupported="a .bin with no cue sheet naming it; it cannot be "
-                            "converted without one"))
+        if path.suffix.lower() in RAW_CD_SUFFIXES:
+            # CloneCD and Alcohol descriptors are already reported as units.
+            owner = {".img": ".ccd", ".mdf": ".mds"}.get(path.suffix.lower())
+            if (path.parent, path.stem.casefold(), owner) in descriptors:
+                continue
+            if path.parent not in sidecars:
+                try:
+                    sidecars[path.parent] = _raw_sidecars(path.parent)
+                except OSError:
+                    sidecars[path.parent] = None
+            names = sidecars[path.parent]
+            units.append(_raw_cd_unit(path, names is None or path.stem.casefold() in names))
             continue
         unit = _classify(path)
         if unit is not None:

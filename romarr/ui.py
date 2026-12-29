@@ -16533,12 +16533,16 @@ RENDER.conversion=()=>{
       ${ready?'<div class="row"><button type="button" id="cv-all" class="btn ghost">Select all ready</button><button type="button" id="cv-run" class="btn" disabled>Run selected conversions</button></div>':''}`;
     plans.querySelectorAll('.cv-source').forEach(c=>c.onchange=sync);
     const all=q('#cv-all');
-    if(all)all.onclick=()=>{plans.querySelectorAll('.cv-source').forEach(c=>{c.checked=true;});sync();};
+    if(all)all.onclick=()=>{plans.querySelectorAll('.cv-source').forEach(c=>{if(items[Number(c.dataset.index)].kind!=='raw-cd')c.checked=true;});sync();};
     const run=q('#cv-run');
     if(run)run.onclick=()=>{
       if(!current()||ticket!==planSeq||conversionWork||Boolean(conversionCleanup))return;
       const only=[...plans.querySelectorAll('.cv-source:checked')].map(c=>items[Number(c.dataset.index)].source);
       if(!only.length)return;
+      const selected=new Set(only);
+      for(const item of items.filter(i=>selected.has(i.source)&&i.kind==='raw-cd')){
+        if(!confirm(item.source+' has no original cue sheet. Proceed with a one-data-track trial only if you have confirmed the disc layout. The original will be kept.'))return;
+      }
       plans.innerHTML='';
       messages.textContent='Conversion request in progress. The server does not report per-file progress. Originals are kept.';
       const work=post('run',{...body,only,dry_run:false}).finally(()=>{if(conversionWork===work)conversionWork=null;});
