@@ -132,6 +132,65 @@ const t=x=>x, toast=()=>{};
     assert result.returncode == 0, result.stderr
 
 
+def test_settings_save_rejects_duplicate_writes_and_preserves_navigation():
+    """Execute the shared settings handler against delayed and failed saves."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the shared settings form harness")
+    helpers = (JS[JS.index("const j="):JS.index("const esc=")]
+               + JS[JS.index("function syncRetroNav(){"):JS.index("const fld=")])
+    result = subprocess.run([node, "-e", helpers + r"""
+const assert=require('node:assert/strict');
+const control={type:'checkbox',checked:true,dataset:{k:'retroachievements_compatibility'}};
+const page={innerHTML:''}, save={disabled:false,isConnected:true};
+const link={hidden:true}, calls=[], toasts=[];
+let pageVersion=1, SETTINGS={ui_language:'en'}, translations=0;
+const $=id=>id==='#page'?page:save;
+const document={querySelectorAll:()=>[control],getElementById:()=>link};
+const toast=message=>toasts.push(message), esc=x=>x,t=x=>x;
+const loadI18n=async()=>{translations++;};
+const fetch=(url,options)=>{
+  assert.equal(url,'/api/v1/config');assert.equal(options.method,'PUT');
+  return new Promise((resolve,reject)=>calls.push({resolve,reject,patch:JSON.parse(options.body)}));
+};
+const response=(ok,body)=>({ok,json:async()=>body});
+(async()=>{
+  settingsPage('title','help','body');
+  const first=save.onclick();
+  assert.equal(save.disabled,true);
+  await save.onclick();
+  assert.equal(calls.length,1);
+  calls[0].resolve(response(false,{error:'Save failed'}));
+  await first;
+  assert.deepEqual(toasts,['Save failed']);
+  assert.equal(save.disabled,false);
+  assert.equal(link.hidden,true);
+  const failed=save.onclick();
+  calls[1].reject(new Error('network unavailable'));
+  await failed;
+  assert.equal(toasts.at(-1),'Could not save settings.');
+  assert.equal(save.disabled,false);
+  const second=save.onclick();
+  assert.deepEqual(calls[2].patch,{retroachievements_compatibility:true});
+  calls[2].resolve(response(true,{retroachievements_compatibility:true,ui_language:'en'}));
+  await second;
+  assert.equal(link.hidden,false);
+  assert.equal(toasts.at(-1),'Saved');
+  assert.equal(save.disabled,false);
+  const third=save.onclick();
+  pageVersion++;save.isConnected=false;
+  const before=toasts.length;
+  calls[3].resolve(response(true,{retroachievements_compatibility:false,ui_language:'es'}));
+  await third;
+  assert.equal(link.hidden,true);
+  assert.equal(SETTINGS.ui_language,'es');
+  assert.equal(translations,1);
+  assert.equal(toasts.length,before);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
 def test_settings_routes_round_trip(tmp_path):
     """Persist changes through the same loopback routes used by the forms."""
     from http.client import HTTPConnection

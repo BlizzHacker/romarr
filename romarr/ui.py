@@ -12011,7 +12011,10 @@ function settingsPage(title, help, body, after){
     <p class="help">${help}</p>${body}
     <button class="btn" id="s-save">${esc(t('Save'))}</button></div>`;
   if(after) after();
-  $('#s-save').onclick=async()=>{
+  const save=$('#s-save'), version=pageVersion;
+  const current=()=>pageVersion===version&&save.isConnected;
+  save.onclick=async()=>{
+    if(save.disabled||!current())return;
     const patch={};
     try{
       document.querySelectorAll('[data-k]').forEach(el=>{
@@ -12030,14 +12033,26 @@ function settingsPage(title, help, body, after){
         : el.value;
       });
     }catch(err){toast(err.message||'Invalid DAT mapping');return;}
-    const saved=await j('/api/v1/config',{method:'PUT',
-      headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
-    if(saved.error){toast(saved.error);return;}
-    const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
-    SETTINGS=saved;
-    syncRetroNav();
-    if(relang) await loadI18n();
-    toast(t('Saved'));
+    save.disabled=true;
+    try{
+      const response=await fetch('/api/v1/config',{method:'PUT',
+        headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
+      const saved=await response.json();
+      if(!response.ok||saved.error){
+        if(current())toast(saved.error||'Could not save settings.');
+        return;
+      }
+      const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
+      // Other settings pages reuse this cache even after the saving form closes.
+      SETTINGS=saved;
+      syncRetroNav();
+      if(relang) await loadI18n();
+      if(current())toast(t('Saved'));
+    }catch(_){
+      if(current())toast('Could not save settings.');
+    }finally{
+      if(current())save.disabled=false;
+    }
   };
 }
 const fld=(k,label,val,type='text',extra='')=>`<div class="field"><label>${label}</label>
