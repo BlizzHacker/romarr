@@ -16454,7 +16454,9 @@ RENDER.conversion=()=>{
       if(!current()||ticket!==planSeq||conversionWork||Boolean(conversionCleanup))return;
       const only=[...plans.querySelectorAll('.cv-source:checked')].map(c=>items[Number(c.dataset.index)].source);
       if(!only.length)return;
-      if(items.some(i=>only.includes(i.source)&&i.kind==='raw-cd')&&!confirm('These raw CD images have no original cue sheet. Proceed with a one-data-track trial only if you have confirmed the disc layout. Originals will be kept.'))return;
+      for(const item of items.filter(i=>only.includes(i.source)&&i.kind==='raw-cd')){
+        if(!confirm(item.source+' has no original cue sheet. Proceed with a one-data-track trial only if you have confirmed the disc layout. The original will be kept.'))return;
+      }
       plans.innerHTML='';
       messages.textContent='Conversion request in progress. The server does not report per-file progress. Originals are kept.';
       const work=post('run',{...body,only,dry_run:false}).finally(()=>{if(conversionWork===work)conversionWork=null;});

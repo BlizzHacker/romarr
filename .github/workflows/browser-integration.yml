@@ -36,6 +36,7 @@ jobs:
           tests=(
             tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
             tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            tests/test_conversion_page.py::test_raw_cd_trial_needs_confirmation_and_cannot_clean_up
             tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
             tests/test_library_platform_dropdown.py::test_library_platform_dropdown_uses_natural_display_label_order
             tests/test_audit_coverage.py::test_ps2_parallel_iso_browser_is_unchecked_and_excluded_from_batches

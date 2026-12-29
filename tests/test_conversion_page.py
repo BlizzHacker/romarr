@@ -156,18 +156,48 @@ def test_raw_cd_trial_needs_confirmation_and_cannot_clean_up(conversion_server, 
     """The real page requires an individual raw trial decision and retains it."""
     _, source, _, release = conversion_server
     playwright, page, actions = conversion_page
-    raw = write(source / "Game.img", raw_data_cd())
+    first = write(source / "Alpha.img", raw_data_cd())
+    second = write(source / "Beta.bin", raw_data_cd())
     release.set()
     _preview_psx(page, source)
     run = page.get_by_role("button", name="Run selected conversions")
-    page.get_by_role("checkbox", name=f"Select {raw}").check()
-    page.once("dialog", lambda dialog: dialog.dismiss())
+    boxes = [page.get_by_role("checkbox", name=f"Select {path}") for path in (first, second)]
+    for box in boxes:
+        box.check()
+    messages = []
+
+    def decline_second(dialog):
+        messages.append(dialog.message)
+        if len(messages) == 1:
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    page.on("dialog", decline_second)
     run.click()
-    assert [name for name, _ in actions] == ["preview"] and raw.exists()
-    page.once("dialog", lambda dialog: dialog.accept())
+    page.remove_listener("dialog", decline_second)
+    assert len(messages) == 2
+    assert str(first) in messages[0] and str(second) in messages[1]
+    assert [name for name, _ in actions] == ["preview"]
+    assert first.exists() and second.exists() and not list(source.glob("*.chd"))
+    for box in boxes:
+        playwright.expect(box).to_be_checked()
+    playwright.expect(run).to_be_enabled()
+    messages.clear()
+
+    def accept_each(dialog):
+        messages.append(dialog.message)
+        dialog.accept()
+
+    page.on("dialog", accept_each)
     run.click()
-    playwright.expect(page.get_by_text("Run finished: 1 unverified.", exact=False)).to_be_visible()
-    playwright.expect(page.get_by_text("cleanup must retain the image", exact=False)).to_be_visible()
+    page.remove_listener("dialog", accept_each)
+    assert len(messages) == 2
+    assert str(first) in messages[0] and str(second) in messages[1]
+    playwright.expect(page.get_by_text("Run finished: 2 unverified.", exact=False)).to_be_visible()
+    playwright.expect(page.get_by_text("cleanup must retain the image", exact=False)).to_have_count(2)
     assert [name for name, _ in actions] == ["preview", "run"]
-    assert raw.exists() and (source / "Game.chd").exists()
+    assert actions[1][1]["only"] == [str(first), str(second)]
+    assert first.exists() and second.exists()
+    assert {path.name for path in source.glob("*.chd")} == {"Alpha.chd", "Beta.chd"}
     playwright.expect(page.get_by_role("button", name="Remove selected originals")).to_have_count(0)

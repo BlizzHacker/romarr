@@ -287,6 +287,7 @@ jobs:
               --deselect=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
               --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
               --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+              --deselect=tests/test_conversion_page.py::test_raw_cd_trial_needs_confirmation_and_cannot_clean_up
               --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
             )
           fi
@@ -296,6 +297,7 @@ jobs:
               --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
               --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
               --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+              --deselect=tests/test_conversion_page.py::test_raw_cd_trial_needs_confirmation_and_cannot_clean_up
               --deselect=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
               --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
               --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
@@ -632,6 +634,7 @@ jobs:
           tests=(
             tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
             tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            tests/test_conversion_page.py::test_raw_cd_trial_needs_confirmation_and_cannot_clean_up
             tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
           )
           python -m pytest -q -rA --junitxml="$RUNNER_TEMP/macos-browser-results.xml" "${tests[@]}"
@@ -856,6 +859,7 @@ jobs:
             tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
             tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost \
             tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup \
+            tests/test_conversion_page.py::test_raw_cd_trial_needs_confirmation_and_cannot_clean_up \
             tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
           python - "$report" <<'PY'
           import sys
@@ -866,14 +870,15 @@ jobs:
               "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
               "test_browser_resumes_after_committed_response_is_lost",
               "test_ps1_conversion_preview_run_history_and_confirmed_cleanup",
+              "test_raw_cd_trial_needs_confirmation_and_cannot_clean_up",
               "test_the_referer_the_browser_sends_is_one_it_actually_earned",
           }
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
           if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
                   or any(case.find(result) is not None for case in cases
                          for result in ("failure", "error", "skipped"))):
-              raise SystemExit("Expected all five platform integration tests to pass without skips.")
-          print("All five platform integration tests passed with zero skips.")
+              raise SystemExit("Expected all six platform integration tests to pass without skips.")
+          print("All six platform integration tests passed with zero skips.")
           PY
 
       - name: Require Windows 7-Zip RAR cases to pass
