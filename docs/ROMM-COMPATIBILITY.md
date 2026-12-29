@@ -47,7 +47,9 @@ with `romarr/romm_compat.json`:
 | --- | --- |
 | Tested, or an older stable at or above the floor | Nothing |
 | Newer than anything tested, or an untested alpha, beta or rc | Info: not yet tested, most likely fine |
-| Below the floor (currently 5.4.0) | Warning: RomM refuses the library scans ROMarr asks for after an import |
+| Below the floor (currently 5.5.2) | Warning: RomM refuses the library scans ROMarr asks for after an import or leaves scanned ROM file rows empty |
+
+`5.5.2` is the current verified floor (RomM `5.4.0`'s quick scan leaves `rom_files` empty so `/api/roms/{id}/content/` returns 404 and soundtrack uploads return 500).
 | Listed under `known_broken` | Warning: name the last tested release |
 | A nightly or custom build | Nothing, since there is no release to compare |
 
