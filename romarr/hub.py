@@ -1272,6 +1272,56 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
                 _plugin_batch_running = False
 
 
+_TAG_REF_RE = re.compile(
+    r"^(?:refs/tags/)?v?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc|pre|dev)(?:[._-]?[0-9A-Za-z]+)?)?$",
+    re.IGNORECASE,
+)
+
+
+def _semver_tag_key(value: str) -> tuple[int, int, int, int] | None:
+    """Parse a strict semver release/prerelease tag; returns None for branch names like v0.4.1-maint."""
+    m = _TAG_REF_RE.fullmatch(str(value or "").strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
+
+
+def _norm_repo_url(url: str) -> str:
+    from urllib.parse import urlsplit
+    u = str(url or "").strip().rstrip("/")
+    parts = urlsplit(u)
+    if not parts.scheme or not parts.netloc:
+        return u.removesuffix(".git")
+    path = parts.path.rstrip("/").removesuffix(".git")
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+
+
+def _catalogue_update_ref(slug: str, info: dict, catalogue: dict) -> str | None:
+    """When a catalog plugin was installed at an older semver tag, return the newer catalog ref.
+
+    Returns None when the recorded ref should stay untouched (e.g. a branch
+    like ``v0.4.1-maint``, a security-migrated pin with ``original_ref``, a
+    custom repo outside the catalogue, or a tag already at or ahead of the
+    catalogue version).
+    """
+    if info.get("original_ref"):
+        return None
+    tag_key = _semver_tag_key(str(info.get("ref") or ""))
+    if tag_key is None:
+        return None
+    entry = catalogue.get(slug)
+    if entry is None:
+        return None
+    source = str(info.get("source") or "").strip()
+    entry_install = str(getattr(entry, "install", "") or "").strip()
+    if source != slug and (not entry_install or _norm_repo_url(source) != _norm_repo_url(entry_install)):
+        return None
+    cat_key = _semver_tag_key(str(getattr(entry, "version", "") or ""))
+    if cat_key is None or cat_key <= tag_key:
+        return None
+    return str(getattr(entry, "ref", "") or "").strip()
+
+
 def _update_plugins(verified_offers=None, *, only_slug: str | None = None) -> dict:
     """Update all recorded sources or only explicitly requested verified offers.
 
@@ -1315,6 +1365,21 @@ def _update_plugins(verified_offers=None, *, only_slug: str | None = None) -> di
                 "message": "no installed plugins"}
     updated, unchanged, unverified, failed = [], [], [], {}
     migrated, pinned = {}, {}
+    catalogue = {}
+    if any(
+        not info.get("original_ref")
+        and slug not in offered_revisions
+        and _semver_tag_key(str(info.get("ref") or "")) is not None
+        for slug, info in sources.items()
+    ):
+        try:
+            catalog_sources, _ = _import()
+            merged = catalog_sources.load_all(HOME)
+            for sourced in merged.entries:
+                entry = getattr(sourced, "entry", sourced)
+                catalogue[entry.slug] = entry
+        except Exception:
+            log.warning("Could not resolve catalogue entries while checking tagged plugin updates")
     for slug, info in sorted(sources.items()):
         if not info["source"]:
             failed[slug] = "no recorded source -- installed by hand?"
@@ -1334,6 +1399,10 @@ def _update_plugins(verified_offers=None, *, only_slug: str | None = None) -> di
         ref = info["ref"]
         original_ref = info.get("original_ref")
         pin_note = ""
+        if not replacement and slug not in offered_revisions:
+            cat_ref = _catalogue_update_ref(slug, info, catalogue)
+            if cat_ref is not None:
+                ref = cat_ref
         if replacement and _bare_ref(ref):
             # A bare name could have been a tag on the retired repository, so
             # it never advances: the plugin moves at the commit it runs today.
