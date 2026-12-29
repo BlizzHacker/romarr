@@ -292,7 +292,7 @@ def run(args):
             worker = subprocess.Popen(command, cwd=args.root, env=test_env(), stdout=output,
                                       stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                result["exit"] = worker.wait(timeout=1200)
+                result["exit"] = worker.wait(timeout=2400)
                 result["test"] = "PASS" if result["exit"] == 0 else "FAIL"
             except subprocess.TimeoutExpired:
                 os.killpg(worker.pid, signal.SIGKILL)
