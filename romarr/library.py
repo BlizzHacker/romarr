@@ -2163,6 +2163,36 @@ def _existing_destination(destination: Path) -> str:
     return f"{ALREADY_THERE}; reconcile existing files before retrying"
 
 
+_MULTIPART_TAG_RE = re.compile(
+    r"(?:\s*\(\s*(?:side|disk|disc|tape|part|vol(?:ume)?)\s+[a-z0-9]+(?:\s+of\s+[a-z0-9]+)?\s*\)"
+    r"|\s*[-_]\s*(?:side|disk|disc|tape)\s+[a-z0-9]+\b)",
+    re.IGNORECASE,
+)
+
+
+def is_multipart_game_names(names) -> bool:
+    """True when `names` are distinct sides, disks, discs or tapes of one game."""
+    items = [str(n) for n in (names or ())]
+    if len(items) < 2:
+        return False
+    keys = set()
+    tags = set()
+    for raw in items:
+        leaf = Path(raw.replace("\\", "/")).name
+        ext = Path(leaf).suffix.lower()
+        stem = Path(leaf).stem
+        found = _MULTIPART_TAG_RE.findall(stem)
+        if not found:
+            return False
+        base = " ".join(_MULTIPART_TAG_RE.sub(" ", stem).split()).casefold()
+        if not base:
+            return False
+        tag = " ".join(m.strip().casefold() for m in found)
+        keys.add((base, ext))
+        tags.add(tag)
+    return len(keys) == 1 and len(tags) == len(items)
+
+
 def import_rom(download: Path, platform: Platform, library_root: Path, *,
                overwrite: bool = False, dats=None,
                require_verified: bool = False,
@@ -2435,6 +2465,16 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             for parent in key.parents:
                 destination_parents[parent] = chosen.primary
         planned.append((chosen, verdict, destination))
+
+    if planned and results and any(not r.ok for r in results) and is_multipart_game_names(
+        [g.primary for g in chosen_sets]
+    ):
+        refused = [r for r in results if not r.ok]
+        summary = (
+            f"refused: incomplete multi-part set ({len(planned)} of {len(chosen_sets)} "
+            f"ready; {len(refused)} refused — nothing imported)"
+        )
+        return [*refused, ImportResult(False, None, summary)]
 
     for chosen, verdict, destination in planned:
         if isinstance(source, _PathSource):

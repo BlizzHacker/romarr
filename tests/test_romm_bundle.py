@@ -186,8 +186,43 @@ def test_route_directory_permission_failure_returns_failed_outcome(tmp_path,monk
 
 
 def test_a_nup_is_not_an_existing_game_package():
-    """RomM bundles are routed around .nsp/.xci packages; a NUP is a whole
+    """RomM bundles are routed around .nsp/.nsz/.xci/.xcz packages; a NUP is a whole
     dump in one file, so it never marks a folder as an existing game."""
     from romarr.romm_bundle import PACKAGE_SUFFIXES
 
     assert ".nup" not in PACKAGE_SUFFIXES
+    assert {".nsp", ".nsz", ".xci", ".xcz"} <= PACKAGE_SUFFIXES
+
+
+@pytest.mark.parametrize("ext", [".nsz", ".xcz"])
+def test_compressed_switch_packages_route_and_detect_existing_games(tmp_path, ext):
+    """Switch .nsz and .xcz packages route through RomM review just like .nsp/.xci."""
+    names = (f"Fixture Game{ext}", f"Fixture Game update{ext}", f"Fixture Game DLC{ext}")
+    source = bundle(tmp_path, names)
+    root = tmp_path / "library"
+    preview = plan(source, root)
+    choices = [
+        {"primary": names[0], "role": "base"},
+        {"primary": names[1], "role": "update"},
+        {"primary": names[2], "role": "dlc"},
+    ]
+    intent = choose_import(preview, choices)
+    routes = route_selection(preview, intent)
+    assert routes == {
+        names[0]: f"Fixture Game/{names[0]}",
+        names[1]: f"Fixture Game/update/{names[1]}",
+        names[2]: f"Fixture Game/dlc/{names[2]}",
+    }
+    outcomes = import_rom(
+        source, resolve("switch"), root, selected_primaries=list(routes), bundle_routes=routes
+    )
+    assert all(o.ok for o in outcomes)
+    assert (root / "switch" / "Fixture Game" / names[0]).is_file()
+    assert (root / "switch" / "Fixture Game" / "update" / names[1]).is_file()
+    assert (root / "switch" / "Fixture Game" / "dlc" / names[2]).is_file()
+    # A subsequent update bundle recognizes the imported .nsz/.xcz base as an existing game.
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+    followup = bundle(next_dir, (f"Later update{ext}",))
+    followup_preview = plan(followup, root)
+    assert any(g["name"] == "Fixture Game" for g in followup_preview["existing_games"])

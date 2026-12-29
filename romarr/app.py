@@ -829,6 +829,7 @@ class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
     QUEUE_PROBE_TIMEOUT = 5.0
+    QUEUE_PREVIEW_PROBE_TIMEOUT = 25.0
 
 
     SOUNDTRACK_CATEGORY = "romarr-soundtracks"
@@ -6144,7 +6145,8 @@ class ROMarr:
                     if budget_exhausted:
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6182,7 +6184,8 @@ class ROMarr:
                         candidates = client.completed(fetch=False, timeout=0.0)
                     else:
                         raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                        probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                        cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                        probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                         if remaining is not None:
                             probe_timeout = min(probe_timeout, remaining)
                         bounded = max(0.01, probe_timeout)
@@ -6214,7 +6217,8 @@ class ROMarr:
                     if not callable(completed_fn):
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6261,6 +6265,18 @@ class ROMarr:
         from .queue_progress import annotate
         return annotate(self, rows)
 
+    def _queue_preview_probe_timeout(self) -> float:
+        """Timeout for interactive import-plan probes; large torrents need more than 5s."""
+        raw = str(self._env.get("ROMARR_QUEUE_PROBE_TIMEOUT", "") or "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if val >= 1.0:
+                    return val
+            except ValueError:
+                pass
+        return float(self.QUEUE_PREVIEW_PROBE_TIMEOUT)
+
     def queue_import_plan(self, index: int, body: dict, row_id: str = "") -> dict:
         """Build or confirm an interactive import plan for one queued release.
 
@@ -6287,7 +6303,7 @@ class ROMarr:
         torrent = None
         source_client = None
         for client, candidates in self._completed_queue_downloads(
-                [item], ownership=ownership, timeout=self.QUEUE_PROBE_TIMEOUT):
+                [item], ownership=ownership, timeout=self._queue_preview_probe_timeout()):
             client_id = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "") or "")
             client_protocol = str(getattr(client, "protocol", "") or "")
             for candidate in candidates:
