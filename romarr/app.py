@@ -19653,6 +19653,8 @@ def make_handler(service: ROMarr):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 # Navigation can cancel an in-flight fetch before its reply.
                 self.close_connection = True
+                if getattr(self, "_health_operation", None):
+                    self._health_outcome = "cancelled"
 
         def _send_peer_file(self, fpath: Path, plat_slug: str):
             """Stream one shared file to a peer, honouring `Range` and `If-Range`.
@@ -19718,6 +19720,16 @@ def make_handler(service: ROMarr):
             return None
 
         def _json(self, code: int, payload):
+            if getattr(self, "_health_operation", None) and isinstance(payload, dict):
+                if payload.get("ok") is False:
+                    self._health_outcome = "unavailable" if self._health_operation.endswith("scan") else "failed"
+                elif payload.get("coverage_complete") is False or payload.get("truncated"):
+                    self._health_outcome = "partial"
+                elif self._health_operation == "report":
+                    if payload.get("status") in ("warning", "error"):
+                        self._health_outcome = payload["status"]
+                    elif support_bundle.report_incomplete(payload):
+                        self._health_outcome = "partial"
             self._send(code, json.dumps(payload).encode(), "application/json")
 
         def _host_companion(self):
@@ -20041,8 +20053,19 @@ def make_handler(service: ROMarr):
             try:
                 return handler()
             except Exception as exc:
-                log.exception("%s %s failed", self.command,
-                              redact_query_credentials(self.path))
+                if getattr(self, "_health_operation", None):
+                    # The operation summary is emitted once at the request boundary.
+                    # Exception messages and tracebacks can contain raw credentials.
+                    self._health_outcome = "failed"
+                    if self._health_status is not None:
+                        # Do not append a second HTTP response to an incomplete
+                        # response (especially a partially transferred ZIP).
+                        self._health_delivery_failed = True
+                        self.close_connection = True
+                        return None
+                else:
+                    log.exception("%s %s failed", self.command,
+                                  redact_query_credentials(self.path))
                 return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
         #: Paths that answer without a credential, and nothing else.
@@ -20530,6 +20553,10 @@ def make_handler(service: ROMarr):
             return service.auth.authorised(self.headers, query, cookies)
 
         def _gate(self, handler):
+            """Keep the authorization gate at the request boundary."""
+            return self._health_request(handler)
+
+        def _gate_inner(self, handler):
             """Refuse before doing anything, unless the path is open.
 
             Wrapped around every verb rather than checked inside each route:
@@ -20651,6 +20678,66 @@ def make_handler(service: ROMarr):
                           "Authorization: Bearer, or as ?apikey=. Find it "
                           "under Settings -> General, or set ROMARR_API_KEY.",
             })
+
+        _HEALTH_OPERATIONS = {
+            ("GET", "/api/v1/health/report"): "report",
+            ("GET", "/api/v1/health/support-bundle"): "support bundle",
+            ("POST", "/api/v1/health/fix"): "repair",
+            ("GET", "/api/v1/doctor/scan"): "Library Doctor scan",
+            ("GET", "/api/v1/upgrades/revisions"): "Revision Upgrades scan",
+        }
+
+        def _health_request(self, handler):
+            """Record one outcome at the server boundary, without request data."""
+            operation = self._HEALTH_OPERATIONS.get((self.command, urlparse(self.path).path))
+            if operation is None:
+                return self._gate_inner(handler)
+            self._health_operation = operation
+            self._health_outcome = None
+            self._health_status = None
+            self._health_started = time.monotonic()
+            self._health_delivery_failed = False
+            try:
+                return self._gate_inner(handler)
+            finally:
+                self._log_health_outcome()
+                self._health_operation = None
+
+        def _log_health_outcome(self):
+            """Use only fixed labels, status and elapsed time; never request content."""
+            operation = self._health_operation
+            status = self._health_status
+            outcome = self._health_outcome
+            if self._health_delivery_failed:
+                outcome = "failed"
+            elif status in (401, 403, 429):
+                outcome = {401: "unauthorised", 403: "denied", 429: "rate limited"}[status]
+            elif status is None or status >= 500:
+                outcome = "failed"
+            elif status >= 400:
+                outcome = outcome or "refused"
+            outcome = outcome or "completed"
+            level = logging.INFO if outcome in ("completed", "cancelled") else logging.WARNING
+            if self._health_delivery_failed or outcome == "error" or (status is not None and status >= 500 and not operation.endswith("scan")):
+                level = logging.ERROR
+            now = time.monotonic()
+            # Only fixed-cardinality, periodic results are deduplicated.
+            if operation == "report" or status in (401, 403, 429):
+                with service._lock:
+                    recent = service.__dict__.setdefault("_health_log_recent", {})
+                    key = operation if operation == "report" else (operation, outcome)
+                    previous = recent.get(key)
+                    if previous is not None and previous[0] == outcome and now - previous[1] < 300:
+                        return
+                    recent[key] = (outcome, now)
+            log.log(level, "Health %s %s (%d ms)", operation, outcome,
+                    int((now - self._health_started) * 1000))
+
+        def send_response(self, code, message=None):
+            """Capture the status; log only when the response attempt finishes."""
+            if getattr(self, "_health_operation", None):
+                self._health_status = code
+            return super().send_response(code, message)
 
         def do_GET(self):
             return self._gate(self._get)
@@ -21629,18 +21716,10 @@ def make_handler(service: ROMarr):
                     }
                     for g in library_rows
                 ]
-                started = time.monotonic()
-                try:
-                    report = scan_upgrade_candidates(
-                        shelf_rows, **({"retroachievements": ra_support} if ra_support is not None else {}))
-                    if ra_summary is not None:
-                        report["retroachievements"] = ra_summary
-                except Exception:
-                    log.warning("Health Revision Upgrades scan failed (%d ms)",
-                                int((time.monotonic() - started) * 1000))
-                    raise
-                log.info("Health Revision Upgrades scan completed (%d ms)",
-                         int((time.monotonic() - started) * 1000))
+                report = scan_upgrade_candidates(
+                    shelf_rows, **({"retroachievements": ra_support} if ra_support is not None else {}))
+                if ra_summary is not None:
+                    report["retroachievements"] = ra_summary
                 return self._json(200, report)
             if route.path == "/api/v1/repairs":
                 if not service.retroachievements_compatibility():
@@ -21698,7 +21777,6 @@ def make_handler(service: ROMarr):
                     nonlocal walk_incomplete
                     walk_incomplete = True
 
-                started = time.monotonic()
                 configs = service.store.list_items("libraries")
                 roots = []
                 selection_errors = []
@@ -21726,13 +21804,10 @@ def make_handler(service: ROMarr):
                         roots, max_files=max_files, on_walk_error=record_walk_error,
                         selection_errors=tuple(selection_errors)
                     )
-                elapsed_ms = int((time.monotonic() - started) * 1000)
                 if report.get("ok") is not True:
-                    log.warning("Health Library Doctor scan unavailable (%d ms)", elapsed_ms)
-                elif report.get("truncated") or walk_incomplete or report.get("coverage_complete") is False:
-                    log.warning("Health Library Doctor scan partial (%d ms)", elapsed_ms)
-                else:
-                    log.info("Health Library Doctor scan completed (%d ms)", elapsed_ms)
+                    self._health_outcome = "unavailable"
+                elif walk_incomplete:
+                    self._health_outcome = "partial"
                 return self._json(200, report)
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
@@ -21765,7 +21840,9 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/health/support-bundle":
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
                 return self._send(
-                    200, support_bundle.build_bundle(service), "application/zip",
+                    200, support_bundle.build_bundle(
+                        service, on_partial=lambda: setattr(self, "_health_outcome", "partial")),
+                    "application/zip",
                     (("Content-Disposition",
                       f'attachment; filename="romarr-support-{stamp}.zip"'),
                      ("Cache-Control", "no-store")))
@@ -25007,6 +25084,8 @@ def make_handler(service: ROMarr):
                 fix_id = str(body.get("id") or "").strip()
                 if not fix_id:
                     return self._json(400, {"error": "id is required"})
+                if fix_id == "create-backup":
+                    self._health_operation = "backup"
                 result = health.apply_fix(
                     service, fix_id, confirm=body.get("confirm") is True)
                 return self._json(200 if result.get("ok") else 409, result)
@@ -25291,6 +25370,9 @@ def make_handler(service: ROMarr):
             return self._json(404, {"error": "not found"})
 
         def log_message(self, fmt, *args):
+            if getattr(self, "_health_operation", None):
+                # The bounded outcome replaces this raw access line for Health.
+                return
             # BaseHTTPRequestHandler logs the complete request target. The
             # GG Requestz credential has to live in that target because the
             # sender cannot attach an authentication header, so redact it

@@ -22,6 +22,7 @@ and whether it answers, task results, queue states and the report itself.
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import logging
@@ -32,6 +33,7 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +84,7 @@ def is_secret_key(name: object) -> bool:
 # --- shapes inside strings --------------------------------------------------
 
 _URL_CREDENTIALS = re.compile(
-    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@\"'<>]*@")
+    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s\"'<>]*@")
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _LABELLED = re.compile(
     r"(?<![A-Za-z0-9])"
@@ -90,6 +92,13 @@ _LABELLED = re.compile(
     r"token|passkey|password|passwd|pass|secret|client[_-]?secret|signature|sig|"
     r"rss[_-]?key|torrent[_-]?pass|sid|cookie|authorization|key)"
     r"[\"']?\s*[=:]\s*[\"']?)(?P<value>[^&\s\"'<>,;}]+)", re.I)
+# Cookie headers may contain several credentials; a single label match
+# cannot safely preserve their remaining values.
+_COOKIE_HEADER = re.compile(r"(?im)\b(?:set-cookie|cookie)\s*:\s*(?P<value>[^\r\n]+)")
+_QUOTED_LABEL = re.compile(
+    r"(?i)(?P<label>[\"']?(?:password|passwd|passphrase|secret|token|api[_-]?key|"
+    r"authorization|cookie|client[_-]?secret)[\"']?\s*[=:]\s*)"
+    r"(?P<quote>[\"'])(?P<value>(?:\\.|(?!\2)[^\\\r\n])*)(?P=quote)")
 _SCHEME_TOKEN = re.compile(
     r"\b(?P<scheme>bearer|basic)\s+(?P<value>[A-Za-z0-9._~+/=-]{8,})", re.I)
 _JWT = re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
@@ -109,10 +118,6 @@ _ROOT_HOME = re.compile(r"(?<![\w/.-])/root(?=/|\b)")
 _UNC = re.compile(r"\\\\(?![<])[^\\\s\"'<>]+\\[^\\\s\"'<>]+")
 
 
-def _mask_labelled(match: re.Match) -> str:
-    return match.group("label") + REDACTED
-
-
 def scrub_text(text: str, *, roots: dict | None = None,
                literals: list | tuple = ()) -> str:
     """`text` with credentials and personal paths replaced by placeholders.
@@ -120,45 +125,72 @@ def scrub_text(text: str, *, roots: dict | None = None,
     `roots` maps a real folder to its placeholder; `literals` are secret values
     known from the configuration, removed verbatim. Safe to run twice.
     """
-    out = str(text)
-    for value in sorted({str(v) for v in literals if v and len(str(v)) >= 4},
-                        key=len, reverse=True):
-        out = out.replace(value, REDACTED)
-    out = _URL_CREDENTIALS.sub(lambda m: f"{m.group('scheme')}{REDACTED}@", out)
-    out = _SCHEME_TOKEN.sub(
-        lambda m: f"{m.group('scheme')} {REDACTED}", out)
-    out = _LABELLED.sub(_mask_labelled, out)
-    out = _JWT.sub(REDACTED, out)
-    out = _VENDOR_TOKENS.sub(REDACTED, out)
-    out = _HEX_KEY.sub(REDACTED, out)
-    out = _EMAIL.sub("<email>", out)
-    for real, placeholder in sorted((roots or {}).items(),
-                                    key=lambda kv: len(kv[0]), reverse=True):
-        if real:
-            out = _replace_root(out, real, placeholder)
-    out = _WINDOWS_HOME.sub(lambda m: m.group("head") + "<user>", out)
-    out = _UNIX_HOME.sub(lambda m: m.group("head") + "<user>", out)
-    out = _ROOT_HOME.sub("/<user-home>", out)
-    out = _UNC.sub(r"\\\\<host>\\<share>", out)
-    return out
+    return _mask_known(str(text), roots or {}, literals)
 
 
-def _replace_root(text: str, real: str, placeholder: str) -> str:
-    """Swap a folder for its placeholder in both slash styles, case-blind on
-    Windows-looking paths, without touching a longer name that merely starts
-    the same way."""
-    variants = {real, real.replace("\\", "/"), real.replace("/", "\\")}
-    for variant in variants:
-        flags = re.I if re.match(r"^[A-Za-z]:", variant) else 0
-        pattern = re.compile(re.escape(variant.rstrip("/\\"))
-                             + r"(?=[\\/]|$|[\s\"'<>,;)])", flags)
-        text = pattern.sub(lambda _m: placeholder, text)
-    return text
+def _mask_known(text: str, roots: dict, literals: list | tuple) -> str:
+    """Mask the union of original sensitive ranges, retaining whole-root labels."""
+    values = set()
+    for value in literals:
+        if value is not None and value != "":
+            plain = str(value)
+            values.update((plain, quote(plain, safe=""), quote_plus(plain, safe="")))
+    values |= {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), v) for v in values}
+    # All shape and literal matches must use the original text. Redacting
+    # a short known secret inside a label first can conceal another secret.
+    ranges = []
+    for pattern in (_COOKIE_HEADER, _QUOTED_LABEL, _SCHEME_TOKEN, _LABELLED):
+        ranges.extend((*m.span("value"), REDACTED) for m in pattern.finditer(text))
+    userinfo = [(m.end("scheme"), m.end() - 1) for m in _URL_CREDENTIALS.finditer(text)]
+    ranges.extend((start, end, REDACTED) for start, end in userinfo)
+    # A URL's userinfo can look like an email together with its host.
+    # Keep the diagnostic host when the username/password are already masked.
+    ranges.extend((*m.span(), "<email>") for m in _EMAIL.finditer(text)
+                  if not any(m.start() < end and m.end() > start for start, end in userinfo))
+    for pattern, label in ((_JWT, REDACTED), (_VENDOR_TOKENS, REDACTED),
+                           (_HEX_KEY, REDACTED),
+                           (_ROOT_HOME, "/<user-home>"), (_UNC, r"\\<host>\<share>")):
+        ranges.extend((*m.span(), label) for m in pattern.finditer(text))
+    for pattern in (_WINDOWS_HOME, _UNIX_HOME):
+        ranges.extend((m.end("head"), m.end(), "<user>") for m in pattern.finditer(text))
+    if values:
+        # Lookahead enumerates overlaps, and longest-first covers all matches
+        # beginning at the same index without producing shorter fragments.
+        pattern = re.compile("(?=(" + "|".join(map(re.escape, sorted(values, key=lambda v: (-len(v), v)))) + "))")
+        ranges.extend((m.start(1), m.end(1), REDACTED) for m in pattern.finditer(text))
+    for real, label in roots.items():
+        for variant in {real, real.replace("\\", "/"), real.replace("/", "\\")} - {"", "/", "\\"}:
+            flags = re.I if re.match(r"^[A-Za-z]:", variant) else 0
+            pattern = re.compile(re.escape(variant.rstrip("/\\"))
+                                 + r"(?=[\\/]|$|[\s\"'<>,;)])", flags)
+            ranges.extend((m.start(), m.end(), label) for m in pattern.finditer(text))
+    ranges = [span for span in ranges if span[0] < span[1]]
+    if not ranges:
+        return text
+
+    merged = []
+    # At the same start/end, prefer the configured root over a generic mask.
+    for start, end, label in sorted(ranges, key=lambda v: (v[0], -v[1], v[2] == REDACTED)):
+        if merged and start < merged[-1][1]:
+            old_start, old_end, _old_label = merged[-1]
+            if end > old_end:
+                merged[-1] = (old_start, end, REDACTED)
+        else:
+            merged.append((start, end, label))
+    parts = []
+    cursor = 0
+    for start, end, label in merged:
+        parts.extend((text[cursor:start], label))
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 def redact_value(value, *, roots: dict | None = None,
                  literals: list | tuple = ()):
     """A deep copy of `value` that is safe to publish."""
+    known_values = {str(v) for v in literals if v is not None}
+
     def walk(item):
         if isinstance(item, dict):
             out = {}
@@ -173,7 +205,14 @@ def redact_value(value, *, roots: dict | None = None,
             return [walk(v) for v in item]
         if isinstance(item, str):
             return scrub_text(item, roots=roots, literals=literals)
-        if isinstance(item, (int, float, bool)) or item is None:
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
+            # Only exact numeric matches are masked; unrelated counts and
+            # durations remain numeric for diagnostics.
+            if str(item) in known_values or (isinstance(item, float) and item.is_integer()
+                                             and str(int(item)) in known_values):
+                return REDACTED
+            return item
+        if isinstance(item, bool) or item is None:
             return item
         return scrub_text(str(item), roots=roots, literals=literals)
     return walk(value)
@@ -188,9 +227,8 @@ def _present(value) -> bool:
 def _collect_secrets(value, found: set) -> None:
     if isinstance(value, dict):
         for key, val in value.items():
-            if is_secret_key(key) and isinstance(val, (str, int)) \
-                    and not isinstance(val, bool) and len(str(val)) >= 4:
-                found.add(str(val))
+            if is_secret_key(key):
+                _collect_secret_values(val, found)
             else:
                 _collect_secrets(val, found)
     elif isinstance(value, (list, tuple)):
@@ -198,23 +236,31 @@ def _collect_secrets(value, found: set) -> None:
             _collect_secrets(item, found)
 
 
+def _collect_secret_values(value, found: set) -> None:
+    """Collect scalar values even under a structured credential field."""
+    if isinstance(value, dict):
+        for item in value.values():
+            _collect_secret_values(item, found)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            _collect_secret_values(item, found)
+    elif isinstance(value, (str, int)) and not isinstance(value, bool) and str(value):
+        found.add(str(value))
+
+
 def known_secrets(service) -> list[str]:
     """Every secret value this service holds, for verbatim removal."""
     found: set[str] = set()
-    try:
-        _collect_secrets(dict(service.store.settings), found)
-    except Exception:  # noqa: BLE001 - a partial list still helps
-        log.debug("could not read stored settings for the secret list")
+    with service.store._lock:
+        settings = copy.deepcopy(dict(service.store.settings))
+    _collect_secrets(settings, found)
     for owner, attr in ((getattr(service, "auth", None), "api_key"),
                         (getattr(getattr(service, "prowlarr", None), "_config", None), "api_key")):
         value = getattr(owner, attr, "") if owner is not None else ""
-        if isinstance(value, str) and len(value) >= 4:
+        if isinstance(value, str) and value:
             found.add(value)
     env = getattr(service, "_env", None) or {}
-    try:
-        _collect_secrets(dict(env), found)
-    except Exception:  # noqa: BLE001
-        pass
+    _collect_secrets(dict(env), found)
     return sorted(found)
 
 
@@ -227,33 +273,18 @@ def known_roots(service) -> dict[str, str]:
         if text and text not in roots and text not in ("/", "\\", "."):
             roots[text] = label
 
-    try:
-        add(service.store.path.parent, "<data>")
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        for n, cfg in enumerate(getattr(service, "game_libraries", []) or [], 1):
-            add(service.library_root(cfg[0]), f"<library-{n}>")
-        add(service.library, "<library>")
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        for n, row in enumerate(service.store.list_items("download_clients"), 1):
-            add(row.get("save_path"), f"<downloads-{n}>")
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        add(service.store.settings.get("decompress_path"), "<decompress>")
-        add(Path.home(), "<home>")
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        # Every other folder the service is confined to (global download and
-        # completed folders, remapped client paths).
-        for n, extra in enumerate(service._host_roots(), 1):
-            add(extra, f"<folder-{n}>")
-    except Exception:  # noqa: BLE001
-        pass
+    add(service.store.path.parent, "<data>")
+    for n, cfg in enumerate(getattr(service, "game_libraries", []) or [], 1):
+        add(service.library_root(cfg[0]), f"<library-{n}>")
+    add(service.library, "<library>")
+    for n, row in enumerate(service.store.list_items("download_clients"), 1):
+        add(row.get("save_path"), f"<downloads-{n}>")
+    add(service.store.settings.get("decompress_path"), "<decompress>")
+    add(Path.home(), "<home>")
+    # Every other folder the service is confined to (global download and
+    # completed folders, remapped client paths).
+    for n, extra in enumerate(service._host_roots(), 1):
+        add(extra, f"<folder-{n}>")
     return roots
 
 
@@ -329,8 +360,8 @@ def _log_lines(service, limit: int = 1000) -> str:
                      for r in rows)
 
 
-#: How long the status page's own probes may run for the bundle. The report
-#: has already been bounded; this keeps the second look from undoing that.
+#: A non-report section may run for this long during collection. The report
+#: gets its existing independent probe deadline plus a small packaging margin.
 STATUS_BUDGET_SECONDS = 10.0
 
 
@@ -359,7 +390,7 @@ def _bounded(service, name: str, fn, seconds: float):
             raise TimeoutError("an earlier attempt is still running")
         thread = threading.Thread(target=run, daemon=True, name=f"bundle-{name}")
         registry[name] = thread
-    thread.start()
+        thread.start()
     thread.join(seconds)
     if thread.is_alive():
         raise TimeoutError("section did not finish in time")
@@ -368,34 +399,75 @@ def _bounded(service, name: str, fn, seconds: float):
     return box["value"]
 
 
-def build_bundle(service) -> bytes:
+def report_incomplete(report: dict) -> bool:
+    """A report with uncompleted checks or unknown backup coverage is partial."""
+    run, total = report.get("checks_run"), report.get("checks_total")
+    return ((isinstance(run, int) and isinstance(total, int) and run < total)
+            or (isinstance(report.get("backup"), dict) and report["backup"].get("exists") is None))
+
+
+def build_bundle(service, *, on_partial=None) -> bytes:
     """The redacted support archive for this service, as zip bytes."""
     from . import health
 
-    roots = known_roots(service)
-    literals = known_secrets(service)
+    def redaction_context():
+        # Root resolution may touch a stalled mount. Never hold the store
+        # lock across that external filesystem work.
+        return known_roots(service), known_secrets(service)
+
+    try:
+        roots, literals = _bounded(service, "redaction", redaction_context, STATUS_BUDGET_SECONDS)
+        context_available = True
+    except Exception:  # noqa: BLE001 - fail closed, never export with partial metadata
+        roots, literals = {}, []
+        context_available = False
+        log.warning("Health support bundle redaction context unavailable")
 
     def clean(value):
         return redact_value(value, roots=roots, literals=literals)
 
-    def section(producer):
+    partial = False
+
+    def section(name, producer, budget=None):
+        nonlocal partial
+        if not context_available:
+            partial = True
+            return {"error": "Redaction context unavailable; section omitted"}
         try:
-            return clean(producer())
+            def collect():
+                payload = producer()
+                return clean(payload), name == "report" and report_incomplete(payload)
+
+            payload, incomplete = _bounded(service, name, collect,
+                                           STATUS_BUDGET_SECONDS if budget is None else budget)
+            if incomplete:
+                partial = True
+                log.warning("Health support bundle report incomplete")
+            return payload
         except Exception as exc:  # noqa: BLE001 - a bundle must always build
-            return {"error": f"{exc.__class__.__name__}: could not be collected"}
+            partial = True
+            log.warning("Health support bundle %s unavailable (%s)", name, type(exc).__name__)
+            return {"error": f"{type(exc).__name__}: could not be collected"}
 
     sections = {
-        "report.json": section(lambda: health.build_report(service)),
-        "status.json": section(lambda: _bounded(service, "status", service.status, STATUS_BUDGET_SECONDS)),
-        "settings.json": section(service.safe_settings),
-        "tasks.json": section(lambda: {"items": service.scheduler.status()}),
-        "queue.json": section(lambda: {"items": _queue_rows(service)}),
-        "environment.json": section(lambda: _environment(service)),
+        "report.json": section("report", lambda: health.build_report(service),
+                               health.PROBE_DEADLINE_SECONDS + 1),
+        "status.json": section("status", service.status),
+        "settings.json": section("settings", service.safe_settings),
+        "tasks.json": section("tasks", lambda: {"items": service.scheduler.status()}),
+        "queue.json": section("queue", lambda: {"items": _queue_rows(service)}),
+        "environment.json": section("environment", lambda: _environment(service)),
     }
-    try:
-        logs = scrub_text(_log_lines(service), roots=roots, literals=literals)
-    except Exception as exc:  # noqa: BLE001
-        logs = f"{exc.__class__.__name__}: logs could not be collected"
+    if not context_available:
+        logs = "Redaction context unavailable; section omitted"
+    else:
+        try:
+            logs = _bounded(service, "logs", lambda: scrub_text(
+                _log_lines(service), roots=roots, literals=literals), STATUS_BUDGET_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            partial = True
+            log.warning("Health support bundle logs unavailable (%s)", type(exc).__name__)
+            logs = f"{exc.__class__.__name__}: logs could not be collected"
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -403,4 +475,6 @@ def build_bundle(service) -> bytes:
         for name, payload in sections.items():
             archive.writestr(name, json.dumps(payload, indent=2, default=str))
         archive.writestr("logs.txt", logs)
+    if partial and on_partial is not None:
+        on_partial()
     return buf.getvalue()

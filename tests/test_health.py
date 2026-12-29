@@ -571,9 +571,24 @@ def test_retry_task_reports_the_task_outcome(service):
 # --- over HTTP ---------------------------------------------------------------
 
 @pytest.fixture
-def served(service):
+def health_request_done():
+    """Signal only after the server finishes the request and its outcome log."""
+    return threading.Event()
+
+
+@pytest.fixture
+def served(service, health_request_done):
     service.auth.api_key = "test-key-health-0123456789"
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+
+    class ObservedHandler(make_handler(service)):
+        def _health_request(self, handler):
+            """Signal completion after the real response attempt and logging."""
+            try:
+                return super()._health_request(handler)
+            finally:
+                health_request_done.set()
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), ObservedHandler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield service, f"http://127.0.0.1:{httpd.server_address[1]}"
     httpd.shutdown()
@@ -611,7 +626,8 @@ def test_http_report_needs_a_credential_and_answers_json(served):
     ({"ok": True, "coverage_complete": False}, "partial", "WARNING"),
     ({"ok": False}, "unavailable", "WARNING"),
 ])
-def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, report, outcome, level):
+def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, health_request_done,
+                                               report, outcome, level):
     """An explicit scan records its result, never the library data."""
     from romarr import app
 
@@ -620,6 +636,7 @@ def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, repo
     monkeypatch.setattr(app, "scan_library_health", lambda *_args, **_kwargs: payload)
     with caplog.at_level("INFO", logger="romarr.app"):
         status, body, _headers = _call(url + "/api/v1/doctor/scan?max_files=3", key=KEY)
+        assert health_request_done.wait(5), "request outcome did not finish"
     assert status == 200 and json.loads(body) == payload
     records = [r for r in caplog.records if r.getMessage().startswith("Health Library Doctor scan ")]
     assert len(records) == 1
@@ -631,7 +648,8 @@ def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, repo
     assert "/example/private-library" not in message and KEY not in message
 
 
-def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkeypatch, caplog):
+def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkeypatch, caplog,
+                                                                health_request_done):
     """An unreadable folder stays partial without leaking its path into the log."""
     from romarr import library_doctor
 
@@ -651,6 +669,7 @@ def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkey
     monkeypatch.setattr(library_doctor, "_scoped_scandir", scandir_with_error)
     with caplog.at_level("INFO", logger="romarr.app"):
         status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+        assert health_request_done.wait(5), "request outcome did not finish"
     report = json.loads(body)
     assert status == 200 and report["ok"] is True
     assert report["total_files"] == 1 and report["truncated"] is False
@@ -662,7 +681,7 @@ def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkey
     assert str(unreadable) not in message and KEY not in message
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_http_revision_upgrades_logs_scan_outcome(served, monkeypatch, caplog, fail):
+def test_http_revision_upgrades_logs_scan_outcome(served, monkeypatch, caplog, health_request_done, fail):
     """Log the scan outcome and time without changing its HTTP response."""
     from romarr import app
 
@@ -678,6 +697,7 @@ def test_http_revision_upgrades_logs_scan_outcome(served, monkeypatch, caplog, f
     monkeypatch.setattr(app, "scan_upgrade_candidates", scan)
     with caplog.at_level("INFO", logger="romarr.app"):
         status, body, _ = _call(url + "/api/v1/upgrades/revisions", key=KEY)
+        assert health_request_done.wait(5), "request outcome did not finish"
     assert status == (500 if fail else 200)
     assert json.loads(body) == ({"error": "RuntimeError: synthetic revision scan error"} if fail else payload)
     prefix = "Health Revision Upgrades scan "
@@ -1242,7 +1262,7 @@ def test_health_does_not_claim_root_only_mapping_works_when_importer_cannot_reso
         health._download_probe_path(service, {"save_path": raw})
 
 
-def test_http_library_doctor_uses_enabled_configured_roots(served, tmp_path, caplog):
+def test_http_library_doctor_uses_enabled_configured_roots(served, tmp_path, caplog, health_request_done):
     """Scan both enabled library paths, not disabled or unused default paths."""
     svc, url = served
     first, second, disabled = (tmp_path / name for name in ("first", "second", "disabled"))
@@ -1257,6 +1277,7 @@ def test_http_library_doctor_uses_enabled_configured_roots(served, tmp_path, cap
         svc.store.put_item("libraries", {"type": "folder", "path": str(root), "enable": enabled})
     with caplog.at_level("INFO", logger="romarr.app"):
         status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+        assert health_request_done.wait(5), "request outcome did not finish"
     report = json.loads(body)
     assert status == 200 and report["coverage_complete"]
     assert report["total_files"] == 2
