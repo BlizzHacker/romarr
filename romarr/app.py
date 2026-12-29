@@ -4402,7 +4402,7 @@ class ROMarr:
         include_browser = bool(include_browser or getattr(_SEARCH_REPORT, "include_browser", False))
         hub_enabled = self._hub_enabled()
         ready_without_hub: set[str] = set()
-        if only is None and not hub_enabled:
+        if not hub_enabled:
             searchable = hub.searchable_plugins()
             ready: list[str] = []
             if self._minerva_search_ready(searchable):
@@ -4410,12 +4410,19 @@ class ROMarr:
             if self._repacks_search_ready(searchable):
                 ready.append("repacks")
             ready_without_hub = set(ready)
-            if not include_browser:
-                if not ready:
+            if only is None:
+                if not include_browser:
+                    if not ready:
+                        return []
+                    only = ready[0] if len(ready) == 1 else tuple(ready)
+                elif not searchable:
                     return []
-                only = ready[0] if len(ready) == 1 else tuple(ready)
-            elif not searchable:
-                return []
+            elif not include_browser:
+                requested = (only,) if isinstance(only, str) else tuple(only)
+                allowed_ready = tuple(p for p in requested if p in ready_without_hub)
+                if not allowed_ready:
+                    return []
+                only = allowed_ready[0] if len(allowed_ready) == 1 else allowed_ready
         from .selection import Release
         try:
             search_options = {"only": only} if only else {}
