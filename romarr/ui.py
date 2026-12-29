@@ -16454,7 +16454,8 @@ RENDER.conversion=()=>{
       if(!current()||ticket!==planSeq||conversionWork||Boolean(conversionCleanup))return;
       const only=[...plans.querySelectorAll('.cv-source:checked')].map(c=>items[Number(c.dataset.index)].source);
       if(!only.length)return;
-      for(const item of items.filter(i=>only.includes(i.source)&&i.kind==='raw-cd')){
+      const selected=new Set(only);
+      for(const item of items.filter(i=>selected.has(i.source)&&i.kind==='raw-cd')){
         if(!confirm(item.source+' has no original cue sheet. Proceed with a one-data-track trial only if you have confirmed the disc layout. The original will be kept.'))return;
       }
       plans.innerHTML='';
