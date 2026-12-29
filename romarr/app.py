@@ -21877,7 +21877,7 @@ def make_handler(service: ROMarr):
                     )
                 if report.get("ok") is not True:
                     self._health_outcome = "unavailable"
-                elif walk_incomplete:
+                elif walk_incomplete or report.get("coverage_complete") is False:
                     self._health_outcome = "partial"
                 return self._json(200, report)
             if route.path == "/api/v1/switch/updates":

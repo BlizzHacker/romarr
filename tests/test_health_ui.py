@@ -267,3 +267,73 @@ def test_doctor_malformed_folder_error_preserves_server_message():
                "roots": [{"path": "/denied", "ok": False, "error": {"toString": None}}]}
     result = run_health(REPORT, "doctor", doctor=payload)["doctor"]
     assert "No available libraries" in result and "/denied" in result and "Unavailable" in result
+
+
+def test_doctor_unknown_ownership_does_not_display_zero_savings(tmp_path):
+    """Display the actual truncated scan response as unavailable, not healthy zero."""
+    from romarr.library_doctor import scan_library_health
+
+    for name in ("first.iso", "second.iso"):
+        (tmp_path / name).write_bytes(b"example")
+    doctor = scan_library_health(tmp_path, max_files=1)
+    assert doctor["truncated"] and not doctor["coverage_complete"]
+    html = run_health(REPORT, "doctor", doctor=doctor)["doctor"]
+    assert "Estimated compression savings: Unavailable" in html
+    assert "<b>Unavailable</b><span>Duplicate Groups</span>" in html
+    assert "Review Compression" not in html
+
+
+def test_doctor_displays_gdi_and_playlist_issues_with_cue_findings():
+    """New scan responses use a shared disc-set count without dropping legacy CUE data."""
+    html = run_health(REPORT, "doctor", doctor={
+        "ok": True, "root": "/library", "total_files": 3, "health_score": 70,
+        "coverage_complete": False, "truncated": False,
+        "summary": {"broken_cues": 1, "broken_descriptors": 2,
+                    "empty_files": 0, "duplicate_groups": None},
+        "broken_cues": [{"cue": "broken.cue", "missing_tracks": ["missing.bin"]}],
+        "broken_descriptors": [{"descriptor": "broken.gdi", "missing_tracks": ["track.raw"]},
+                               {"descriptor": "broken.m3u", "missing_tracks": ["Disc 2.chd"]}],
+        "empty_files": [], "duplicate_groups": [], "compressible_discs": [],
+    })["doctor"]
+    assert ">3</b><span>Disc Set Issues</span>" in html
+    assert all(name in html for name in ("broken.cue", "broken.gdi", "broken.m3u", "track.raw", "Disc 2.chd"))
+
+
+
+def test_doctor_keeps_broken_descriptors_visible_with_full_cue_list(tmp_path):
+    """Each server-capped category remains accessible in the shared disclosure."""
+    from romarr.library_doctor import scan_library_health
+
+    for index in range(200):
+        (tmp_path / f"broken-{index:03}.cue").write_text('FILE "missing.bin" BINARY\n')
+    (tmp_path / "broken-game.gdi").write_text("1\n1 0 4 2352 missing-track.bin 0\n")
+    (tmp_path / "broken-game.m3u8").write_text("missing-disc.chd\n")
+    report = scan_library_health(tmp_path)
+    assert report["summary"]["broken_cues"] == 200
+    assert report["summary"]["broken_descriptors"] == 2
+    html = run_health(REPORT, "doctor", doctor=report)["doctor"]
+    assert ">202</b><span>Disc Set Issues</span>" in html
+    assert "Disc Set Issues (202)" in html
+    assert all(name in html for name in ("broken-000.cue", "broken-199.cue",
+                                        "broken-game.gdi", "broken-game.m3u8"))
+
+
+def test_doctor_keeps_unverified_disc_formats_separate_from_savings(tmp_path):
+    """The actual scan renders uncertain image formats without a false savings claim."""
+    from romarr.library_doctor import scan_library_health
+
+    for suffix in ("bin", "img", "mdf", "nrg"):
+        with (tmp_path / f"Game.{suffix}").open("wb") as stream:
+            stream.truncate(20 * 1024 * 1024)
+    result = scan_library_health(tmp_path)
+    html = run_health(REPORT, "doctor", doctor=result)["doctor"]
+    assert "Files Requiring Format Review" in html
+    assert "Savings are not estimated." in html
+    assert "Discs That Can Be Compressed" not in html
+    assert all(f"Game.{suffix}" in html for suffix in ("bin", "img", "mdf", "nrg"))
+    with (tmp_path / "Game.iso").open("wb") as stream:
+        stream.truncate(20 * 1024 * 1024)
+    result = scan_library_health(tmp_path)
+    html = run_health(REPORT, "doctor", doctor=result)["doctor"]
+    assert "Discs That Can Be Compressed" in html and "Files Requiring Format Review" in html
+    assert "Game.iso" in html

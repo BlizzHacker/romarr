@@ -23,11 +23,13 @@ def test_failed_read_still_counts(tmp_path, monkeypatch):
 
 def test_success_charges_actual_bytes(tmp_path):
     """Confirms that a successful read deducts the exact number of bytes from the budget."""
-    (tmp_path/"sample.cue").write_bytes(b"test")
+    data = b'FILE "track.bin" BINARY\n'
+    (tmp_path/"sample.cue").write_bytes(data)
+    (tmp_path/"track.bin").write_bytes(b"track")
     budget = doctor._InventoryBudget(descriptor_bytes=200)
     report = doctor.scan_library_health(tmp_path, inventory_budget=budget)
     assert report["coverage_complete"] is True
-    assert budget.descriptor_bytes == 196
+    assert budget.descriptor_bytes == 200 - len(data)
 
 
 def test_file_and_bounded_parsers_agree(tmp_path):
@@ -95,3 +97,21 @@ def test_directory_budget_root_only_preserves_root_files(tmp_path):
     assert report["truncated"] is True
     assert report["coverage_complete"] is False
     assert report["total_files"] == 1
+
+
+def test_descriptor_modified_without_size_change_is_not_read(tmp_path):
+    """A descriptor replaced in place with same-size content has a different snapshot."""
+    import os
+
+    import pytest
+
+    base = tmp_path.resolve()
+    path = base / "game.cue"
+    path.write_bytes(b'FILE "one.bin" BINARY\n')
+    st = base.stat()
+    identity = (st.st_dev, st.st_ino)
+    expected = doctor._scoped_stat(base, path, identity)
+    path.write_bytes(b'FILE "two.bin" BINARY\n')
+    os.utime(path, ns=(expected.st_atime_ns, expected.st_mtime_ns + 2_000_000_000))
+    with pytest.raises(ValueError, match="Descriptor changed"):
+        doctor._read_inventory_descriptor(base, path, expected, identity, 256)

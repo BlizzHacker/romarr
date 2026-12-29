@@ -211,3 +211,37 @@ def test_bundle_write_failure_logs_actual_outcome(server, monkeypatch, caplog, f
     assert outcome in records[0].getMessage() and records[0].levelname == level
     assert "private-transfer-credential" not in caplog.text
     assert records[0].exc_info is None
+
+
+def test_doctor_partial_ownership_reports_warning_without_walk_error(server, monkeypatch, caplog):
+    """An incomplete ownership result is partial even without a directory exception."""
+    monkeypatch.setattr(app, "scan_library_health", lambda *_a, **_k: {
+        "ok": True, "coverage_complete": False, "total_files": 2,
+    })
+    with caplog.at_level(logging.INFO, logger="romarr.app"):
+        assert request(server, "/api/v1/doctor/scan")[0] == 200
+    records = outcomes(caplog, "Library Doctor scan")
+    assert len(records) == 1 and records[0].levelname == "WARNING"
+    assert "partial" in records[0].getMessage()
+
+
+def test_doctor_truncated_report_keeps_unknown_estimates_through_http(server, caplog):
+    """An actual capped scan returns unknown estimates and logs partial coverage."""
+    from pathlib import Path
+
+    service, _port = server
+    library = Path(service.library)
+    library.mkdir(parents=True, exist_ok=True)
+    for name in ("first.iso", "second.iso"):
+        (library / name).write_bytes(b"example")
+    with caplog.at_level(logging.INFO, logger="romarr.app"):
+        code, body = request(server, "/api/v1/doctor/scan?max_files=1")
+    result = json.loads(body)
+    assert code == 200 and result["ok"] and result["truncated"] and not result["coverage_complete"]
+    assert result["summary"]["duplicate_groups"] is None
+    assert result["summary"]["compressible_disc_count"] is None
+    assert result["summary"]["estimated_compression_savings_bytes"] is None
+    assert result["duplicate_groups"] == result["compressible_discs"] == []
+    records = outcomes(caplog, "Library Doctor scan")
+    assert len(records) == 1 and records[0].levelname == "WARNING"
+    assert "partial" in records[0].getMessage()

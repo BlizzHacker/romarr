@@ -30,6 +30,14 @@ Health checks share a 25-second probe budget. A prior check that is still runnin
 
 Health requests that reach the server record one outcome with elapsed time in Logs. Identical report outcomes (automatic or manual) and repeated access denials are coalesced for five minutes; explicit scans, repairs and backups record their results individually. An HTTP 200 scan is recorded as a warning when the response identifies unavailable or incomplete data. A revision scan with no cached library data returns an empty result without that indication, so its outcome can be logged as completed. Request details, credentials and raw exception tracebacks are not included in these operation summaries.
 
+## Library Doctor
+
+Library Doctor is an explicit, read-only scan. It inventories every enabled configured library with one shared limit before estimating duplicate or compression savings. CUE, GDI and M3U/M3U8 references may identify tracks in another configured library; the scan uses pinned directory and file identities and never follows links or reads an unconfigured folder. The CUE findings remain in the legacy response field; missing GDI tracks and M3U/M3U8 entries are reported separately as disc set issues.
+
+The Doctor lists one possible compression candidate per complete, unambiguous CUE/GDI disc set or standalone ISO, rather than counting its tracks separately. It does not estimate savings for shared tracks, hardlinked files or descriptor references outside the descriptor's own folder (which Conversion does not support). Large BIN, IMG, MDF and NRG files not accounted for by a CUE/GDI disc set are shown under Files Requiring Format Review, without savings estimates. These extensions do not establish disc geometry or conversion compatibility. Actual compatibility, tool availability and conversion output must still be checked in the Conversion preview. The savings are estimates, not a promise or permission to remove files.
+
+A truncated or incomplete inventory leaves duplicate and compression estimates unavailable (null), not zero. Known empty files, missing references and files checked remain visible. This cannot initiate a repair or conversion.
+
 ## One-click fixes
 
 Safe fixes run on one click and only repeat something you could do by hand:
