@@ -12354,7 +12354,8 @@ RENDER.media=()=>settingsPage('Media Management',
       if(saving) return;
       saving=true; saveBtn.disabled=true; clearBtn.disabled=true;
       try{
-        const r=await outcome(j('/api/v1/config',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({platform_sources:next})}),msg);
+        const patch={}; patch.platform_sources=next;
+        const r=await outcome(j('/api/v1/config',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(patch)}),msg);
         if(r&&document.contains(chkEl)){
           SETTINGS.platform_sources=r.platform_sources||next;
           renderPlatforms(); renderChecks();
