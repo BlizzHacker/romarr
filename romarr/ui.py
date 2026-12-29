@@ -5319,6 +5319,8 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
   // for a platform since changed (raForget), changes nothing.
   const lookup=box.raLookup={};
   const live=mine=>box.isConnected&&box.raLookup===mine;
+  // Typing in the field makes the hash the user's own (setting .value does not fire this).
+  if(!input.raWatched){input.raWatched=true;input.addEventListener('input',()=>{delete input.dataset.raPicked;});}
   const message=document.createElement('span');
   message.className='help';
   message.setAttribute('role','status');

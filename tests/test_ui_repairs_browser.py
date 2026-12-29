@@ -215,9 +215,24 @@ def test_a_platform_change_drops_a_picked_hash_even_mid_lookup(managed_chromium)
       const picked = input.value;
       raChooseRelease(box, input, 'snes', () => new Promise(() => {}));  // a lookup still running
       raForget(box, input);
+      const cleared = input.value;
       const typed = document.createElement('input');
       typed.value = 'f'.repeat(32);
       raForget(document.createElement('div'), typed);
-      return [picked, input.value, typed.value];
+      // Picked, then edited by hand, even back to the same hash: the user's own now.
+      const edited = [];
+      for (const value of ['e'.repeat(32), '1'.repeat(32)]) {
+        await raChooseRelease(box, input, 'snes',
+          async () => ({status: 'available', games: [{game_id: 1, title: 'Game'}]}));
+        const again = box.querySelector('select');
+        again.value = '1'.repeat(32);
+        again.onchange();
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        raForget(box, input);
+        edited.push(input.value);
+      }
+      return [picked, cleared, typed.value, ...edited];
     }""")
-    assert left == ["1" * 32, "", "f" * 32], left
+    assert left[:3] == ["1" * 32, "", "f" * 32], left
+    assert left[3:] == ["e" * 32, "1" * 32], "a hash edited by hand survives a platform change"
