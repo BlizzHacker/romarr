@@ -9,7 +9,7 @@ The **Health** page (System → Health) answers "what is wrong with this ROMarr,
 | Services | A download client, library (RomM, Gaseous, Retrom), Prowlarr or indexer that does not answer; GG Requestz or the ClamAV scanner not answering |
 | Credentials | A service that answers but refuses the sign-in (401/403, bad API key); a metadata provider that is switched on with no key |
 | Upstream versions | A connected service older than ROMarr can work with (today: qBittorrent below 4.1) |
-| Tools | No libarchive `bsdtar` (7z and RAR imports fail), no RAR reader for split sets, no 7-Zip, no `chdman` |
+| Tools | A queued import is blocked by a missing compatible archive reader; unused optional tools are not findings |
 | Plugins | Plugins that are not confined, a broken installed plugin, an unreadable plugin list or catalogue |
 | Background jobs | A scheduled task whose last run failed, a task that stopped running on schedule, a dead scheduler thread |
 | Queue | Downloads stalled longer than the stalled-download timeout; many failed downloads |
@@ -19,6 +19,8 @@ The **Health** page (System → Health) answers "what is wrong with this ROMarr,
 | Update path | A stuck update lock, a failed update that needs recovery, missing update tools, an install that cannot update itself |
 
 Each finding has a severity (`error`, `warning`, `info`), a title, an explanation, a recommended fix and zero or more one-click fixes.
+
+Health checks share a 25-second probe budget. A prior check that is still running is not restarted or reused as a fresh result. Unfinished checks produce warnings, and the report shows completed versus attempted check groups. A backup that could not be checked is Unknown, not missing. Configured download folders are checked through their local path mappings; invalid or unavailable paths produce explicit findings. A successful connection check does not prove an end-to-end download or import.
 
 ## API
 
