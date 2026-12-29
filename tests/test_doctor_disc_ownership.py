@@ -179,3 +179,49 @@ def test_missing_gdi_and_playlist_references_are_reported_separately(tmp_path):
     assert {row["descriptor"] for row in result["broken_descriptors"]} == {
         str(tmp_path / "Game.gdi"), str(tmp_path / "Game.m3u"),
     }
+
+
+def test_changed_track_in_alias_view_makes_estimates_unavailable(tmp_path, monkeypatch):
+    """Different observations of the same named file cannot support one savings figure."""
+    from romarr import library_doctor as doctor
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    track = _disc_file(first / "track.bin", 20 * MIB)
+    (first / "Game.cue").write_text('FILE "track.bin" BINARY\n')
+    first_path, first_identity = doctor._verified_root(first)
+    second_path = second.resolve()
+    real_scan = doctor._scoped_scandir
+    real_stat = doctor._scoped_stat
+    real_read = doctor._read_inventory_descriptor
+
+    def list_view(base, path, identity, **kwargs):
+        """Simulate another mount of the same directory after the track grows."""
+        if base == second_path:
+            with track.open("r+b") as stream:
+                stream.truncate(40 * MIB)
+            return real_scan(first_path, first_path / path.relative_to(second_path), first_identity, **kwargs)
+        return real_scan(base, path, identity, **kwargs)
+
+    def stat_view(base, path, identity):
+        """Read the same underlying object through either mounted view."""
+        if base == second_path:
+            return real_stat(first_path, first_path / path.relative_to(second_path), first_identity)
+        return real_stat(base, path, identity)
+
+    def read_view(base, path, expected, identity, limit):
+        """Read the same underlying descriptor through either mounted view."""
+        if base == second_path:
+            return real_read(first_path, first_path / path.relative_to(second_path), expected, first_identity, limit)
+        return real_read(base, path, expected, identity, limit)
+
+    monkeypatch.setattr(doctor, "_scoped_scandir", list_view)
+    monkeypatch.setattr(doctor, "_scoped_stat", stat_view)
+    monkeypatch.setattr(doctor, "_read_inventory_descriptor", read_view)
+    result = scan_configured_libraries([first, second])
+    assert result["ok"] and not result["coverage_complete"]
+    assert result["summary"]["compressible_disc_count"] is None
+    assert result["summary"]["estimated_compression_savings_bytes"] is None
+    assert result["compressible_discs"] == []
+    assert all(not row["coverage_complete"] for row in result["roots"])

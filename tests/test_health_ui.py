@@ -269,15 +269,15 @@ def test_doctor_malformed_folder_error_preserves_server_message():
     assert "No available libraries" in result and "/denied" in result and "Unavailable" in result
 
 
-def test_doctor_unknown_ownership_does_not_display_zero_savings():
-    """Keep unverified estimates explicitly unavailable, not a healthy zero."""
-    html = run_health(REPORT, "doctor", doctor={
-        "ok": True, "root": "/library", "total_files": 2, "health_score": 100,
-        "coverage_complete": False, "truncated": False,
-        "summary": {"broken_cues": 0, "empty_files": 0, "duplicate_groups": None,
-                    "compressible_disc_count": None, "estimated_compression_savings_bytes": None},
-        "broken_cues": [], "empty_files": [], "duplicate_groups": [], "compressible_discs": [],
-    })["doctor"]
+def test_doctor_unknown_ownership_does_not_display_zero_savings(tmp_path):
+    """Display the actual truncated scan response as unavailable, not healthy zero."""
+    from romarr.library_doctor import scan_library_health
+
+    for name in ("first.iso", "second.iso"):
+        (tmp_path / name).write_bytes(b"example")
+    doctor = scan_library_health(tmp_path, max_files=1)
+    assert doctor["truncated"] and not doctor["coverage_complete"]
+    html = run_health(REPORT, "doctor", doctor=doctor)["doctor"]
     assert "Estimated compression savings: Unavailable" in html
     assert "<b>Unavailable</b><span>Duplicate Groups</span>" in html
     assert "Review Compression" not in html

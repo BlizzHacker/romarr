@@ -533,6 +533,18 @@ def _same_observation(first: os.stat_result, second: os.stat_result) -> bool:
             and (first.st_size, first.st_mtime_ns) == (second.st_size, second.st_mtime_ns))
 
 
+def _consistent_observations(budget: _InventoryBudget) -> bool:
+    """Reject a named entry whose identity or metadata differs across mount views."""
+    if budget.scanned_entries is None:
+        return True
+    first: dict[_Member, tuple[Path, os.stat_result]] = {}
+    for path, observed in budget.observed_files.items():
+        previous_path, previous = first.setdefault(observed.member, (path, observed.info))
+        if not _same_observation(previous, observed.info):
+            budget.ownership_incomplete.update((previous_path, path))
+    return not budget.ownership_incomplete
+
+
 def _disc_ownership(budget: _InventoryBudget) -> tuple[set[_Member], dict, list[dict], bool]:
     """Resolve ownership after all roots, and count each unambiguous disc only once."""
     owned: set[_Member] = set()
@@ -558,7 +570,7 @@ def _disc_ownership(budget: _InventoryBudget) -> tuple[set[_Member], dict, list[
             if is_disc:
                 disc_tracks.add(member)
                 owners.setdefault(member, set()).add(claim.member)
-                sizes[member] = int(observed.info.st_size)
+                sizes.setdefault(member, int(observed.info.st_size))
                 if (path.suffix.lower() not in {".bin", ".img", ".iso", ".mdf", ".nrg", ".wav", ".raw"}
                         or not observed.info.st_size or observed.info.st_nlink > 1):
                     usable = False
@@ -609,7 +621,7 @@ def _complete_estimates(
     unknown = dict.fromkeys(("duplicate_groups", "duplicate_reclaimable_bytes",
                              "compressible_disc_count", "compressible_bytes",
                              "estimated_compression_savings_bytes"))
-    if not complete:
+    if not complete or not _consistent_observations(budget):
         return unknown, [], [], False
     owned, summary, discs, ownership_complete = _disc_ownership(budget)
     if not ownership_complete:

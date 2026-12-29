@@ -223,3 +223,25 @@ def test_doctor_partial_ownership_reports_warning_without_walk_error(server, mon
     records = outcomes(caplog, "Library Doctor scan")
     assert len(records) == 1 and records[0].levelname == "WARNING"
     assert "partial" in records[0].getMessage()
+
+
+def test_doctor_truncated_report_keeps_unknown_estimates_through_http(server, caplog):
+    """An actual capped scan returns unknown estimates and logs partial coverage."""
+    from pathlib import Path
+
+    service, _port = server
+    library = Path(service.library)
+    library.mkdir(parents=True, exist_ok=True)
+    for name in ("first.iso", "second.iso"):
+        (library / name).write_bytes(b"example")
+    with caplog.at_level(logging.INFO, logger="romarr.app"):
+        code, body = request(server, "/api/v1/doctor/scan?max_files=1")
+    result = json.loads(body)
+    assert code == 200 and result["ok"] and result["truncated"] and not result["coverage_complete"]
+    assert result["summary"]["duplicate_groups"] is None
+    assert result["summary"]["compressible_disc_count"] is None
+    assert result["summary"]["estimated_compression_savings_bytes"] is None
+    assert result["duplicate_groups"] == result["compressible_discs"] == []
+    records = outcomes(caplog, "Library Doctor scan")
+    assert len(records) == 1 and records[0].levelname == "WARNING"
+    assert "partial" in records[0].getMessage()
