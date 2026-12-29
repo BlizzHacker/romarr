@@ -577,5 +577,6 @@
   "Support Bundle": "Пакет поддержки",
   "Revision Scan Failed": "Не удалось выполнить поиск ревизий.",
   "Health Check Failed": "Проверка состояния не удалась",
-  "Import Files Remain": "Остались файлы импорта"
+  "Import Files Remain": "Остались файлы импорта",
+  "Repairs": "Исправления"
 }

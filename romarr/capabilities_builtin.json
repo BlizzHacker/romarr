@@ -685,6 +685,34 @@
    "docs": "FEATURES.md"
   },
   {
+   "id": "retroachievements-compatibility",
+   "name": "RetroAchievements compatibility",
+   "summary": "Keep cartridge games on releases RetroAchievements supports: refuse other downloads, repair unsupported library files in one click, and keep supported releases in revision advice.",
+   "group": "organise",
+   "page": "media",
+   "keywords": [
+    "retroachievements",
+    "achievements",
+    "supported hash",
+    "repairs",
+    "rcheevos",
+    "patch"
+   ],
+   "setup": {
+    "setting": "retroachievements_compatibility"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "Needs ROMARR_RETROACHIEVEMENTS_API_KEY in the server environment.",
+   "docs": "RETROACHIEVEMENTS.md"
+  },
+  {
    "id": "collections-1g1r",
    "name": "Collections (1G1R sets)",
    "summary": "Compare a DAT with your library, apply region and 1G1R rules, and see and fetch what a set is missing.",

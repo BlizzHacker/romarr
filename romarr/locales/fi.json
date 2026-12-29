@@ -577,5 +577,6 @@
   "Support Bundle": "Tukipaketti",
   "Revision Scan Failed": "Versiotarkistus epäonnistui.",
   "Health Check Failed": "Tilantarkistus epäonnistui",
-  "Import Files Remain": "Tuontitiedostoja jäljellä"
+  "Import Files Remain": "Tuontitiedostoja jäljellä",
+  "Repairs": "Korjaukset"
 }

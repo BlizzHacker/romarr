@@ -577,5 +577,6 @@
   "Support Bundle": "サポートバンドル",
   "Revision Scan Failed": "リビジョンスキャンに失敗しました。",
   "Health Check Failed": "ヘルスチェックに失敗しました",
-  "Import Files Remain": "インポートファイルが残っています"
+  "Import Files Remain": "インポートファイルが残っています",
+  "Repairs": "修復"
 }

@@ -1,0 +1,72 @@
+"""Frozen ranking: the exact order a replacement tries real release names in.
+
+Each case is a repair from live testing, with the names its search returned.
+The picker is asked again after each pick is refused, so the test pins the
+whole order, not only the first choice.
+"""
+
+import pytest
+
+from tests.test_repairs_single_action import _release, md5, picker  # noqa: F401 - fixture
+
+CASES = {
+    "GoodTools European release for a No-Intro name": (
+        "gba", "Final Fantasy Tactics Advance",
+        ["Final Fantasy Tactics Advance (Europe) (En,Fr,De,Es,It).gba"],
+        ["Final Fantasy Tactics Advance (U) [!].zip",
+         "Final Fantasy Tactics Advance (J).zip",
+         "Final Fantasy Tactics Advance (E) (M5).zip",
+         "Final Fantasy Tactics Advance (USA, Australia).zip"],
+        ["Final Fantasy Tactics Advance (E) (M5).zip",
+         "Final Fantasy Tactics Advance (U) [!].zip",
+         "Final Fantasy Tactics Advance (USA, Australia).zip",
+         "Final Fantasy Tactics Advance (J).zip"],
+    ),
+    "plain release before sound restorations": (
+        "gba", "Final Fantasy VI Advance",
+        ["Final Fantasy VI Advance (Europe) (En,Fr,De,Es,It).gba"],
+        ["Final Fantasy VI Advance (E) (M6) [sound_restoration_v2_1_eu_sanza_orchestra].zip",
+         "Final Fantasy VI Advance (E) (M6) [sound_restoration_v2_1_eu_with_orchestra].zip",
+         "Final Fantasy VI Advance (E) (M6).zip",
+         "Final Fantasy VI Advance (U).zip"],
+        ["Final Fantasy VI Advance (E) (M6).zip",
+         "Final Fantasy VI Advance (U).zip",
+         "Final Fantasy VI Advance (E) (M6) [sound_restoration_v2_1_eu_sanza_orchestra].zip",
+         "Final Fantasy VI Advance (E) (M6) [sound_restoration_v2_1_eu_with_orchestra].zip"],
+    ),
+    "the named prototype, not its sibling": (
+        "gb", "Lunar Chase",
+        ["Lunar Chase (USA) (Proto 2).gb"],
+        ["Lunar Chase (USA) (Proto 1).zip", "Lunar Chase (USA) (Proto 2).zip"],
+        ["Lunar Chase (USA) (Proto 2).zip"],
+    ),
+    "a platform tag does not hide the named release": (
+        "gba", "Banjo-Kazooie - Grunty's Revenge",
+        ["Banjo-Kazooie - Grunty's Revenge (Europe) (En,Fr,De).gba"],
+        ["Banjo-Kazooie - Grunty's Revenge (USA, Europe) (GBA).zip",
+         "Banjo-Kazooie - Grunty's Revenge (Europe) (En,Fr,De) (GBA).zip",
+         "Banjo-Kazooie - Grunty's Revenge (E) (M3).zip"],
+        ["Banjo-Kazooie - Grunty's Revenge (Europe) (En,Fr,De) (GBA).zip",
+         "Banjo-Kazooie - Grunty's Revenge (E) (M3).zip",
+         "Banjo-Kazooie - Grunty's Revenge (USA, Europe) (GBA).zip"],
+    ),
+    "the original, never the revision being replaced": (
+        "snes", "Alien 3",
+        ["Alien 3 (USA).sfc"],
+        ["Alien 3 (USA) (Rev 1).zip", "Alien 3 (Europe).zip", "Alien 3 (Japan).zip",
+         "Alien 3 (USA).zip", "Alien 3 (Europe) [h1].zip"],
+        ["Alien 3 (USA).zip", "Alien 3 (Europe).zip", "Alien 3 (Japan).zip", "Alien 3 (Europe) [h1].zip"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_replacement_ranking(picker, case):
+    svc, old, grabbed, monkeypatch = picker
+    platform, game, names, pool, expected = CASES[case]
+    svc.store.request_replacement(game, platform, str(old), [md5(b"wanted")], names=names)
+    left = [_release(title) for title in pool]
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: list(left))
+    while svc.request(game, platform)["ok"]:
+        left = [r for r in left if r.title != grabbed[-1]]
+    assert grabbed == expected, case

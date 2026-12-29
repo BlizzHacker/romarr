@@ -8,9 +8,29 @@ the result CRC32. An IPS file does not identify the base: enter the SHA-256
 from the patch author's instructions or another trusted record of the right
 revision. An optional SHA-256 is also checked for BPS and UPS.
 
+For SNES, ROMarr also computes the RetroAchievements hash of the patched ROM,
+ignoring a 512-byte copier header as RetroAchievements does, and records it with
+the variant. To require a specific supported release, enter its hash from the
+game's **Supported Game Files** page on RetroAchievements under **Expected
+RetroAchievements hash**, or send `expected_retroachievements_hash` to
+`POST /api/v1/game/patch`. If the patched bytes have a different hash, ROMarr
+writes nothing and reports the hash it got. The check needs no RetroAchievements
+API key and sends nothing to RetroAchievements. Older ROMarr versions ignore the
+field, so an API client should confirm that `variant.retroachievements_hash` in
+the response equals the hash it asked for.
+
+With the server's RetroAchievements key, send `"fetch": true` with
+`expected_retroachievements_hash` instead of `data` or `beside`. ROMarr downloads
+the patch RetroAchievements lists for that hash and saves the result only when it
+has that hash. IPS needs no base SHA-256 in this mode, because the output hash
+is checked. The response and History record `patch_url`. See
+[RetroAchievements](RETROACHIEVEMENTS.md).
+
 ROMarr writes a sibling named `Base [Patch title].extension`. If that name
 exists, the request is refused. It doesn't unpack archives, change the base,
-or apply patches automatically. The game page shows the variants recorded in
+or apply patches automatically. The exception is a repair you approve under Wanted → Repairs,
+which applies the patch RetroAchievements lists to a clean base; see
+[RetroAchievements](RETROACHIEVEMENTS.md). The game page shows the variants recorded in
 History, with the base, patch and output SHA-256 recorded for each successful
 run. If a generated file is moved or deleted manually, the History record
 is not removed. The ROM and result are capped at 64 MiB, and the patch at
@@ -44,7 +64,7 @@ exact same-stem lowercase extension sidecar, for example `Example.nes` and
    The clean source and its sidecar are left in place.
 
 Normal and bulk Manual Import still import the original. Automatic download
-imports do not apply patches; URL fetching, xdelta, archives and disc sets
+imports do not apply patches, except the clean base of an approved repair; URL fetching, xdelta, archives and disc sets
 are not supported here. This Manual Import path requires POSIX-style pinned
 directory support and a filesystem that permits same-directory hard links.
 Windows and filesystems without those protections fail closed; the existing

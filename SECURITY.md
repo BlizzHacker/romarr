@@ -329,6 +329,17 @@ controlled.
 - Multi-file sets are flattened to base names, so a set cannot traverse out of
   the directory it was given — safe by construction rather than by check.
 - Existing files are never overwritten unless explicitly asked.
+- A verified replacement (Wanted → Repairs, or a Wanted entry that names the
+  file it replaces) deletes that one file only after the new file is imported
+  with a required RetroAchievements hash; a wrong download leaves it in place.
+  Only a regular file inside a library root is deleted, never through a
+  symlink. Protected by
+  `tests/test_retroachievements_replace_import.py::test_a_wrong_download_leaves_the_old_file_in_place`
+  and `tests/test_replacement.py::test_retire_refuses_a_file_swapped_for_a_symlink`.
+- With a RomM token that has `roms.write`, ROMarr deletes the RomM entry of a
+  file it replaced only when RomM reports the file missing and nothing is
+  attached to the entry: saves, states, screenshots, notes or collections.
+  Protected by `tests/test_romm_cleanup.py::test_an_entry_with_saves_is_kept`.
 - Remote path mappings translate what a download client reports into what
   ROMarr can see. They are operator configuration, not attacker input.
 
@@ -460,6 +471,17 @@ is in [docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md).
   in-app PIN relay or set `WOLF_PIN_BASE_URL` to a trusted HTTPS reverse proxy.
   Covered by `test_wolf_pending_requests_only_advertise_configured_https_pin_page`
   in [tests/test_moonlight.py](tests/test_moonlight.py).
+
+- **RetroAchievements patch downloads stay in one repository.** With
+  RetroAchievements compatibility, a repair may download the patch
+  RetroAchievements lists for a release. Only HTTPS links into GitHub's
+  `RetroAchievements/RAPatches` repository are fetched, at most two redirects
+  are followed and each must stay inside it, and a download is limited to
+  32 MiB and 30 seconds, held in memory. The patched file is written only if
+  it has the expected RetroAchievements hash. Covered by
+  `test_patch_links_stay_in_the_patch_repository` and
+  `test_patch_download_refuses_links_and_redirects_outside_the_repository` in
+  [tests/test_retroachievements.py](tests/test_retroachievements.py).
 
 ## What is not protected
 

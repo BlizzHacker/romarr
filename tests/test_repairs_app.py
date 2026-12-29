@@ -1,0 +1,253 @@
+"""The repairs page's service: cases, the saved handoff, and replacements from Manual Import and patches."""
+
+import base64
+import hashlib
+import json
+import threading
+import zipfile
+from http.server import ThreadingHTTPServer
+
+import pytest
+import requests
+
+from romarr import retroachievements as ra
+from romarr.app import ROMarr, make_handler
+from romarr.libraries import FolderConfig, FolderLibrary, Game
+from tests.test_rom_patches import SNES_BASE, SNES_TARGET, ups
+
+REV1 = bytes(reversed(range(256))) * 32
+USA = bytes(range(128)) * 64
+
+
+def md5(data):
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def release(name, data=None, digest="", patch_url=""):
+    return {"name": name, "hash": digest or md5(data), "labels": [], "patch_url": patch_url,
+            "english": ra.english(name)}
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    """A folder library: an unsupported zipped Rev 1, a clean base, and a translation of it."""
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    root = tmp_path / "roms"
+    (root / "snes").mkdir(parents=True)
+    rev1 = root / "snes" / "Alien 3 (USA) (Rev 1).zip"
+    with zipfile.ZipFile(rev1, "w") as bundle:
+        bundle.writestr("Alien 3 (USA) (Rev 1).sfc", REV1)
+    base = root / "snes" / "Clock Tower (Japan).sfc"
+    base.write_bytes(SNES_BASE)
+    old_ct = root / "snes" / "Clock Tower (Japan) (Translated).sfc"
+    old_ct.write_bytes(b"\x05" * 8192)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "k",
+                  "ROMARR_RETROACHIEVEMENTS_API_KEY": "never-return-this-key"})
+    svc.store.update_settings({"retroachievements_compatibility": True})
+    config = {"id": "folder1", "name": "ROMs", "path": str(root)}
+    svc.game_libraries = [(config, FolderLibrary(FolderConfig(root=str(root))))]
+    rows = [Game(str(p), p.stem, platform="snes", library_id="folder1", source="ROMs",
+                 local_path=str(p), file_name=p.name) for p in (rev1, base, old_ct)]
+    svc._library_cache = (rows, 0, "")
+    supported = {md5(SNES_BASE): 2374}
+    monkeypatch.setattr(ra.Catalogue, "check", lambda _s, p, k, d: (
+        {"status": "available", "game_id": supported[d], "achievements": 38} if d in supported
+        else {"status": "no_match"}))
+    monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: (
+        {"status": "available", "games": [{"game_id": 273, "title": "Alien 3"}]} if name.startswith("Alien 3")
+        else {"status": "no_match"}))
+    monkeypatch.setattr(ra.Catalogue, "title", lambda _s, p, k, gid: {2374: "Clock Tower", 273: "Alien 3"}.get(gid, ""))
+    monkeypatch.setattr(ra.Catalogue, "releases", lambda _s, p, k, gid: {
+        "status": "available", "game_id": gid, "title": "Alien 3",
+        "releases": [release("Alien 3 (Europe)", digest="e" * 32), release("Alien 3 (USA)", USA)]})
+    return svc, root, rev1, base, old_ct
+
+
+def served(svc):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def handoff_for(old_ct):
+    return {"schema_version": 1, "items": [{
+        "platform": "snes", "game_id": 2374,
+        "current_file": {"path": "/rachecker/roms/snes/" + old_ct.name, "archive_member": "", "hash": md5(old_ct.read_bytes())},
+        "candidates": [{"name": "Clock Tower (Japan) (En) (v1.01) (Aeon Genesis)", "expected_hash": md5(SNES_TARGET),
+                        "english": "explicit", "english_detail": "No-Intro language tags (en)",
+                        "patch_url": "https://github.com/RetroAchievements/RAPatches/ct.zip",
+                        "patch_base_hash": md5(SNES_BASE)}]}]}
+
+
+def test_cases_come_from_the_check_and_the_handoff(library):
+    svc, root, rev1, base, old_ct = library
+    server, url = served(svc)
+    headers = {"X-Api-Key": "k"}
+    try:
+        empty = requests.get(url + "/api/v1/repairs", headers=headers, timeout=5).json()
+        assert empty["handoff"] == {"loaded": False}
+        assert [c["current_name"] for c in empty["cases"]] == ["Alien 3 (USA) (Rev 1).zip"], "only the zipped Rev 1"
+        alien = empty["cases"][0]
+        assert alien["state"] == "open" and alien["current_file"] == str(rev1.resolve())
+        assert [c["name"] for c in alien["candidates"]][0] == "Alien 3 (USA)", "the owned USA region first"
+
+        assert requests.post(url + "/api/v1/repairs/handoff", json={"schema_version": 2, "items": []},
+                             headers=headers, timeout=5).status_code == 400
+        too_big = requests.post(url + "/api/v1/repairs/handoff", data=b"{" + b" " * (4 << 20) + b"}",
+                                headers={**headers, "Content-Type": "application/json"}, timeout=10)
+        assert too_big.status_code == 413
+        saved = requests.post(url + "/api/v1/repairs/handoff", json=handoff_for(old_ct), headers=headers, timeout=5)
+        assert saved.json() == {"ok": True, "items": 1, "skipped": 0}
+
+        out = requests.get(url + "/api/v1/repairs", headers=headers, timeout=5)
+        assert "never-return-this-key" not in out.text
+        cases = {c["current_name"]: c for c in out.json()["cases"]}
+        ct = cases["Clock Tower (Japan) (Translated).sfc"]
+        assert ct["current_file"] == str(old_ct.resolve()), "matched by hash, not RAChecker's path"
+        assert ct["title"] == "Clock Tower" and ct["sources"] == ["handoff"] and ct["state"] == "open"
+        [english] = ct["candidates"]
+        assert english["patch_base"]["id"] == str(base), "the clean base is in the library, ready to patch"
+        assert out.json()["handoff"]["loaded"] is True
+
+        assert requests.post(url + "/api/v1/repairs/handoff/clear", json={}, headers=headers, timeout=5).ok
+        assert requests.get(url + "/api/v1/repairs", headers=headers, timeout=5).json()["handoff"] == {"loaded": False}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_requested_replacement_shows_on_its_case(library):
+    svc, root, rev1, base, old_ct = library
+    code, _ = svc.request_replacement("Alien 3", "snes", str(rev1), [md5(USA)])
+    assert code == 200
+    [alien] = svc.repair_cases()["cases"]
+    assert alien["state"] == "requested"
+    assert any(e["kind"] == "wanted" for e in alien["history"]), "the case log is the game's History"
+
+
+def test_without_a_key_only_the_handoff_gives_cases(library):
+    svc, root, rev1, base, old_ct = library
+    svc._ra_key = ""
+    assert svc.repair_cases()["cases"] == [] and svc.repair_cases()["retroachievements"] == "disabled"
+    assert svc.save_repairs_handoff(handoff_for(old_ct))[0] == 200
+    assert [c["current_name"] for c in svc.repair_cases()["cases"]] == ["Clock Tower (Japan) (Translated).sfc"]
+
+
+def test_manual_import_replaces_the_old_file_only_after_the_hash_check(library, tmp_path):
+    svc, root, rev1, base, old_ct = library
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    good = staged / "Alien 3 (USA).sfc"
+    good.write_bytes(USA)
+    refused = svc.adopt(str(good), "snes", replaces=str(rev1))
+    assert not refused.get("ok") and "expected RetroAchievements hash" in refused["reason"] and rev1.exists()
+    outside = svc.adopt(str(good), "snes", expected_retroachievements_hash=md5(USA), replaces=str(good))
+    assert not outside.get("ok") and "cannot be replaced" in outside["reason"]
+    wrong = svc.adopt(str(good), "snes", expected_retroachievements_hash=md5(REV1), replaces=str(rev1))
+    assert not wrong.get("ok") and rev1.exists(), "a wrong file leaves the old one"
+    done = svc.adopt(str(good), "snes", expected_retroachievements_hash=md5(USA), replaces=str(rev1))
+    assert done.get("ok") and done["replaced"]["ok"] is True, done
+    assert not rev1.exists() and (root / "snes" / "Alien 3 (USA).sfc").read_bytes() == USA
+    assert svc.store.history(5, "replaced")
+
+
+def test_a_fetched_or_uploaded_patch_can_replace_the_old_file(library):
+    svc, root, rev1, base, old_ct = library
+    body = {"id": str(base), "library_id": "folder1", "filename": "English.ups",
+            "data": base64.b64encode(ups(SNES_BASE, SNES_TARGET)).decode()}
+    from romarr import rom_patches as rp
+    with pytest.raises(rp.PatchError, match="expected RetroAchievements hash"):
+        svc.patch_game({**body, "replaces": str(old_ct)})
+    with pytest.raises(rp.PatchError, match="cannot be replaced"):
+        svc.patch_game({**body, "expected_retroachievements_hash": md5(SNES_TARGET), "replaces": "relative.sfc"})
+    with pytest.raises(rp.PatchError):
+        svc.patch_game({**body, "expected_retroachievements_hash": "0" * 32, "replaces": str(old_ct)})
+    assert old_ct.exists(), "a patch that misses the hash replaces nothing"
+    result = svc.patch_game({**body, "expected_retroachievements_hash": md5(SNES_TARGET), "replaces": str(old_ct)})
+    assert result["replaced"]["ok"] is True and not old_ct.exists()
+    assert base.read_bytes() == SNES_BASE, "the clean base stays"
+    assert base.with_name("Clock Tower (Japan) [English].sfc").read_bytes() == SNES_TARGET
+
+
+def test_a_confirmed_case_keeps_its_log(library):
+    svc, root, rev1, base, old_ct = library
+    assert svc.save_repairs_handoff(handoff_for(old_ct))[0] == 200
+    body = {"id": str(base), "library_id": "folder1", "filename": "English.ups",
+            "data": base64.b64encode(ups(SNES_BASE, SNES_TARGET)).decode(),
+            "expected_retroachievements_hash": md5(SNES_TARGET), "replaces": str(old_ct)}
+    svc.patch_game(body)
+    svc._library_cache = (svc._library_cache[0] + [Game(
+        str(base.with_name("Clock Tower (Japan) [English].sfc")), "Clock Tower (Japan) [English]", platform="snes",
+        library_id="folder1", source="ROMs", local_path=str(base.with_name("Clock Tower (Japan) [English].sfc")),
+        file_name="Clock Tower (Japan) [English].sfc")], 0, "")
+    ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+    assert ct["state"] == "confirmed" and ct["current_file"] == ""
+    assert [e["kind"] for e in ct["history"]][:1] == ["replaced"], "History recorded under the base's name still shows"
+
+
+def test_the_page_offers_actions_whenever_the_old_file_is_present():
+    from romarr import ui
+    start = ui.JS.index("RENDER.repairs=")
+    page = ui.JS[start:ui.JS.index("let MISSING_VIEW=", start)]
+    live = page[page.index("const live="):page.index(";", page.index("const live="))]
+    assert all(f"'{state}'" in live for state in ("open", "requested", "both-present")), live
+    assert "'confirmed'" not in live and "'missing'" not in live, "no old file, nothing to replace"
+    for endpoint in ("/api/v1/repairs/repair", "/api/v1/manualimport"):
+        assert endpoint in page, endpoint
+    assert page.count("data-repair-act=") == 2, "one repair action, plus the staged file"
+    assert "key:c.key,hash:pick.hash" in page and page.count("replaces:c.current_file") == 1
+
+
+@pytest.mark.parametrize("order", ["sandbox first", "target first"])
+def test_a_file_in_two_libraries_is_repaired_where_its_platform_imports_go(tmp_path, monkeypatch, order):
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "k",
+                  "ROMARR_RETROACHIEVEMENTS_API_KEY": "never-return-this-key"})
+    libraries, rows = [], []
+    for name, platforms, default in (("Sandbox", [], True), ("RomM copy", ["snes"], False)):
+        root = tmp_path / name / "snes"
+        root.mkdir(parents=True)
+        rev1 = root / "Alien 3 (USA) (Rev 1).zip"
+        with zipfile.ZipFile(rev1, "w") as bundle:
+            bundle.writestr("Alien 3 (USA) (Rev 1).sfc", REV1)
+        cfg = {"id": name.lower().replace(" ", "-"), "name": name, "type": "folder", "path": str(root.parent),
+               "platforms": platforms, "is_default": default, "enable": True}
+        libraries.append((cfg, FolderLibrary(FolderConfig(root=str(root.parent)))))
+        rows.append(Game(str(rev1), rev1.stem, platform="snes", library_id=cfg["id"], source=name,
+                         local_path=str(rev1), file_name=rev1.name))
+    if order == "target first":
+        libraries.reverse()
+        rows.reverse()
+    svc.game_libraries = libraries
+    svc._library_cache = (rows, 0, "")
+    monkeypatch.setattr(ra.Catalogue, "check", lambda _s, p, k, d: (
+        {"status": "available", "game_id": 273, "achievements": 30} if d == md5(USA) else {"status": "no_match"}))
+    monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: {
+        "status": "available", "games": [{"game_id": 273, "title": "Alien 3"}]})
+    monkeypatch.setattr(ra.Catalogue, "releases", lambda _s, p, k, gid: {
+        "status": "available", "game_id": gid, "title": "Alien 3", "releases": [release("Alien 3 (USA)", USA)]})
+    target = tmp_path / "RomM copy" / "snes" / "Alien 3 (USA) (Rev 1).zip"
+    sandbox = tmp_path / "Sandbox" / "snes" / "Alien 3 (USA) (Rev 1).zip"
+    [case] = svc.repair_cases()["cases"]
+    assert case["current_file"] == str(target.resolve()), "the copy where SNES imports go"
+    assert case["also_at"] == [str(sandbox.resolve())]
+    staged = tmp_path / "Alien 3 (USA).sfc"
+    staged.write_bytes(USA)
+    done = svc.adopt(str(staged), "snes", expected_retroachievements_hash=md5(USA), replaces=case["current_file"])
+    assert done.get("ok") and done["replaced"]["ok"], done
+    assert not target.exists() and sandbox.exists(), "only the target copy is retired"
+    imported = tmp_path / "RomM copy" / "snes" / "Alien 3 (USA).sfc"
+    cfg = next(c for c, _ in svc.game_libraries if c["id"] == "romm-copy")
+    svc._library_cache = ([r for r in rows if r.library_id != "romm-copy"] + [Game(
+        str(imported), imported.stem, platform="snes", library_id=cfg["id"], source=cfg["name"],
+        local_path=str(imported), file_name=imported.name)], 0, "")
+    assert svc.repair_cases()["cases"] == [], "the sandbox copy never becomes a case once the target copy is fixed"
+    assert svc.save_repairs_handoff({"schema_version": 1, "items": [{
+        "platform": "snes", "game_id": 273,
+        "current_file": {"path": "/rachecker/Alien 3 (USA) (Rev 1).zip", "archive_member": "", "hash": md5(REV1)},
+        "candidates": [{"name": "Alien 3 (USA)", "expected_hash": md5(USA), "english": "inferred",
+                        "english_detail": "inferred from the release region"}]}]})[0] == 200
+    [after] = svc.repair_cases()["cases"]
+    assert after["current_file"] == "", "the sandbox copy never stands in for the retired target copy"
+    assert after["state"] == "confirmed", "judged in the target library: old file gone, supported copy in"
+    assert after["also_at"] == [str(sandbox.resolve())]

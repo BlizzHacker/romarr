@@ -2058,6 +2058,7 @@ NAV = [
     ]),
     ('Wanted', [
         ('missing', 'Missing', 'missing'),
+        ('repairs', 'Repairs', None),
         ('lists', 'Lists', None),
         ('calendar', 'Calendar', None),
         ('collections', 'Collections', None),
@@ -2137,7 +2138,13 @@ _DOWNLOAD_ONLY_NAV_GROUPS = frozenset({"Wanted"})
 _DOWNLOAD_ONLY_NAV_PAGES = frozenset({"queue", "blocklist", "indexers", "clients", "cloud"})
 
 
-def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False) -> str:
+#: Pages that RetroAchievements compatibility shows; hidden, not dropped, so
+#: turning it on in Media Management shows them without a reload.
+_RETROACHIEVEMENTS_NAV_PAGES = frozenset({"repairs"})
+
+
+def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False,
+              retroachievements: bool = False) -> str:
     """Render native category disclosures, subgroups, and canonical route links."""
     out = []
     for group, raw_items in NAV:
@@ -2187,8 +2194,10 @@ def _nav_html(*, downloads_enabled: bool = True, local_ios: bool = False) -> str
                         f'{escape(title)}</div>'
                     )
             badge = f'<b class="ct" data-ct="{count}"></b>' if count else ""
+            hidden = (' hidden' if page in _RETROACHIEVEMENTS_NAV_PAGES and not retroachievements
+                      else '')
             out.append(
-                f'<a id="nav-{page}" class="nav" href="#{page}" data-page="{page}">'
+                f'<a id="nav-{page}" class="nav" href="#{page}" data-page="{page}"{hidden}>'
                 f'<span class="lbl">{escape(label)}</span>{badge}</a>'
             )
         if subgroup_open:
@@ -2749,7 +2758,7 @@ function go(pageSpec){
   location.hash=pageSpec;
   sidebarSyncNav(page==='game'?'library':page);
   const titles={soundtracks:'Soundtracks',switch:'Switch Updates & DLC',library:'Games',game:'Game',add:'Add New Game',search:'Interactive Search',
-    missing:'Wanted — Missing',lists:'Import Lists',stats:'Statistics',
+    missing:'Wanted — Missing',repairs:'Wanted — Repairs',lists:'Import Lists',stats:'Statistics',
     discover:'Discover',capabilities:'Everything ROMarr Can Do',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',targets:'Send to devices',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
@@ -5278,6 +5287,113 @@ function wireGameManual(d,current){
   });
 }
 
+// Fills an expected-hash field from RetroAchievements' supported releases.
+// Picking a release only fills the field: ROMarr still hashes the file
+// itself before writing, so a stale or wrong list cannot admit other bytes.
+// Release names come from RetroAchievements, so they are set as text only.
+// options.fetch(release, say) downloads and applies a release's listed patch;
+// options.patchNote explains that a patch-made release needs an already patched file.
+async function raChooseRelease(box,input,platform,findGames,options={}){
+  const message=document.createElement('span');
+  message.className='help';
+  message.setAttribute('role','status');
+  box.replaceChildren(message);
+  const problem=status=>({
+    disabled:'RetroAchievements is not configured.',
+    unsupported:'ROMarr cannot list releases for this platform.',
+    invalid:'Enter a RetroAchievements game link or ID.',
+    busy:'RetroAchievements is busy. Try again in a moment.',
+    no_match:'No RetroAchievements set with achievements matched.'
+  })[status]||'RetroAchievements could not be reached right now.';
+  const showReleases=async game=>{
+    message.textContent='Listing supported releases…';
+    const q=new URLSearchParams({platform,game:String(game)});
+    const got=await j('/api/v1/retroachievements/releases?'+q).catch(()=>null);
+    if(!box.isConnected)return;
+    if(got?.status!=='available'||!Array.isArray(got.releases)){message.textContent=problem(got?.status);return;}
+    const pick=document.createElement('select');
+    pick.setAttribute('aria-label','Supported RetroAchievements release');
+    pick.add(new Option('Choose a supported release',''));
+    for(const release of got.releases){
+      const tag=(release.english==='explicit'?' — English':release.english==='region'?' — English region':'')
+        +(release.patch_url?' · patch':'');
+      pick.add(new Option(release.name+tag,release.hash));
+    }
+    const set=document.createElement('a');
+    set.href='https://retroachievements.org/game/'+Number(got.game_id);
+    set.target='_blank';
+    set.rel='noopener noreferrer';
+    set.textContent=String(got.title||'Set')+' ↗';
+    const patch=document.createElement('a');
+    patch.target='_blank';
+    patch.rel='noopener noreferrer';
+    patch.hidden=true;
+    const action=document.createElement('span');
+    pick.onchange=()=>{
+      action.replaceChildren();
+      const release=got.releases.find(r=>r.hash===pick.value);
+      input.value=release?release.hash:'';
+      let host='';
+      try{host=release?.patch_url?new URL(release.patch_url).host:'';}catch(_){host='';}
+      patch.hidden=!host;
+      if(host){
+        patch.href=release.patch_url;
+        patch.textContent='Patch on '+host+' ↗';
+        if(options.fetch){
+          const go=document.createElement('button');
+          go.type='button';
+          go.className='btn';
+          go.textContent='Download and Apply This Patch';
+          go.onclick=async()=>{
+            if(!confirm('Download the patch for '+release.name+' from '+host+' and save a patched copy?\n\n'
+              +'ROMarr saves it only if the result has RetroAchievements hash '+release.hash+'. The original is unchanged.'))return;
+            go.disabled=true;
+            try{await options.fetch(release,text=>{message.textContent=text;});}
+            finally{if(go.isConnected)go.disabled=false;}
+          };
+          action.replaceChildren(go);
+        }else if(options.patchNote){
+          const note=document.createElement('span');
+          note.className='help';
+          note.textContent='This release is made with a patch, so it only matches a file that is already patched. '
+            +'To patch the original, import it, then use Apply a translation or hack on its game page.';
+          action.replaceChildren(note);
+        }
+      }
+    };
+    message.textContent=(got.releases.length?'':'No supported release meets your criteria.')
+      +(got.hidden?' '+got.hidden+' hidden by your RetroAchievements criteria in Media Management.':'');
+    box.replaceChildren(pick,set,patch,action,message);
+  };
+  const askForLink=()=>{
+    const link=document.createElement('input');
+    link.placeholder='RetroAchievements game link or ID';
+    link.setAttribute('aria-label','RetroAchievements game link or ID');
+    const go=document.createElement('button');
+    go.type='button';
+    go.className='btn ghost';
+    go.textContent='List Releases';
+    go.onclick=()=>link.value.trim()?showReleases(link.value.trim()):(message.textContent=problem('invalid'));
+    box.replaceChildren(link,go,message);
+  };
+  message.textContent='Looking up the RetroAchievements set…';
+  const found=await findGames().catch(()=>null);
+  if(!box.isConnected)return;
+  const games=found?.status==='available'&&Array.isArray(found.games)?found.games:[];
+  if(games.length===1)return showReleases(games[0].game_id);
+  if(games.length>1){
+    const which=document.createElement('select');
+    which.setAttribute('aria-label','RetroAchievements set');
+    which.add(new Option('Choose the RetroAchievements set',''));
+    for(const game of games)which.add(new Option(game.title+' (#'+game.game_id+')',String(game.game_id)));
+    which.onchange=()=>{if(which.value)showReleases(which.value);};
+    box.replaceChildren(which,message);
+    message.textContent='Several sets share this title.';
+    return;
+  }
+  askForLink();
+  message.textContent=found&&found.status!=='no_match'?problem(found.status):'No set matched by title. Paste the game page link.';
+}
 function gamePatchCard(d){
   if(!d.patchable)return '';
   const variants=d.patch_variants||[];
@@ -5301,6 +5417,12 @@ function gamePatchCard(d){
           <label for="game-patch-sha">Expected base SHA-256 (required for IPS)</label>
           <input id="game-patch-sha" maxlength="64" pattern="[a-fA-F0-9]{64}" placeholder="64 hex characters">
         </div>
+        ${d.patch_retroachievements_hash?`<div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-ra">Expected RetroAchievements hash (optional)</label>
+          <input id="game-patch-ra" maxlength="32" pattern="[a-fA-F0-9]{32}" placeholder="32 hex characters">
+          ${d.retroachievements_check?'<button type="button" class="btn ghost" id="game-patch-ra-pick">Choose from RetroAchievements</button>':''}
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap" id="game-patch-ra-list"></div>`:''}
         <button type="submit" class="btn ghost">Apply patch</button>
         <p id="game-patch-result" class="help" role="status"></p>
       </form>
@@ -5309,6 +5431,29 @@ function gamePatchCard(d){
 function wireGamePatches(d,current){
   const form=$('#game-patch-form');
   if(!form)return;
+  const raPick=$('#game-patch-ra-pick');
+  if(raPick)raPick.onclick=()=>raChooseRelease($('#game-patch-ra-list'),$('#game-patch-ra'),d.platform,async()=>{
+    // The exact current file names its set; fall back to the title.
+    const it=d.item||{};
+    const q=new URLSearchParams({platform:d.platform,id:String(it.id||''),source:d.source||'',library_id:d.library_id||''});
+    const exact=await j('/api/v1/game/retroachievements?'+q).catch(()=>null);
+    if(exact?.status==='available'&&Number.isSafeInteger(exact.game_id))
+      return {status:'available',games:[{game_id:exact.game_id,title:''}]};
+    return j('/api/v1/retroachievements/releases?'+new URLSearchParams({platform:d.platform,name:it.name||''}));
+  },{fetch:async(release,say)=>{
+    say('Downloading and applying the patch…');
+    const body={id:d.rom_id,library_id:d.library_id,source:d.source,
+      expected_retroachievements_hash:release.hash,fetch:true};
+    const result=await j('/api/v1/game/patch',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify(body)}).catch(()=>null);
+    if(!current())return;
+    if(!result?.ok){say(result?.error||'The patch could not be fetched or applied.');return;}
+    const row=document.createElement('p');
+    row.textContent='Created '+result.variant.filename;
+    $('#game-patch-variants').prepend(row);
+    say(result.warning||'Saved '+result.variant.filename+'. It matches RetroAchievements hash '
+      +result.variant.retroachievements_hash+'. The original is unchanged.');
+  }});
   form.onsubmit=async e=>{
     e.preventDefault();
     const file=$('#game-patch-file').files?.[0];
@@ -5325,6 +5470,8 @@ function wireGamePatches(d,current){
     status.textContent='Checking and applying the patch…';
     try{
       const body={id:d.rom_id,library_id:d.library_id,source:d.source,filename,base_sha256:sha};
+      const expectedRa=$('#game-patch-ra')?.value.trim()||'';
+      if(expectedRa)body.expected_retroachievements_hash=expectedRa;
       if(file){
         body.data=await new Promise((resolve,reject)=>{
           const reader=new FileReader();
@@ -5341,7 +5488,9 @@ function wireGamePatches(d,current){
       const row=document.createElement('p');
       row.textContent='Created '+result.variant.filename;
       $('#game-patch-variants').prepend(row);
-      status.textContent=result.warning||'Patched variant saved. The original is unchanged.';
+      const raHash=result.variant.retroachievements_hash;
+      const raNote=raHash?(body.expected_retroachievements_hash?' It matches the expected RetroAchievements hash.':' RetroAchievements hash: '+raHash+'.'):'';
+      status.textContent=result.warning||'Patched variant saved. The original is unchanged.'+raNote;
       form.reset();
     }catch(_){if(current())status.textContent='Patch result could not be read.';}
     finally{if(current())controls.forEach(control=>control.disabled=false);}
@@ -5693,6 +5842,148 @@ async function gameJournal(d,current){
     reader.readAsDataURL(file);
   };
 }
+// Repairs: library files RetroAchievements does not support, each with the
+// supported releases that would replace it (docs/RETROACHIEVEMENTS.md).
+// What a repair is doing now, in words, from its case's newest History event.
+const REPAIR_STEP={wanted:'Requested; searching for the release',grabbed:'Downloading',patched:'Patched the clean base',
+  imported:'Imported',replaced:'Replaced the old file',cleaned:'Tidied RomM',failed:'Not repaired yet',ignored:'Skipped'};
+function repairStatus(c){
+  const e=(c.history||[])[0];
+  if(!e)return '';
+  let text=REPAIR_STEP[e.kind]||e.kind;
+  if(e.kind==='grabbed'&&e.release)text+=' '+e.release;
+  if((e.kind==='failed'||e.kind==='ignored')&&e.detail)text+=': '+e.detail;
+  return `${esc(text)} <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span>`;
+}
+let REPAIR_WATCH=null;
+RENDER.repairs=async()=>{
+  const version=pageVersion;
+  $('#page').innerHTML='<div class="empty">Checking the library for repairs&hellip;</div>';
+  const d=await j('/api/v1/repairs').catch(()=>null);
+  if(version!==pageVersion||activePage!=='repairs')return;
+  if(d&&d.enabled===false){
+    $('#page').innerHTML='<div class="card"><h3>Repairs</h3><p class="help">Repairs lists the library files RetroAchievements does not support, with the supported releases that would replace them. Turn on <b>RetroAchievements compatibility</b> under <a href="#media">Settings &rarr; Media Management</a> to use it.</p></div>';
+    return;
+  }
+  if(!d||!Array.isArray(d.cases)){$('#page').innerHTML='<div class="empty">Repairs could not be loaded. Try again.</div>';return;}
+  const STATE={open:'Open',requested:'Requested','both-present':'A supported copy is already in the library',confirmed:'Confirmed',missing:'Not in this library'};
+  const ENGLISH={explicit:'English (tagged)',region:'English (region)'};
+  const h=d.handoff||{};
+  const handoff=h.loaded?`RAChecker handoff: ${esc(fmt(h.items))} file(s)${h.skipped?`, ${esc(fmt(h.skipped))} skipped`:''}, saved ${esc(fmtDate(h.saved_at))}.`
+    :(h.error?esc(h.error):'');
+  const s=d.summary||{};
+  const ra=d.retroachievements==='available'
+    ?`${esc(fmt(s.files||0))} file(s) checked${s.deferred?`; ${esc(fmt(s.deferred))} more on the next visit`:''}.`
+    :'RetroAchievements is not configured on the server, so only a saved handoff gives cases.';
+  const card=(c,i)=>{
+    // Any state with the old file still present can be acted on.
+    const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
+    const picks=c.candidates.map((x,k)=>`<label class="repair-candidate" style="display:block;margin:3px 0">
+        <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
+        ${esc(x.name)} <span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
+        ${x.patch_url?`<span class="pill" title="${esc(x.patch_url)}">Patch</span>`:''}
+        ${x.patch_base?'<span class="pill queued" title="The clean base is in the library">Base in library</span>'
+          :(x.patch_url&&(x.bases||[]).length?`<span class="pill" title="${esc('Downloads '+x.bases.map(b=>b.name||b.hash).join(' or ')+', then applies the patch')}">Built from the clean base</span>`:'')}
+        <code style="color:var(--dim)">${esc(x.hash)}</code></label>`).join('');
+    const log=(c.history||[]).map(e=>`<li><b>${esc(e.kind)}</b> <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span> ${esc(e.detail)}</li>`).join('');
+    return `<div class="card repair-case" data-repair="${i}" data-key="${esc(c.key)}" style="margin-bottom:12px">
+      <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(c.title||c.current_name)}</b>
+        <span class="pill repair-state${c.state==='confirmed'?'':' queued'}">${esc(STATE[c.state]||c.state)}</span>
+        <span class="help" style="margin:0">${esc(c.platform)} · ${esc((c.sources||[]).join(' + '))}</span></div>
+      <p class="help">Current file: <code>${esc(c.current_file||c.current_name)}</code> · RetroAchievements hash <code>${esc(c.current_hash)}</code></p>
+      <p class="help repair-status" role="status" aria-live="polite">${live?repairStatus(c):''}</p>
+      ${(c.also_at||[]).length?`<p class="help">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
+      ${picks||'<p class="help">Your release criteria hide every supported release for this file.</p>'}
+      ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
+      ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button class="btn" data-repair-act="repair">Repair With This Release</button>
+        <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
+        <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
+        <p class="help repair-result" role="status"></p>`:''}
+      ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
+  };
+  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <span class="help" style="margin:0">${ra} ${handoff}</span></div>
+    ${d.library_reading?'<p class="panel-note">ROMarr is still reading the library, so some cases may be missing. Reopen Repairs in a minute.</p>':''}
+    <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add Cases from a RAChecker Report (Optional)</summary>
+      <p class="help">ROMarr finds cases by itself. A RAChecker handoff JSON can add files it reports, matched to the library by RetroAchievements hash.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+      <label class="btn ghost" style="cursor:pointer">Import a RAChecker Handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
+      ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the Handoff</button>':''}</div></details>
+    ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
+  const send=async(url,body)=>{
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const data=await r.json().catch(()=>({}));
+    return {ok:r.ok&&data.ok!==false,message:data.error||data.reason||data.message||(data.replaced&&data.replaced.detail)||''};
+  };
+  $('#repair-handoff').onchange=async ev=>{
+    const file=ev.target.files&&ev.target.files[0];
+    if(!file)return;
+    let body;
+    try{body=JSON.parse(await file.text());}catch(_){toast('That file is not JSON.');return;}
+    const r=await send('/api/v1/repairs/handoff',body);
+    toast(r.ok?'Handoff saved.':(r.message||'The handoff was refused.'));
+    if(r.ok)go('repairs');
+  };
+  const clear=$('#repair-handoff-clear');
+  if(clear)clear.onclick=async()=>{await send('/api/v1/repairs/handoff/clear',{});go('repairs');};
+  $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
+    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
+    const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
+    const out=box.querySelector('.repair-result');
+    let r;
+    btn.disabled=true;out.textContent='Working…';
+    try{
+      if(btn.dataset.repairAct==='repair'){
+        r=await send('/api/v1/repairs/repair',{key:c.key,hash:pick.hash});
+      }else{
+        const path=box.querySelector('.repair-staged').value.trim();
+        if(!path){r={ok:false,message:'Enter the path of the staged file.'};}
+        else r=await send('/api/v1/manualimport',{path,platform:c.platform,
+          expected_retroachievements_hash:pick.hash,replaces:c.current_file});
+      }
+    }catch(_){r={ok:false,message:'The request failed. Try again.'};}
+    finally{btn.disabled=false;}
+    out.textContent=r.ok?(r.message||'Done.'):(r.message||'Refused.');
+    if(r.ok){
+      const pill=box.querySelector('.repair-state');
+      if(pill)pill.textContent=STATE.requested;
+      watch();
+    }
+  });
+  // While a repair runs, check every few seconds and update each card in
+  // place: a finished one says so and leaves the list, no reload needed, and
+  // a choice or path being typed elsewhere on the page is kept.
+  function watch(){
+    if(REPAIR_WATCH)return;
+    let rounds=0;
+    REPAIR_WATCH=setInterval(async()=>{
+      if(activePage!=='repairs'||version!==pageVersion||++rounds>225){clearInterval(REPAIR_WATCH);REPAIR_WATCH=null;return;}
+      const now=await j('/api/v1/repairs').catch(()=>null);
+      if(!now||!Array.isArray(now.cases))return;
+      const byKey=new Map(now.cases.map(x=>[x.key,x]));
+      let busy=false;
+      document.querySelectorAll('.repair-case[data-key]').forEach(card=>{
+        if(card.dataset.done)return;
+        const c=byKey.get(card.dataset.key), status=card.querySelector('.repair-status');
+        if(!c||c.state==='confirmed'){
+          card.dataset.done='1';
+          if(status)status.innerHTML='<b>Repaired.</b> The supported release is in the library and the old file is gone.';
+          card.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+          setTimeout(()=>card.remove(),8000);
+          return;
+        }
+        if(status)status.innerHTML=repairStatus(c);
+        const pill=card.querySelector('.repair-state');
+        if(pill)pill.textContent=STATE[c.state]||c.state;
+        if(c.state==='requested')busy=true;
+      });
+      if(!busy){clearInterval(REPAIR_WATCH);REPAIR_WATCH=null;}
+    },8000);
+  }
+  if(d.cases.some(c=>c.state==='requested'))watch();
+};
 let MISSING_VIEW='all';
 RENDER.missing=async()=>{
   const version=pageVersion;
@@ -11711,6 +12002,10 @@ async function editItem(kind, item, afterSave){
 }
 
 /* ---------------- settings ---------------- */
+function syncRetroNav(){
+  const link=document.getElementById('nav-repairs');
+  if(link) link.hidden=!SETTINGS.retroachievements_compatibility;
+}
 function settingsPage(title, help, body, after){
   $('#page').innerHTML=`<div class="card"><h3>${title}</h3>
     <p class="help">${help}</p>${body}
@@ -11740,6 +12035,7 @@ function settingsPage(title, help, body, after){
     if(saved.error){toast(saved.error);return;}
     const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
     SETTINGS=saved;
+    syncRetroNav();
     if(relang) await loadI18n();
     toast(t('Saved'));
   };
@@ -11821,6 +12117,16 @@ RENDER.media=()=>settingsPage('Media Management',
      +'&lt;root&gt;/&lt;platform&gt;/&lt;rom&gt;; Structure B adds a roms/ level. '
      +'Per-library overrides live on the Libraries page.')
   +chk('import_require_verified','Refuse cartridge downloads that do not verify against a loaded DAT for their platform',SETTINGS.import_require_verified)
+  +chk('retroachievements_compatibility','RetroAchievements compatibility',SETTINGS.retroachievements_compatibility)
+  +'<p class="help">Imports only releases RetroAchievements supports on cartridge platforms, lists unsupported library files under Wanted &rarr; Repairs, and keeps revision advice from trading a supported release away. Needs the server&rsquo;s RetroAchievements Web API key.</p>'
+  +'<details class="ra-criteria"><summary>Release Preferences</summary>'
+  +chk('retroachievements_other_languages','RetroAchievements releases: offer other languages after English ones',SETTINGS.retroachievements_other_languages)
+  +sel('retroachievements_prefer','RetroAchievements releases: among English releases',
+     [['retail','Prefer a retail release, then a patched one'],['patch','Prefer a patched release, then a retail one']],
+     SETTINGS.retroachievements_prefer||'retail',
+     'Applies wherever ROMarr lists the releases a RetroAchievements set supports. The hash check before writing is unchanged.')
+  +chk('retroachievements_tagged_releases','RetroAchievements releases: include MSU-1, hack and subset releases',SETTINGS.retroachievements_tagged_releases)
+  +'</details>'
   +chk('rename_on_import','Use DAT names for verified single-file imports (disc-set filenames stay intact)',SETTINGS.rename_on_import)
   +chk('prefer_hardlinks','Prefer hardlinks; copy when unavailable (unchanged files only)',SETTINGS.prefer_hardlinks)
   +`<p class="dim">Hardlinks share file contents with the download. Editing either file changes both. Archive members are extracted normally. Shared library read permissions are required; ROMarr never changes source permissions.</p>`
@@ -16181,20 +16487,29 @@ RENDER.manualimport=async()=>{
   async function adopt(row, force){
     const btn=row.querySelector('.mi-go');
     const st=row.querySelector('.mi-st');
+    const raInput=row.querySelector('.mi-ra');
+    const expectedRa=raInput?raInput.value.trim():'';
+    if(expectedRa&&!/^[a-f0-9]{32}$/i.test(expectedRa)){
+      st.textContent='Enter a 32-character RetroAchievements hash, or leave it empty.'; return;
+    }
     btn.disabled=true; st.textContent='Importing…';
+    const req={path:row.dataset.path,
+      platform:row.querySelector('.mi-pf').value, force:!!force};
+    if(expectedRa)req.expected_retroachievements_hash=expectedRa;
     const d=await j('/api/v1/manualimport',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({path:row.dataset.path,
-        platform:row.querySelector('.mi-pf').value, force:!!force})})
+      body:JSON.stringify(req)})
       .catch(()=>({ok:false,refused:[{reason:'request failed'}]}));
 
     if(d.ok){
       const one=d.imported[0]||{};
       st.innerHTML=(one.forced
         ? '<span style="color:var(--warn)">imported (forced)</span>'
-        : '<span style="color:var(--ok)">imported</span>')+headerPill(d);
+        : '<span style="color:var(--ok)">imported</span>')+headerPill(d)
+        +(one.retroachievements_hash?'<br>RetroAchievements hash matched':'');
       btn.remove();
       row.querySelector('.mi-pf').disabled=true;
+      if(raInput)raInput.disabled=true;
       return;
     }
     const bad=(d.refused||[])[0]||{};
@@ -16301,6 +16616,12 @@ RENDER.manualimport=async()=>{
            +'<td class="help" style="margin:0">'+esc(x.reason)+'</td>'
            +'<td>'+(x.hollow?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="'+esc(x.hollow)+'">EMPTY FILE</span><br>':'')+verdict(x.verdict)+headerPill(x)+'</td>'
            +'<td><button class="btn mi-go">Import</button>'
+           +(x.retroachievements_hash_check
+             ?'<div><input class="mi-ra" aria-label="Expected RetroAchievements hash (optional)" '
+              +'maxlength="32" pattern="[a-fA-F0-9]{32}" placeholder="RetroAchievements hash (optional)">'
+              +(d.retroachievements_releases?' <button type="button" class="btn ghost mi-ra-pick">Choose</button>'
+                +'<div class="row mi-ra-list" style="gap:8px;flex-wrap:wrap"></div>':'')+'</div>'
+             :'')
            +((x.patch_sidecars||[]).length
              ?'<div><select class="mi-sidecar" aria-label="Matching patch">'
               +x.patch_sidecars.map(name=>'<option value="'+esc(name)+'">'+esc(name)+'</option>').join('')
@@ -16324,6 +16645,10 @@ RENDER.manualimport=async()=>{
       };
       const patch=row.querySelector('.mi-patch');
       if(patch)patch.onclick=()=>patchImport(row);
+      const raPick=row.querySelector('.mi-ra-pick');
+      if(raPick)raPick.onclick=()=>raChooseRelease(row.querySelector('.mi-ra-list'),row.querySelector('.mi-ra'),
+        row.querySelector('.mi-pf').value,()=>j('/api/v1/retroachievements/releases?'+new URLSearchParams({
+          platform:row.querySelector('.mi-pf').value,name:row.querySelector('td').textContent})),{patchNote:true});
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{
@@ -16832,7 +17157,7 @@ RENDER.health=async()=>{
       +(s.duplicate_reclaimable_bytes?'<p class="help health-result">Possible duplicate savings: ~'+esc(fmtBytes(s.duplicate_reclaimable_bytes))+'.</p>':'')
       +scannedMeta()+compressionPanel+broken+duplicates+empty+root;
   });
-  bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions','Revision Scan Failed',(out,u)=>{
+  bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions?retroachievements=1','Revision Scan Failed',(out,u)=>{
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
         ||!Number.isInteger(u.upgradeable_count)||u.upgradeable_count<0
         ||u.upgradeable_count>u.scanned||!Array.isArray(u.opportunities)
@@ -16845,12 +17170,16 @@ RENDER.health=async()=>{
     }
     const shown=u.opportunities.slice(0,25);
     const tierLabel=tier=>{const value=String(tier||'');return t(value?value[0].toUpperCase()+value.slice(1):'Unknown');};
-    const rows=shown.map(o=>`<li><div class="health-revision-game"><b>${esc(o.title)}</b><span>${esc(o.platform||'-')}</span></div><span class="health-revision-transition"><span class="pill queued">${esc(tierLabel(o.current_tier))}</span> → <span class="pill">${esc(t('Retail'))}</span></span></li>`).join('');
+    const rows=shown.map(o=>o.target_release
+      ?`<li><div class="health-revision-game"><b>${esc(o.title)}</b><span>${esc(o.platform||'-')}</span></div><span class="health-revision-transition"><span class="pill queued">${esc(o.current_revision||tierLabel(o.current_tier))}</span> → <span class="pill" title="${esc(t('Supported by RetroAchievements'))}">${esc(o.target_release)}</span></span></li>`
+      :`<li><div class="health-revision-game"><b>${esc(o.title)}</b><span>${esc(o.platform||'-')}</span></div><span class="health-revision-transition"><span class="pill queued">${esc(tierLabel(o.current_tier))}</span> → <span class="pill">${esc(t('Retail'))}</span></span></li>`).join('');
+    const ra=u.retroachievements&&u.retroachievements.status==='available'&&Number.isInteger(u.retroachievements_checked)
+      ?`<p class="help">${esc(t('RetroAchievements: {checked} files checked, {supported} supported.').replace('{checked}',()=>fmt(u.retroachievements_checked)).replace('{supported}',()=>fmt(u.retroachievements_supported||0)))}${u.retroachievements.deferred?' '+esc(t('Scan again for the rest.')):''}</p>`:'';
     const limit=u.upgradeable_count>shown.length?`<p class="help">${esc(t('Showing {shown} of {total} candidates.').replace('{shown}',()=>fmt(shown.length)).replace('{total}',()=>fmt(u.upgradeable_count)))}</p>`:'';
     out.innerHTML=`<div class="status-metrics revision-summary">
       <div><b>${esc(fmt(u.scanned))}</b><span>${esc(t('Games Checked'))}</span></div>
       <div><b${u.upgradeable_count>0?' style="color:var(--warn)"':''}>${esc(fmt(u.upgradeable_count))}</b><span>${esc(t('Potential Upgrades'))}</span></div>
-    </div>${scannedMeta()}${rows?`<ul class="health-revision-list">${rows}</ul>${limit}`:'<p class="help health-result">'+esc(t('No non-retail releases found in the scanned games.'))+'</p>'}`;
+    </div>${scannedMeta()}${ra}${rows?`<ul class="health-revision-list">${rows}</ul>${limit}`:'<p class="help health-result">'+esc(t(ra?'No upgrades found in the scanned games.':'No non-retail releases found in the scanned games.'))+'</p>'}`;
   });
   bindFixes();sync();
   const pending=state.pending;
@@ -20642,7 +20971,7 @@ JS += _SEND_TO_JS
 
 
 def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
-         download_plugin_required: bool = False) -> str:
+         download_plugin_required: bool = False, retroachievements: bool = False) -> str:
     """Render the shared web, desktop and mobile interface."""
     # Installers mark their own backend so packaged guidance is explicit.
     update_method = ""
@@ -20666,7 +20995,7 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
 <input id="sidebar-native-toggle" type="checkbox" aria-label="Toggle navigation" aria-controls="rail">
 <nav id="rail" aria-label="Main navigation"><div id="brand">{BRAND_ICON_SVG}ROM<span>arr</span></div>
 <button id="sidebar-close" type="button" aria-label="Close navigation">×</button>
-<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled, local_ios=app_store_mode and not downloads_enabled and not download_plugin_required)}</div>
+<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled, local_ios=app_store_mode and not downloads_enabled and not download_plugin_required, retroachievements=retroachievements)}</div>
 {_theme_control_html()}</nav>
 <div id="sidebar-scrim" hidden></div>
 <label id="sidebar-native-scrim" for="sidebar-native-toggle" aria-hidden="true"></label>

@@ -1,0 +1,113 @@
+"""Exercise the Repairs page and the RetroAchievements compatibility switch in a browser."""
+import json
+from urllib.parse import urlsplit
+
+import pytest
+
+from romarr import ui
+
+CASE = {
+    "key": "snes:case", "title": "Final Fantasy Tactics Advance", "platform": "gba", "state": "open",
+    "current_file": "/romm/library/roms/gba/Final Fantasy Tactics Advance (USA, Australia) (Rev 1).gba",
+    "current_name": "Final Fantasy Tactics Advance (USA, Australia) (Rev 1).gba",
+    "current_hash": "0123456789abcdef0123456789abcdef", "sources": ["romarr"], "history": [],
+    "candidates": [{"name": "Final Fantasy Tactics Advance (Europe) (En,Fr,De,Es,It).gba",
+                    "hash": "fedcba9876543210fedcba9876543210", "english": "explicit",
+                    "patch_url": "", "bases": []}],
+}
+
+
+def _serve(page, *, enabled=True, cases=(CASE,), config=None, posts=None):
+    state = {"cases": [dict(c) for c in cases], "config": dict(config or {})}
+
+    def fixture(route):
+        request, path = route.request, urlsplit(route.request.url).path
+        if path == "/":
+            return route.fulfill(content_type="text/html", body=ui.page(retroachievements=enabled))
+        if path == "/api/platforms":
+            return route.fulfill(json=[])
+        if path == "/api/v1/repairs":
+            body = ({"enabled": False, "cases": []} if not enabled else
+                    {"enabled": True, "cases": state["cases"], "retroachievements": "available",
+                     "summary": {"files": 1}, "handoff": {}})
+            return route.fulfill(json=body)
+        if path == "/api/v1/repairs/repair" and request.method == "POST":
+            if posts is not None:
+                posts.append(json.loads(request.post_data))
+            state["cases"] = [{**c, "state": "requested",
+                               "history": [{"kind": "wanted", "at": "2026-12-28T12:00:00Z", "detail": ""}]}
+                              for c in state["cases"]]
+            return route.fulfill(json={"ok": True, "message": "Searching for the release."})
+        if path == "/api/v1/config":
+            if request.method == "PUT":
+                state["config"].update(json.loads(request.post_data))
+            return route.fulfill(json=state["config"])
+        if path.startswith("/api/"):
+            return route.fulfill(json={})
+        return route.abort()
+
+    page.route("**/*", fixture)
+    return state
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (390, 844), (844, 390), (320, 640)])
+def test_repairs_page_fits_and_keeps_its_actions(managed_chromium, width, height):
+    pw, browser = managed_chromium
+    page = browser.new_page(viewport={"width": width, "height": height})
+    _serve(page)
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card).to_have_count(1)
+    for name in ("Repair With This Release", "Import the Staged File"):
+        button = card.get_by_role("button", name=name, exact=True)
+        pw.expect(button).to_be_visible()
+        box = button.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (name, width, box)
+    overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert overflow <= 1, f"the page scrolls sideways by {overflow}px at {width}px"
+
+
+def test_a_repair_finishes_without_a_reload(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    posts = []
+    state = _serve(page, posts=posts)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(card.locator(".repair-result")).to_have_text("Searching for the release.")
+    assert posts == [{"key": "snes:case", "hash": "fedcba9876543210fedcba9876543210"}]
+    page.clock.run_for(8_500)
+    pw.expect(card.locator(".repair-status")).to_contain_text("Requested; searching for the release")
+    state["cases"] = []  # the replacement landed: the case is gone from the list
+    page.clock.run_for(8_500)
+    pw.expect(card.locator(".repair-status")).to_contain_text("Repaired.")
+    pw.expect(card.get_by_role("button", name="Repair With This Release", exact=True)).to_be_disabled()
+    page.clock.run_for(8_500)
+    pw.expect(card).to_have_count(0)
+
+
+def test_with_the_switch_off_repairs_says_how_to_turn_it_on(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, enabled=False)
+    page.goto("http://romarr.test/#repairs")
+    pw.expect(page.locator("#page")).to_contain_text("Turn on RetroAchievements compatibility")
+    pw.expect(page.get_by_role("link", name="Settings → Media Management")).to_be_visible()
+    # The sidebar's groups can be collapsed, so check the link's own hidden flag.
+    pw.expect(page.locator("#nav-repairs")).to_have_js_property("hidden", True)
+
+
+def test_turning_the_switch_on_shows_repairs_in_the_sidebar(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, enabled=False, config={"retroachievements_compatibility": False})
+    page.goto("http://romarr.test/#media")
+    switch = page.get_by_label("RetroAchievements compatibility", exact=True)
+    pw.expect(switch).not_to_be_checked()
+    pw.expect(page.locator("#nav-repairs")).to_have_js_property("hidden", True)
+    page.locator("details.ra-criteria > summary", has_text="Release Preferences").click()
+    switch.check()
+    page.locator("#s-save").click()
+    pw.expect(page.locator("#nav-repairs")).to_have_js_property("hidden", False)

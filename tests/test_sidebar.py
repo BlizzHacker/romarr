@@ -235,7 +235,7 @@ def test_base_theme_rules_survive_an_unsupported_has_selector():
 def test_native_navigation_preserves_routes_in_requested_order():
     expected = {
         'Library': 'library add discover search soundtracks',
-        'Wanted': 'missing lists calendar collections',
+        'Wanted': 'missing repairs lists calendar collections',
         'Activity': 'queue history blocklist reports switch manualimport',
         'Hub': 'capabilities hub emulators portal handheld targets peers agents assistant ecosystem',
         'Settings': 'general themes media profiles indexers clients libraries cloud connections metadata setup',

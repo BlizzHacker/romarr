@@ -311,3 +311,83 @@ def test_manual_import_reports_the_verified_disc_sha1(service, tmp_path, monkeyp
     assert result["imported"][0]["verdict"] == VERIFIED
     assert result["imported"][0]["disc_sha1"] == digest
     assert Path(result["imported"][0]["file"]).suffix == ".rvz"
+
+
+# --- expected RetroAchievements hash ------------------------------------------
+
+SNES_ROM = bytes(range(256)) * 32
+
+
+def _ra_md5(blob: bytes) -> str:
+    """RetroAchievements identifies SNES content by MD5 of the headerless ROM."""
+    import hashlib
+    return hashlib.md5(blob, usedforsecurity=False).hexdigest()
+
+
+def test_an_expected_retroachievements_hash_admits_the_exact_release(service, tmp_path):
+    svc, lib = service
+    for name, blob in (("Alien 3 (USA).sfc", SNES_ROM), ("Copier (USA).smc", b"h" * 512 + SNES_ROM)):
+        path = drop(tmp_path, name, blob)
+        got = svc.adopt(str(path), "snes", expected_retroachievements_hash=" " + _ra_md5(SNES_ROM).upper())
+        assert got["ok"] is True, got
+        assert got["imported"][0]["retroachievements_hash"] == _ra_md5(SNES_ROM)
+        assert Path(got["imported"][0]["file"]).read_bytes() == blob
+    detail = [e for e in svc.store.events if e.kind == "imported"][-1].detail
+    assert f"RetroAchievements hash: {_ra_md5(SNES_ROM)}" in detail
+
+
+def test_a_different_release_is_refused_even_when_forced(service, tmp_path):
+    svc, lib = service
+    path = drop(tmp_path, "Alien 3 (USA) (Rev 1).sfc", SNES_ROM)
+    for force in (False, True):
+        got = svc.adopt(str(path), "snes", force=force, expected_retroachievements_hash="0" * 32)
+        assert got["ok"] is False
+        assert got["imported"] == []
+        assert _ra_md5(SNES_ROM) in got["refused"][0]["reason"]
+        assert got["refused"][0]["needs_force"] is False
+        assert got["retroachievements_hash"] == _ra_md5(SNES_ROM)
+    assert not any(lib.rglob("*.sfc")), "a refused release was filed"
+    assert path.exists(), "the source is left where it was"
+
+
+def test_an_expected_hash_needs_a_rom_it_can_hash(service, tmp_path):
+    svc, lib = service
+    # A zip holding one SNES ROM can be hashed (tests/test_retroachievements_zip_app.py); a 7z cannot.
+    archive = tmp_path / "incoming" / "Alien 3 (USA).7z"
+    archive.parent.mkdir(exist_ok=True)
+    archive.write_bytes(b"7z\xbc\xaf\x27\x1c" + SNES_ROM)
+    cases = [(archive, "snes", _ra_md5(SNES_ROM), "cannot compute a RetroAchievements hash"),
+             (drop(tmp_path, "Game.z64"), "n64", "0" * 32, "cannot compute a RetroAchievements hash"),
+             (drop(tmp_path, "Game.sfc", SNES_ROM), "snes", "not-a-hash", "32 hexadecimal")]
+    for path, platform, expected, reason in cases:
+        got = svc.adopt(str(path), platform, expected_retroachievements_hash=expected)
+        assert got["ok"] is False, (path.name, got)
+        assert reason in got["refused"][0]["reason"]
+    assert not [p for p in lib.rglob("*") if p.is_file()], "nothing was filed"
+
+
+def test_without_an_expectation_the_import_is_unchanged(service, tmp_path):
+    svc, _ = service
+    got = svc.adopt(str(drop(tmp_path, "Alien 3 (USA).sfc", SNES_ROM)), "snes")
+    assert got["ok"] is True, got
+    assert "retroachievements_hash" not in got["imported"][0]
+
+
+def test_the_scan_marks_rows_that_can_carry_an_expected_hash(service, tmp_path):
+    svc, _ = service
+    drop(tmp_path, "Alien 3 (USA).sfc", SNES_ROM)
+    drop(tmp_path, "Game.z64")
+    scanned = svc.scan(str(tmp_path / "incoming"))
+    assert scanned["retroachievements_releases"] is False, "no release list without the server's key"
+    rows = {row["filename"]: row for row in scanned["candidates"]}
+    assert rows["Alien 3 (USA).sfc"]["retroachievements_hash_check"] is True
+    assert rows["Game.z64"]["retroachievements_hash_check"] is False, "N64 is not hashed"
+
+
+def test_the_page_sends_an_expected_hash_only_when_one_is_entered():
+    from romarr.ui import JS
+    start = JS.index("RENDER.manualimport=async()=>{")
+    body = JS[start:JS.index("async function patchImport", start)]
+    assert "x.retroachievements_hash_check" in JS[start:], "the field follows the scan flag"
+    assert "if(expectedRa)req.expected_retroachievements_hash=expectedRa;" in body
+    assert "/^[a-f0-9]{32}$/i.test(expectedRa)" in body, "a malformed hash is caught before sending"

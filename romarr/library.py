@@ -2175,7 +2175,7 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
                member_paths: list[Path] | None = None,
                package_folders: bool = False, game_title: str = "",
                package_roles: dict[str, str] | None = None,
-               disc_client=None, staged_scan=None) -> list[ImportResult]:
+               disc_client=None, staged_scan=None, staged_check=None) -> list[ImportResult]:
     """Place every ROM from a finished download into the library.
 
     A cartridge zip may hold several games (a 3-in-1 collection, a bundle)
@@ -2197,6 +2197,12 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     `staged_scan`, when given, is called with each extracted file or set
     folder before it is published and raises `ValueError` to refuse it; it is
     skipped for loose files, whose bytes were already scanned as downloaded.
+    `staged_check`, when given, is called with every staged ROM file or set
+    folder, loose or extracted, just before it is published, and raises
+    `ValueError` to refuse it. It judges what the bytes are, not whether they
+    are safe, so it runs for loose files too. For a single file it may rewrite
+    the staged bytes and return a new file name (same suffix) to publish them
+    under, as a patched base is; otherwise it returns None.
     """
     if not download.exists():
         msg = (
@@ -2209,9 +2215,10 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     try:
         source = _source_for(download, platform, member_paths=member_paths)
         if isinstance(source, _PathSource):
-            # A request-gated import must copy into private staging; a hardlink
-            # would let another process mutate already-verified staged bytes.
-            source.prefer_hardlinks = prefer_hardlinks and requested_game is None
+            # A request-gated or staged-check import must copy into private staging;
+            # a hardlink would let another process mutate verified bytes or let a
+            # patching callback overwrite the download client's source file.
+            source.prefer_hardlinks = prefer_hardlinks and requested_game is None and staged_check is None
         candidates = source.names()
         chosen_sets = source.rom_sets(platform)
     except (MissingArchiveTool, OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
@@ -2235,7 +2242,7 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
             hash_index=hash_index, duplicate_roots=duplicate_roots,
             switch_extras=switch_extras, package_folders=package_folders,
             game_title=game_title, package_roles=package_roles, disc_client=disc_client,
-            staged_scan=staged_scan)
+            staged_scan=staged_scan, staged_check=staged_check)
     finally:
         source.close()
 
@@ -2262,7 +2269,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             requested_game=None, catalog_platforms=None,
                             hash_index=None, duplicate_roots=(),
                             switch_extras=False, package_folders=False, game_title="",
-                            package_roles=None, disc_client=None, staged_scan=None):
+                            package_roles=None, disc_client=None, staged_scan=None,
+                            staged_check=None):
     """Finish import while the validated source and its scratch ZIPs remain open."""
     if selected_primaries is not None:
         selected = set(selected_primaries)
@@ -2480,6 +2488,28 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             continue
                     if staged_scan is not None and _came_from_archive(source, [chosen.primary]):
                         staged_scan(staged)
+                    if staged_check is not None:
+                        renamed = staged_check(staged)
+                        if renamed:
+                            # The check rewrote the staged bytes (a patched
+                            # base): publish them under the release's own name.
+                            moved = destination.with_name(str(renamed))
+                            if (not is_safe_name(moved.name, target_dir) or moved.name != str(renamed)
+                                    or moved.suffix.lower() != destination.suffix.lower()):
+                                raise ValueError(f"unsafe destination name: {renamed!r}")
+                            if moved.exists() and (not overwrite or moved.stat().st_size == 0):
+                                results.append(ImportResult(False, moved, _existing_destination(moved)))
+                                continue
+                            destination = moved
+                            if hash_index is not None:
+                                with staged.open("rb") as copied:
+                                    imported_sha1 = stream_sha1(copied)
+                                reason = duplicate_reason(hash_index, imported_sha1,
+                                                          duplicate_roots or (library_root,),
+                                                          suffix=staged.suffix, published=published_hashes)
+                                if reason:
+                                    results.append(ImportResult(False, destination, reason, verification=verdict))
+                                    continue
                     publish_staged(staged, destination, overwrite)
             except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
                 results.append(ImportResult(False, destination, f"copy/extraction or publication failed: {exc}"))
@@ -2541,6 +2571,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     raise ValueError(f"too small to be a {platform.name} disc image ({total_set_size // (1024*1024)}MB < 8MB)")
                 if staged_scan is not None and _came_from_archive(source, written.values()):
                     staged_scan(staged_dir)
+                if staged_check is not None:
+                    staged_check(staged_dir)
                 destination.mkdir(parents=True, exist_ok=True)
                 resolved_targets: dict[Path, str] = {}
                 resolved_ancestors: dict[Path, str] = {}

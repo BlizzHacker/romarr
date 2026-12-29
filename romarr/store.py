@@ -158,6 +158,21 @@ class WantedItem:
     # A release group to favour for this game (RetroArr's per-game preferred
     # group). Empty means no preference.
     preferred_group: str = ""
+    # RetroAchievements hashes a download for this request must have to be
+    # imported (lowercase MD5). Empty means any release that passes the other
+    # import rules. See docs/RETROACHIEVEMENTS.md.
+    required_hashes: list[str] = field(default_factory=list)
+    # The library file (absolute path) a verified import for this request
+    # replaces. Set only together with required hashes; empty means the
+    # request adds a game. See docs/RETROACHIEVEMENTS.md.
+    replaces: str = ""
+    # Release names a replacement's search tries first, such as the No-Intro
+    # name of the required release, or of the clean base for a patched one.
+    release_names: list[str] = field(default_factory=list)
+    # RetroAchievements hashes of clean bases: a download with one is patched,
+    # with the patch RetroAchievements lists for a required hash, and imported
+    # only when the output has that hash. Set only together with required hashes.
+    base_hashes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -227,6 +242,10 @@ class QueueItem:
     # a GBA request is a good release of the wrong game, so it is blocked for
     # the platform that refused it and stays available to the other.
     failure_platform: str = ""
+    # The RetroAchievements hash the import gate refused this download for,
+    # when the hash was its only fault. Carried onto the blocklist entry, so a
+    # later request that wants that hash lifts the block.
+    refused_hash: str = ""
     retained_torrent_hash: str = ""
     import_preview: dict = field(default_factory=dict)
     import_intent: dict = field(default_factory=dict)
@@ -321,6 +340,16 @@ def normalize_legacy_update_toggles(settings: dict[str, Any]) -> list[str]:
             settings[key] = False
             disabled.append(key)
     return disabled
+
+
+def _validate_retroachievements_criteria(settings: dict[str, Any]) -> None:
+    """Refuse criteria the release ranking cannot apply."""
+    for key in ("retroachievements_other_languages", "retroachievements_tagged_releases",
+                "import_require_retroachievements", "retroachievements_compatibility"):
+        if key in settings and not isinstance(settings[key], bool):
+            raise ValueError(f"{key} must be true or false")
+    if "retroachievements_prefer" in settings and settings["retroachievements_prefer"] not in ("retail", "patch"):
+        raise ValueError("retroachievements_prefer must be retail or patch")
 
 
 def _validate_update_toggles(settings: dict[str, Any]) -> None:
@@ -434,6 +463,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # arcade romsets keep importing unverified, where exact matching is not
     # always possible; platforms with no DAT loaded are never gated.
     "import_require_verified": True,
+    # RetroAchievements compatibility (docs/RETROACHIEVEMENTS.md): one switch
+    # that imports a finished download on a cartridge platform ROMarr can hash
+    # only when it is a supported release meeting the criteria below, shows
+    # Wanted -> Repairs, and keeps supported releases in revision advice.
+    # Needs the server's RetroAchievements key. Off by default.
+    "retroachievements_compatibility": False,
+    # The import rule alone, from before the switch; read once into it.
+    "import_require_retroachievements": False,
+    # Release criteria. They rank and filter a set's supported releases
+    # wherever ROMarr lists them. The defaults show every supported release,
+    # English first.
+    "retroachievements_other_languages": True,
+    "retroachievements_prefer": "retail",
+    "retroachievements_tagged_releases": True,
     "prefer_hardlinks": False,
     "switch_attach_extras": True,   # file Switch updates/DLC in <game>/update|dlc
     # Compress each imported Switch .nsp to .nsz through the
@@ -983,9 +1026,13 @@ class Store:
     def _adopt(self, raw: dict, events: list[Event] | None = None) -> None:
         """Make a state document's content the state in memory."""
         with self._lock:
-            settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
+            stored = raw.get("settings") or {}
+            settings = {**copy.deepcopy(DEFAULT_SETTINGS), **stored}
             for key in normalize_legacy_update_toggles(settings):
                 log.warning("Invalid stored setting %s; disabled it", key)
+            if "retroachievements_compatibility" not in stored and stored.get("import_require_retroachievements") is True:
+                # The import rule became part of the one compatibility switch.
+                settings["retroachievements_compatibility"] = True
             events = _rows(raw.get("events"), Event) if events is None else events
             wanted = _rows(raw.get("wanted"), WantedItem)
             queue = _rows(_with_queue_ids(raw.get("queue")), QueueItem)
@@ -1373,6 +1420,76 @@ class Store:
                 return False
         self.save()
         return True
+
+    def set_required_hashes(self, game: str, platform: str, hashes: list[str]) -> bool:
+        """Accept only downloads with one of these RetroAchievements hashes; [] clears it.
+
+        False if the entry is not on Wanted. Clearing them also cancels a
+        replacement: a file is replaced only by a download that passed the
+        hash check.
+        """
+        with self._lock:
+            for item in self.wanted:
+                if item.game.lower() == game.lower() and item.platform == platform:
+                    item.required_hashes = list(hashes)
+                    if not hashes:
+                        item.replaces = ""
+                        item.release_names = []
+                        item.base_hashes = []
+                    break
+            else:
+                return False
+        self.save()
+        return True
+
+    def request_replacement(self, game: str, platform: str, replaces: str,
+                            hashes: list[str], *, names: list[str] | None = None,
+                            bases: list[str] | None = None) -> WantedItem:
+        """Want a game again to replace `replaces` with a download that has one of `hashes`.
+
+        `names` are release names its search tries first; `bases` are clean
+        bases a download may be patched from. Adds the Wanted entry if needed,
+        and sets them all in one save.
+        """
+        if not hashes or not replaces:
+            raise ValueError("a replacement needs the file and required hashes")
+        with self._lock:
+            item = next((w for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), None)
+            if item is None:
+                item = WantedItem(game=game, platform=platform)
+                self.wanted.append(item)
+            item.required_hashes = list(hashes)
+            item.replaces = str(replaces)
+            item.release_names = list(names or [])
+            item.base_hashes = [h for h in (bases or []) if h not in hashes]
+        self.save()
+        return item
+
+    def release_names(self, game: str, platform: str) -> list[str]:
+        """The release names a Wanted entry's search tries first, or []."""
+        with self._lock:
+            return next((list(w.release_names) for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), [])
+
+    def base_hashes(self, game: str, platform: str) -> list[str]:
+        """The clean bases a Wanted entry's download may be patched from, or []."""
+        with self._lock:
+            return next((list(w.base_hashes) for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform
+                         and w.required_hashes), [])
+
+    def replaces(self, game: str, platform: str) -> str:
+        """The library file a Wanted entry replaces, or ""."""
+        with self._lock:
+            return next((w.replaces for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), "")
+
+    def required_hashes(self, game: str, platform: str) -> list[str]:
+        """The RetroAchievements hashes a Wanted entry requires, or []."""
+        with self._lock:
+            return next((list(w.required_hashes) for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), [])
 
     def preferred_group(self, game: str, platform: str) -> str:
         """The release group a Wanted entry favours, or ""."""
@@ -1985,6 +2102,14 @@ class Store:
         silently become permanent state that nothing ever reads.
         """
         _validate_update_toggles(patch)
+        _validate_retroachievements_criteria(patch)
+        # The old import rule and the compatibility switch move together, so
+        # an API client that sets either is understood and turning the switch
+        # off cannot leave the old rule on.
+        if "retroachievements_compatibility" in patch:
+            patch = dict(patch, import_require_retroachievements=patch["retroachievements_compatibility"])
+        elif "import_require_retroachievements" in patch:
+            patch = dict(patch, retroachievements_compatibility=patch["import_require_retroachievements"])
         # Validate before changing any settings: a rejected mapping must not
         # commit unrelated fields from the same API request.
         mapping = (validate_dat_catalog_platforms(patch["dat_catalog_platforms"])

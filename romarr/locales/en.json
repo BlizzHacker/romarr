@@ -930,5 +930,12 @@
   "Invite deleted": "Invite deleted",
   "Reply saved": "Reply saved",
   "Plugin-Only Mode Active": "Plugin-Only Mode Active",
-  "Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.": "Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients."
+  "Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.": "Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.",
+  "RetroAchievements releases: among English releases": "RetroAchievements releases: among English releases",
+  "RetroAchievements releases: include MSU-1, hack and subset releases": "RetroAchievements releases: include MSU-1, hack and subset releases",
+  "RetroAchievements releases: offer other languages after English ones": "RetroAchievements releases: offer other languages after English ones",
+  "Repairs": "Repairs",
+  "RetroAchievements compatibility": "RetroAchievements compatibility",
+  "Release Preferences": "Release Preferences",
+  "Imports only releases RetroAchievements supports on cartridge platforms, lists unsupported library files under Wanted → Repairs, and keeps revision advice from trading a supported release away. Needs the server’s RetroAchievements Web API key.": "Imports only releases RetroAchievements supports on cartridge platforms, lists unsupported library files under Wanted → Repairs, and keeps revision advice from trading a supported release away. Needs the server’s RetroAchievements Web API key."
 }

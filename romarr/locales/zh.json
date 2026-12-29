@@ -577,5 +577,6 @@
   "Support Bundle": "支持包",
   "Revision Scan Failed": "修订版扫描失败。",
   "Health Check Failed": "健康检查失败",
-  "Import Files Remain": "仍有导入文件"
+  "Import Files Remain": "仍有导入文件",
+  "Repairs": "修复"
 }

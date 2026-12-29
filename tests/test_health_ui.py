@@ -45,7 +45,7 @@ const j=async(url,options)=>{
     return REPORT;
   }
   if(url.endsWith('/doctor/scan'))return DOCTOR;
-  if(url.endsWith('/upgrades/revisions'))return REVISIONS;
+  if(url.split('?')[0].endsWith('/upgrades/revisions'))return REVISIONS;
   if(url.endsWith('/health/fix')){
     if(['return-during-repair','repair-during-report','detached-repair-result'].includes(ACTION))return new Promise(resolve=>{finishRepair=resolve;});
     return REPAIR;
@@ -174,7 +174,14 @@ def test_compression_and_revision_use_existing_server_fields():
         "scanned": 1, "upgradeable_count": 1,
         "opportunities": [{"title": "Copper Canyon Prototype", "platform": "psx", "current_tier": "beta"}]})
     assert "Potential Upgrades" in result["revisions"] and "<b>Copper Canyon Prototype</b>" in result["revisions"]
-    assert result["calls"][-1]["url"] == "/api/v1/upgrades/revisions"
+    assert result["calls"][-1]["url"] == "/api/v1/upgrades/revisions?retroachievements=1"
+    result = run_health(REPORT, "revisions", revisions={
+        "scanned": 2, "upgradeable_count": 1, "retroachievements": {"status": "available", "deferred": 0},
+        "retroachievements_checked": 2, "retroachievements_supported": 1,
+        "opportunities": [{"title": "Alien 3", "platform": "snes", "current_tier": "retail",
+                           "current_revision": "Rev 1", "target_release": "Alien 3 (USA)"}]})
+    assert "Rev 1</span> → <span" in result["revisions"] and "Alien 3 (USA)" in result["revisions"]
+    assert "2 files checked, 1 supported" in result["revisions"]
 
 
 def test_invalid_scan_does_not_claim_a_healthy_library():

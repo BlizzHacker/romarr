@@ -577,5 +577,6 @@
   "Support Bundle": "지원 번들",
   "Revision Scan Failed": "리비전 검색에 실패했습니다.",
   "Health Check Failed": "상태 확인 실패",
-  "Import Files Remain": "가져오기 파일이 남아 있음"
+  "Import Files Remain": "가져오기 파일이 남아 있음",
+  "Repairs": "복구"
 }

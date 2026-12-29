@@ -1648,6 +1648,56 @@ class Romm:
                                          headers=self._headers(), timeout=timeout)
         return response
 
+    #: What RomM keeps against a ROM entry that would go with it if deleted.
+    ATTACHMENTS = ("all_user_saves", "all_user_states", "all_user_screenshots", "all_user_notes",
+                   "user_collections")
+
+    def rom_attachments(self, rom_id: str) -> dict | None:
+        """Whether one ROM entry is missing from disk, and what is attached to it.
+
+        `{"missing": bool, "attached": {name: count}}`, counting only kinds
+        with something in them; None when RomM cannot be read or answers
+        something else.
+        """
+        try:
+            response = self._get(f"{self._config.base_url.rstrip('/')}/api/roms/{int(rom_id)}", {},
+                                 self._config.timeout)
+            if not response.ok:
+                return None
+            row = response.json()
+        except (requests.RequestException, ValueError, TypeError):
+            return None
+        if not isinstance(row, dict) or str(row.get("id")) != str(int(rom_id)):
+            return None
+        attached = {}
+        for name in self.ATTACHMENTS:
+            if name not in row:
+                return None          # absent attachment field (e.g. older RomM) keeps the entry
+            value = row[name]
+            if not isinstance(value, list):
+                return None          # None or non-list keeps the entry
+            if value:
+                attached[name.replace("all_user_", "").replace("user_", "")] = len(value)
+        return {"missing": bool(row.get("missing_from_fs")), "attached": attached}
+
+    def delete_rom_entry(self, rom_id: str) -> bool:
+        """Delete one ROM entry from RomM's database, never its file. Needs `roms.write`."""
+        try:
+            token = self.write_token()
+            if not token:
+                return False
+            response = self._session.post(
+                f"{self._config.base_url.rstrip('/')}/api/roms/delete",
+                json={"roms": [int(rom_id)], "delete_from_fs": []},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=self._config.timeout, allow_redirects=False)
+            if not response.ok:
+                log.warning("romm refused to delete a ROM entry with status %s", response.status_code)
+                return False
+            return int((response.json() or {}).get("successful_items") or 0) == 1
+        except (requests.RequestException, ValueError, TypeError, AttributeError):
+            return False
+
     def reachable(self) -> bool:
         """Whether RomM answers, on the health budget rather than the full one.
 

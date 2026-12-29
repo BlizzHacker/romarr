@@ -16,6 +16,7 @@ import requests
 
 from romarr.app import ROMarr, make_handler
 from romarr import rom_patches as rp
+from romarr import retroachievements as ra
 from romarr.libraries import FolderConfig, FolderLibrary, Game
 from romarr.store import Store
 
@@ -68,6 +69,8 @@ BASE = b"NES\x1a" + bytes(12) + b"ORIGINAL GAME\0" + bytes(range(256)) * 4
 SHA = hashlib.sha256(BASE).hexdigest()
 IPS = (b"PATCH" + (16).to_bytes(3, "big") + b"\0\x0b" + b"TRANSLATION"
        + (40).to_bytes(3, "big") + b"\0\0\0\x05!" + b"EOF")
+SNES_BASE = bytes(range(256)) * 32
+SNES_TARGET = SNES_BASE[:100] + b"ENGLISH" + SNES_BASE[107:]
 TARGET_IPS = BASE[:16] + b"TRANSLATION" + BASE[27:40] + b"!!!!!" + BASE[45:]
 
 
@@ -180,6 +183,7 @@ def test_patch_api_upload_sidecar_hashes_history_and_exclusive_output(configured
                     "platform":"nes", "id":str(original), "library_id":"folder1",
                 }, timeout=5).json()
                 assert detail["patchable"] is True
+                assert detail["patch_retroachievements_hash"] is True, "NES is hashed"
                 assert [v["filename"] for v in detail["patch_variants"]] == [
                     "Base [Hack].nes", "Base [English].nes",
                 ]
@@ -193,6 +197,65 @@ def test_patch_api_upload_sidecar_hashes_history_and_exclusive_output(configured
     assert events[1]["patch"]["patch_sha256"] == hashlib.sha256(IPS).hexdigest()
     assert events[1]["patch"]["output_sha256"] == hashlib.sha256(TARGET_IPS).hexdigest()
     assert "Base SHA-256" in events[1]["detail"]
+
+
+@pytest.fixture
+def snes_game(tmp_path):
+    """One loose SNES ROM in a folder library, as the patch form sees it."""
+    root = tmp_path / "roms"
+    root.mkdir()
+    original = root / "Base.sfc"
+    original.write_bytes(SNES_BASE)
+    state = tmp_path / "state.json"
+    service = ROMarr({"ROMARR_DATA": str(state), "ROMARR_API_KEY": "patch-test-only"})
+    config = {"id": "folder1", "name": "ROMs", "path": str(root)}
+    service.game_libraries = [(config, FolderLibrary(FolderConfig(root=str(root))))]
+    service._library_cache = ([Game(str(original), "Base", platform="snes", library_id="folder1",
+                                    source="ROMs", local_path=str(original), file_name=original.name)],
+                              0, "")
+    body = {"id": str(original), "library_id": "folder1", "filename": "English.ups",
+            "data": base64.b64encode(ups(SNES_BASE, SNES_TARGET)).decode()}
+    return service, original, state, body
+
+
+def test_expected_retroachievements_hash_gates_the_patched_output(snes_game):
+    service, original, state, body = snes_game
+    wanted = hashlib.md5(SNES_TARGET, usedforsecurity=False).hexdigest()
+    with pytest.raises(rp.PatchError, match="32 hexadecimal"):
+        service.patch_game({**body, "expected_retroachievements_hash": "not-a-hash"})
+    with pytest.raises(rp.PatchError, match=wanted):
+        service.patch_game({**body, "expected_retroachievements_hash": "0" * 32})
+    assert list(original.parent.iterdir()) == [original]
+    result = service.patch_game({**body, "expected_retroachievements_hash": "  " + wanted.upper()})
+    assert result["variant"]["retroachievements_hash"] == wanted
+    assert original.with_name("Base [English].sfc").read_bytes() == SNES_TARGET
+    assert original.read_bytes() == SNES_BASE
+    event = Store(state).history(10, "patched")[0]
+    assert event["patch"]["retroachievements_hash"] == wanted
+    assert f"RetroAchievements hash: {wanted}" in event["detail"]
+
+
+def test_patched_output_records_its_hash_without_an_expectation(snes_game):
+    service, original, state, body = snes_game
+    detail = service.game_detail("snes", str(original), "", "", "folder1")
+    assert detail["patchable"] is True and detail["patch_retroachievements_hash"] is True
+    result = service.patch_game(body)
+    assert result["variant"]["retroachievements_hash"] == hashlib.md5(
+        SNES_TARGET, usedforsecurity=False).hexdigest()
+
+
+def test_expected_retroachievements_hash_refuses_platforms_it_cannot_hash(configured, monkeypatch):
+    service, original, state = configured
+    from romarr import retroachievements as ra
+    monkeypatch.setattr(ra, "CARTRIDGES", ra.CARTRIDGES - {"nes"})
+    with pytest.raises(rp.PatchError, match="cannot compute a RetroAchievements hash"):
+        service.patch_game({"id": str(original), "library_id": "folder1", "filename": "Hack.ups",
+                            "data": base64.b64encode(ups(BASE, TARGET_IPS)).decode(),
+                            "expected_retroachievements_hash": "0" * 32})
+    assert list(original.parent.iterdir()) == [original]
+    result = service.patch_game({"id": str(original), "library_id": "folder1", "filename": "Hack.ups",
+                                 "data": base64.b64encode(ups(BASE, TARGET_IPS)).decode()})
+    assert "retroachievements_hash" not in result["variant"]
 
 
 def test_path_controls_refuse_traversal_symlinks_and_non_folder_games(configured):
@@ -381,3 +444,104 @@ def test_manual_patch_is_off_by_default_and_scanner_can_refuse(manual_patch_http
                             headers=auth, timeout=3)
     assert refused.status_code == 400 and "scanner refused" in refused.json()["error"]
     assert not list(lib.rglob("*.nes"))
+
+
+SNES_OTHER = SNES_BASE[:100] + b"ESPANOL" + SNES_BASE[107:]
+FETCH_URL = "https://github.com/RetroAchievements/RAPatches/raw/main/SNES/Translation/English/1-Base-English.zip"
+
+
+@pytest.fixture
+def fetching(snes_game, monkeypatch):
+    service, original, state, body = snes_game
+    service._ra_key = "operator-key"
+    wanted = hashlib.md5(SNES_TARGET, usedforsecurity=False).hexdigest()
+    looked_up, downloaded = [], []
+    status = {"status": "available", "game_id": 1, "name": "Base (En).sfc", "url": FETCH_URL}
+    patches = [("Base (Es).ups", ups(SNES_BASE, SNES_OTHER)), ("readme.bps", b"BPS1 not a patch"),
+               ("Base (En).ups", ups(SNES_BASE, SNES_TARGET))]
+
+    def patch_for(_self, platform, key, digest):
+        looked_up.append((platform, key, digest))
+        return dict(status)
+
+    def fetch_patches(url, suffixes, limit):
+        downloaded.append(url)
+        if isinstance(patches, Exception):
+            raise patches
+        return list(patches)
+
+    monkeypatch.setattr(ra.Catalogue, "patch_for", patch_for)
+    monkeypatch.setattr(ra, "fetch_patches", fetch_patches)
+    request = {"id": body["id"], "library_id": "folder1", "expected_retroachievements_hash": wanted, "fetch": True}
+    return service, original, state, request, wanted, looked_up, downloaded, status, patches
+
+
+def test_fetch_applies_the_one_downloaded_patch_that_makes_the_release(fetching):
+    service, original, state, request, wanted, looked_up, downloaded, _, _ = fetching
+    saved = service.patch_game(request)
+    variant = saved["variant"]
+    assert variant["patch_filename"] == "Base (En).ups", "the matching patch is chosen, not the first"
+    assert variant["retroachievements_hash"] == wanted and variant["patch_url"] == FETCH_URL
+    assert original.with_name(variant["filename"]).read_bytes() == SNES_TARGET
+    assert original.read_bytes() == SNES_BASE
+    assert looked_up == [("snes", "operator-key", wanted)] and downloaded == [FETCH_URL]
+    detail = [e for e in service.store.events if e.kind == "patched"][-1].detail
+    assert f"Patch source: {FETCH_URL}" in detail and f"RetroAchievements hash: {wanted}" in detail
+
+
+def test_fetch_accepts_ips_because_the_output_hash_is_checked(fetching):
+    service, original, _, request, wanted, _, _, _, patches = fetching
+    ips = b"PATCH" + (100).to_bytes(3, "big") + (7).to_bytes(2, "big") + b"ENGLISH" + b"EOF"
+    patches[:] = [("Base (En).ips", ips)]
+    saved = service.patch_game(request)
+    assert original.with_name(saved["variant"]["filename"]).read_bytes() == SNES_TARGET
+
+
+def test_fetch_writes_nothing_when_no_patch_makes_the_release(fetching):
+    service, original, _, request, wanted, _, _, _, patches = fetching
+    patches[:] = [("Base (Es).ups", ups(SNES_BASE, SNES_OTHER))]
+    base_hash = hashlib.md5(SNES_BASE, usedforsecurity=False).hexdigest()
+    with pytest.raises(rp.PatchError) as refused:
+        service.patch_game(request)
+    assert wanted in str(refused.value) and base_hash in str(refused.value)
+    assert list(original.parent.iterdir()) == [original]
+
+
+def test_fetch_refusals(fetching):
+    service, original, _, request, _, looked_up, downloaded, status, patches = fetching
+    cases = [({**request, "data": "AAAA"}, "one patch source"),
+             ({**request, "beside": True}, "one patch source"),
+             ({**request, "expected_retroachievements_hash": ""}, "Choose a RetroAchievements release")]
+    for body, message in cases:
+        with pytest.raises(rp.PatchError, match=message):
+            service.patch_game(body)
+    assert looked_up == [] and downloaded == [], "nothing is looked up or downloaded for a bad request"
+    for kind, message in (("no_patch", "lists no patch"), ("no_match", "does not list this hash"),
+                          ("unavailable", "could not be reached")):
+        status["status"] = kind
+        with pytest.raises(rp.PatchError, match=message):
+            service.patch_game(request)
+    status["status"] = "busy"
+    with pytest.raises(BlockingIOError):
+        service.patch_game(request)
+    assert downloaded == []
+    status["status"] = "available"
+    patches[:] = []
+    with pytest.raises(rp.PatchError, match="contains no IPS, BPS or UPS"):
+        service.patch_game(request)
+    service._ra_key = ""
+    with pytest.raises(rp.PatchError, match="not configured"):
+        service.patch_game(request)
+    assert list(original.parent.iterdir()) == [original]
+
+
+def test_fetch_download_failures_are_refused_without_writing(fetching, monkeypatch):
+    service, original, _, request, *_ = fetching
+
+    def broken(url, suffixes, limit):
+        raise OSError("https://github.com/... connection reset")
+
+    monkeypatch.setattr(ra, "fetch_patches", broken)
+    with pytest.raises(rp.PatchError, match="could not be downloaded"):
+        service.patch_game(request)
+    assert list(original.parent.iterdir()) == [original]
