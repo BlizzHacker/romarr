@@ -665,22 +665,79 @@ class SABnzbd(_UsenetJobs):
         return True
 
     def completed(self, timeout: float | None = None) -> list[dict]:
-        """Finished items in our category, shaped like qBittorrent's."""
+        """Finished items in our category, paged across the full history."""
         if not self.configured:
             return []
-        out = self._call("history", _timeout=timeout, limit=100, category=self._config.category)
-        slots = ((out or {}).get("history") or {}).get("slots") or []
-        return [
-            {
-                "name": s.get("name", ""),
-                "content_path": s.get("storage") or "",
-                "save_path": s.get("storage") or "",
-                "state": s.get("status", ""),
-                "id": s.get("nzo_id", ""),
-            }
-            for s in slots
-            if str(s.get("status", "")).lower() == "completed"
-        ]
+        self._last_api_error = False
+        page_size = 100
+        start = 0
+        done: list[dict] = []
+        seen_ids: set[str] = set()
+        seen_pages: set[tuple[str, ...]] = set()
+        budget = float(timeout) if timeout is not None else float(getattr(self._config, "timeout", 30) or 30)
+        deadline = time.monotonic() + max(0.01, budget)
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                # A partial history walk must not look authoritative to
+                # stall detection: mark an error so liveness stays unknown.
+                self._last_api_error = True
+                break
+            call_timeout = max(0.01, rem)
+            out = self._call("history", _timeout=call_timeout, start=start,
+                             limit=page_size, category=self._config.category)
+            history = (out or {}).get("history") if isinstance(out, dict) else None
+            if not isinstance(history, dict):
+                self._last_api_error = True
+                break
+            slots = history.get("slots") or []
+            if not slots:
+                break
+            page = tuple(str(row.get("nzo_id") or "") for row in slots if isinstance(row, dict))
+            if page in seen_pages:
+                # Avoid looping forever if an older server ignores `start`.
+                break
+            seen_pages.add(page)
+            for s in slots:
+                if not isinstance(s, dict):
+                    continue
+                if str(s.get("status", "")).lower() != "completed":
+                    continue
+                job_id = str(s.get("nzo_id") or "")
+                if job_id and job_id in seen_ids:
+                    continue
+                if job_id:
+                    seen_ids.add(job_id)
+                done.append({
+                    "name": s.get("name", ""),
+                    "content_path": s.get("storage") or "",
+                    "save_path": s.get("storage") or "",
+                    "state": s.get("status", ""),
+                    "id": job_id,
+                })
+            if len(slots) < page_size:
+                break
+            start += len(slots)
+        return done
+
+    def job_completed(self, job_id: str, timeout: float | None = None) -> bool | None:
+        """Direct single-job lookup by nzo_id so stall checks never miss older history."""
+        if not self.configured:
+            return None
+        job_id = str(job_id or "").strip()
+        if not job_id or not re.fullmatch(r"[\w-]+", job_id):
+            return False
+        out = self._call("history", _timeout=timeout, nzo_ids=job_id)
+        history = (out or {}).get("history") if isinstance(out, dict) else None
+        if not isinstance(history, dict):
+            return None
+        for slot in history.get("slots") or []:
+            if not isinstance(slot, dict):
+                continue
+            if str(slot.get("nzo_id") or "") != job_id:
+                continue
+            return str(slot.get("status") or "").lower() != "failed"
+        return False
 
     @property
     def remove_completed(self) -> bool:
@@ -733,7 +790,32 @@ class SABnzbd(_UsenetJobs):
                 raise RuntimeError(f"SABnzbd did not give its {mode}")
             return body
 
-        queue, history = read("queue"), read("history", limit=100)
+        queue = read("queue")
+        history_slots: list[dict] = []
+        seen_pages: set[tuple[str, ...]] = set()
+        page_size = 100
+        start = 0
+        while True:
+            if start > 0 and (deadline - time.monotonic()) <= 0.05:
+                break
+            try:
+                page_body = read("history", start=start, limit=page_size)
+            except Exception:
+                if start > 0:
+                    # Preserve already-collected queue and recent history slots.
+                    break
+                raise
+            slots = page_body.get("slots") or []
+            if not slots:
+                break
+            page = tuple(str(row.get("nzo_id") or "") for row in slots if isinstance(row, dict))
+            if page in seen_pages:
+                break
+            seen_pages.add(page)
+            history_slots.extend(slots)
+            if len(slots) < page_size:
+                break
+            start += len(slots)
         jobs = {}
         speed = _finite(queue.get("kbpersec")) or 0
         for slot in queue.get("slots") or []:
@@ -751,7 +833,7 @@ class SABnzbd(_UsenetJobs):
                 eta=self._seconds_left(slot.get("timeleft")) if running else None)
             if running:
                 speed = 0   # One speed for all of SABnzbd, so it is given once.
-        for slot in history.get("slots") or []:
+        for slot in history_slots:
             if not isinstance(slot, dict) or not slot.get("nzo_id"):
                 continue
             state = self._HISTORY_STATES.get(str(slot.get("status") or "").lower(), "unpacking")

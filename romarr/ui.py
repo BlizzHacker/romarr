@@ -12259,6 +12259,7 @@ RENDER.media=()=>settingsPage('Media Management',
   +chk('clamav_enabled','Scan downloads with ClamAV before importing them',SETTINGS.clamav_enabled)
   +fld('clamav_address','ClamAV address',SETTINGS.clamav_address||'','text',
      'placeholder="tcp://clamav:3310 or /run/clamav/clamd.sock"')
+  +chk('clamav_skip_oversized','Skip oversized ROM/game-data files over ClamAV’s StreamMaxLength / 4 GiB limit (oversized executables/scripts are still refused)',SETTINGS.clamav_skip_oversized)
   +`<div style="color:var(--dim);font-size:11.5px;margin:-6px 0 12px">
      An infected download is refused and blocklisted; while ClamAV cannot be
      reached, finished downloads wait instead of going in unscanned. System &rarr;

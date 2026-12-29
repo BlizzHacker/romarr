@@ -594,6 +594,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # clamav.py). The address is clamd's: tcp://host:3310, or a socket path.
     "clamav_enabled": False,
     "clamav_address": "",
+    # Allow non-executable data files (e.g. >4 GiB PC repack .bin blobs or disc
+    # images) that exceed ClamAV's StreamMaxLength / 4 GiB hard ceiling to
+    # import after all scannable files (including executables) pass ClamAV.
+    "clamav_skip_oversized": False,
     "scanner_defender_enabled": False,
     "scanner_mwm_enabled": False,
     "scanner_mwm_url": "",

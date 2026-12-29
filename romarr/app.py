@@ -9303,6 +9303,7 @@ class ROMarr:
             client_protocol = str(getattr(client, "protocol", "") or "")
             if collection and (not row.download_client or client_id != row.download_client):
                 continue
+            completed_errored = False
             try:
                 completed = getattr(client, "completed", None)
                 if callable(completed):
@@ -9317,7 +9318,23 @@ class ROMarr:
                         if matches(item, client_id, client_protocol):
                             return True
                     if getattr(client, "_last_api_error", False):
-                        errored = True
+                        completed_errored = True
+                # Direct per-job lookup (e.g. SABnzbd history?nzo_ids=...) so
+                # a finished job past a truncated history page is never retired
+                # as stalled, while a definitive False supersedes a truncated
+                # bulk-history walk.
+                job_lookup = getattr(client, "job_completed", None)
+                if callable(job_lookup) and getattr(row, "download_id", ""):
+                    if not row.download_client or client_id == row.download_client:
+                        direct = job_lookup(row.download_id)
+                        if direct is True:
+                            return True
+                        if direct is False:
+                            completed_errored = False
+                        elif direct is None:
+                            errored = True
+                if completed_errored:
+                    errored = True
             except Exception:
                 errored = True
             try:
