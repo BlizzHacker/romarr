@@ -158,6 +158,32 @@ class Contract:
                     if isinstance(items, list) and len(items) >= len(SEEDED_ROMS):
                         if all(item.get("files") for item in items):
                             return f"scan found {count} ROMs"
+                        # RomM 5.4.x ignores `with_files=true` on the list
+                        # endpoint and only returns `files` on /api/roms/{id}.
+                        ready = True
+                        for item in items:
+                            rom_id = item.get("id")
+                            if rom_id is None:
+                                ready = False
+                                break
+                            detail_resp = requests.get(
+                                f"{self.base}/api/roms/{rom_id}",
+                                headers=self.romm._headers(),
+                                timeout=30,
+                            )
+                            detail = detail_resp.json() if detail_resp.ok else {}
+                            if not isinstance(detail, dict):
+                                ready = False
+                                break
+                            if "files" in detail:
+                                if not detail.get("files"):
+                                    ready = False
+                                    break
+                            elif not (detail.get("fs_name") and detail.get("sha1_hash")):
+                                ready = False
+                                break
+                        if ready:
+                            return f"scan found {count} ROMs"
                 except Exception:
                     pass
             time.sleep(3)
