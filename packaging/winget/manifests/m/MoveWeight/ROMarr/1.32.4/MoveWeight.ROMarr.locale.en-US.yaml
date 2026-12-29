@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.32.3
+PackageVersion: 1.32.4
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,11 +29,9 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Switch \.nsz\ / \.xcz\ in RomM review import (#879): Compressed Switch packages (\.nsz\ and \.xcz\) now route cleanly through RomM review import and are detected as existing base games for subsequent updates and DLC.
-  - Multi-side / multi-disk auto-import (#877, #879): Distinct sides, disks, discs, and tapes of the same game (including per-disk archives) now auto-select and import together without pausing in \import-review\.
-  - All-or-nothing multi-part verification (#877, #879): If any disk or side of a multi-part game fails DAT verification or staged checks, newly published parts are rolled back (preserving any pre-existing library files) and the game stays wanted.
-  - Configurable interactive preview probe timeout (#877, #879): \GET /api/v1/queue/import-plan\ now uses a 25s timeout (configurable via \ROMARR_QUEUE_PROBE_TIMEOUT\, up to 600s) instead of being clamped to the 5s background queue timeout, and retries if it joined a shorter background poll.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.3
+  - Full SABnzbd history paging: \SABnzbd.completed()\ and \SABnzbd._jobs()\ now page through the full category history (\start\ / \limit=100\, bounded by configured timeout) instead of stopping at the newest 100 entries.
+  - Direct per-job liveness lookup: \_download_liveness()\ now checks \SABnzbd.job_completed(nzo_id)\ (\history?nzo_ids=...\) before retiring a row as stalled, so completed downloads behind a large backlog are never blocklisted, while genuinely missing jobs still retire normally.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.4
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

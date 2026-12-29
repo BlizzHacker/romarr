@@ -87,6 +87,15 @@
   </keywords>
 
   <releases>
+    <release version="1.32.4" date="2026-12-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.4</url>
+      <description>
+        <ul>
+          <li>Full SABnzbd history paging: \SABnzbd.completed()\ and \SABnzbd._jobs()\ now page through the full category history (\start\ / \limit=100\, bounded by configured timeout) instead of stopping at the newest 100 entries.</li>
+          <li>Direct per-job liveness lookup: \_download_liveness()\ now checks \SABnzbd.job_completed(nzo_id)\ (\history?nzo_ids=...\) before retiring a row as stalled, so completed downloads behind a large backlog are never blocklisted, while genuinely missing jobs still retire normally.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.32.3" date="2026-12-29">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.3</url>
       <description>
