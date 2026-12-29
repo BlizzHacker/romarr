@@ -129,6 +129,25 @@ def test_a_library_configured_through_a_symlink_hides_its_retired_entry(tmp_path
     assert [row[1] for row in svc._romm_leftovers] == ["1"]
 
 
+def test_a_library_root_in_a_symlink_loop_does_not_stop_the_refresh(tmp_path, monkeypatch):
+    """Python 3.11 and 3.12 raise RuntimeError resolving a symlink loop; later versions do not."""
+    import pathlib
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    real = pathlib.Path.resolve
+
+    def resolve(self, strict=False):
+        if self == loop:
+            raise RuntimeError(f"Symlink loop from {self!r}")
+        return real(self, strict=strict)
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve)
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(tmp_path / "local"),
+                      "ROMARR_API_KEY": "k"}, defer_dats=True)
+    svc._remember_retired(str(tmp_path / "elsewhere" / "Old.sfc"), "snes")
+    assert svc._retired_names({"path": str(loop)}) == set()
+
+
 def test_replacements_recorded_only_in_history_are_hidden_too(tmp_path):
     def replaced(svc, root):
         old, new = root / "snes" / "Alien 3 (USA) (Rev 1).zip", root / "snes" / "Alien 3 (USA).sfc"

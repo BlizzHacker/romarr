@@ -18145,7 +18145,11 @@ class ROMarr:
         # Replacement requests store resolved paths; a root given through a
         # symlink must match them too.
         root = Path(self.library_root(cfg))
-        roots = {root, root.resolve()}
+        roots = {root}
+        try:
+            roots.add(root.resolve())
+        except (OSError, RuntimeError):
+            pass  # a root that cannot be resolved (a symlink loop) is matched as configured
         paths = {(str(item.get("path") or ""), item.get("platform"))
                  for item in self.store.list_items("retired_files")}
         for event in self.store.history(limit=0, kind="replaced"):
