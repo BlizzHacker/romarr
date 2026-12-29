@@ -916,5 +916,8 @@
   "RetroAchievements compatibility": "RetroAchievements-Kompatibilität",
   "Release Preferences": "Bevorzugte Versionen",
   "Imports only releases RetroAchievements supports on cartridge platforms, lists unsupported library files under Wanted → Repairs, and keeps revision advice from trading a supported release away. Needs the server’s RetroAchievements Web API key.": "Importiert auf Modul-Plattformen nur Versionen, die RetroAchievements unterstützt, listet nicht unterstützte Bibliotheksdateien unter Gesucht → Reparaturen auf und verhindert, dass die Revisionsempfehlung eine unterstützte Version ersetzt. Benötigt den RetroAchievements-Web-API-Schlüssel des Servers.",
-  "Skip oversized ROM/game-data files over ClamAV’s StreamMaxLength / 4 GiB limit (oversized executables/scripts are still refused)": "Übergroße ROM-/Spieldatendateien über dem ClamAV-Limit (StreamMaxLength / 4 GiB) überspringen (übergroße ausführbare Dateien/Skripte werden weiterhin abgelehnt)"
+  "Skip oversized ROM/game-data files over ClamAV’s StreamMaxLength / 4 GiB limit (oversized executables/scripts are still refused)": "Übergroße ROM-/Spieldatendateien über dem ClamAV-Limit (StreamMaxLength / 4 GiB) überspringen (übergroße ausführbare Dateien/Skripte werden weiterhin abgelehnt)",
+  "Per-platform allowed indexers & plugins": "Erlaubte Indexer & Plugins pro Plattform",
+  "Save platform sources": "Plattform-Quellen speichern",
+  "Allow all sources": "Alle Quellen erlauben"
 }

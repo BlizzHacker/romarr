@@ -549,6 +549,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_standard_strict": False,
     "preferred_formats": {},
     "platform_profiles": {},         # slug -> {min_size_mb, max_size_mb, ...}
+    "platform_sources": {},          # slug -> [allowed source ids: "prowlarr", "indexer:<id>", "indexer-type:<type>", "hub:<plugin>"]
     "protocol": "torrent",       # Legacy settings API key. Grabs use the release protocol.
     # Remote path mappings, the same concept Radarr and Sonarr expose.
     #
@@ -2193,6 +2194,27 @@ class Store:
             if not 0 <= hours <= 8760:
                 raise ValueError("auto_clear_imported_queue_hours must be between 0 and 8760")
             patch = dict(patch, auto_clear_imported_queue_hours=hours)
+        if "platform_sources" in patch:
+            raw_sources = patch["platform_sources"]
+            if raw_sources is None:
+                raw_sources = {}
+            if not isinstance(raw_sources, dict):
+                raise ValueError("platform_sources must be a mapping of platform slug to list of source IDs")
+            cleaned: dict[str, list[str]] = {}
+            for slug, entries in raw_sources.items():
+                key = str(slug or "").strip().lower()
+                if not key or len(key) > 64:
+                    continue
+                if isinstance(entries, str):
+                    entries = [s.strip() for s in entries.split(",") if s.strip()]
+                if not isinstance(entries, (list, tuple)):
+                    raise ValueError(f"platform_sources[{key!r}] must be a list of source IDs")
+                items = list(dict.fromkeys(
+                    str(s or "").strip().lower() for s in entries if str(s or "").strip()
+                ))
+                if items:
+                    cleaned[key] = items
+            patch = dict(patch, platform_sources=cleaned)
         if "ui_language" in patch:
             from . import i18n
             value = str(patch["ui_language"] or "").strip().lower()
