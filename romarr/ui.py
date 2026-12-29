@@ -4106,13 +4106,13 @@ RENDER.hub=async()=>{
       const slug=b.dataset.slug, action=b.dataset.act;
       if(action==='uninstall'&&!confirm('Uninstall plugin "'+slug+'"?')) return;
       b.disabled=true; b.textContent='Working…'; actionError='';
+      let result={};
       try{
         const endpoint=(action==='update-all'||action==='update-one')?'/api/v1/hub/plugin/update-all':'/api/v1/hub/plugin';
         const reqBody=action==='update-all'?{}:(action==='update-one'?{slug}:{slug,action});
         const r=await fetch(endpoint,{method:'POST',
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify(reqBody)});
-        let result={};
         try{result=await r.json();}catch(_){result={};}
         if(!r.ok||result.ok!==true){
           actionError=result.error||result.reason
@@ -4125,8 +4125,14 @@ RENDER.hub=async()=>{
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
-      if(action==='update-one'&&!actionError) toast('Updated '+slug+'.');
-      if(action==='update-all'&&!actionError) toast('Plugins updated.');
+      if(action==='update-one'&&!actionError){
+        const didUpdate=Array.isArray(result.updated)&&result.updated.includes(slug);
+        toast(didUpdate?('Updated '+slug+'.'):(result.message||(slug+' is already up to date.')));
+      }
+      if(action==='update-all'&&!actionError){
+        const n=Array.isArray(result.updated)?result.updated.length:0;
+        toast(result.message||(n?'Plugins updated.':'No plugin updates found.'));
+      }
       if(action==='uninstall'&&!actionError) toast('Uninstalled '+slug+'.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
