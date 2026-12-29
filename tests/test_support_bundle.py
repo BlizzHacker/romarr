@@ -311,6 +311,23 @@ def test_mixed_case_percent_escaped_credentials(encoded):
     assert sb.scrub_text("AA%2Bbb%2fcc", literals=["aa+bb/cc"]) == "AA%2Bbb%2fcc"
 
 
+@pytest.mark.parametrize("encoded", [
+    "alpha+beta%20gamma", "alpha%20beta+gamma",
+    "alpha+beta+gamma", "alpha%20beta%20gamma",
+])
+def test_mixed_space_encoded_credentials(encoded):
+    """Each encoded space may independently use a plus or percent escape."""
+    assert sb.scrub_text(encoded, literals=["alpha beta gamma"]) == sb.REDACTED
+    assert sb.scrub_text("Alpha+beta%20gamma", literals=["alpha beta gamma"]) == "Alpha+beta%20gamma"
+
+
+def test_space_encoding_preserves_longer_overlapping_secrets():
+    """Variable-length space matches cannot hide a longer literal match."""
+    assert sb.scrub_text("a+b+cD", literals=["a b c", "a+b+cD"]) == sb.REDACTED
+    assert sb.scrub_text("a%2Bb+c%20d", literals=["a+b c d"]) == sb.REDACTED
+    assert sb.scrub_text("a+b+c%20d", literals=["a+b c d"]) == "a+b+c%20d"
+
+
 def test_quoted_credential_escaped_backslashes():
     """Quoted field scrubbing accepts escaped characters without leaking suffixes."""
     raw = r'password="very\\private \"quoted\" value"'

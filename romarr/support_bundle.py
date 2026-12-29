@@ -33,7 +33,7 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote
 
 log = logging.getLogger(__name__)
 
@@ -131,14 +131,20 @@ def scrub_text(text: str, *, roots: dict | None = None,
 def _mask_known(text: str, roots: dict, literals: list | tuple) -> str:
     """Mask the union of original sensitive ranges, retaining whole-root labels."""
     values = {}
+    space_patterns = set()
     for value in literals:
         if value is not None and value != "":
             plain = str(value)
             values[re.escape(plain)] = len(plain)
-            for encoded in {quote(plain, safe=""), quote_plus(plain, safe="")}:
-                # Only percent-escape hex digits are case-insensitive.
-                pattern = re.sub(r"%[0-9A-F]{2}", lambda m: f"(?i:{m.group()})",
-                                 re.escape(encoded))
+            encoded = quote(plain, safe="")
+            # Only percent-escape hex digits are case-insensitive; each
+            # encoded space can independently use %20 or a form-style plus.
+            pattern = re.sub(r"%[0-9A-F]{2}",
+                             lambda m: r"(?:%20|\+)" if m.group() == "%20" else f"(?i:{m.group()})",
+                             re.escape(encoded))
+            if "%20" in encoded:
+                space_patterns.add(pattern)
+            else:
                 values[pattern] = len(encoded)
     # All shape and literal matches must use the original text. Redacting
     # a short known secret inside a label first can conceal another secret.
@@ -162,6 +168,11 @@ def _mask_known(text: str, roots: dict, literals: list | tuple) -> str:
         # beginning at the same index without producing shorter fragments.
         pattern = re.compile("(?=(" + "|".join(sorted(values, key=lambda v: (-values[v], v))) + "))")
         ranges.extend((m.start(1), m.end(1), REDACTED) for m in pattern.finditer(text))
+    # A space pattern has variable length. Match each independently so
+    # a shorter form cannot hide a longer overlapping literal.
+    for variant in space_patterns:
+        ranges.extend((m.start(1), m.end(1), REDACTED)
+                      for m in re.finditer("(?=(" + variant + "))", text))
     for real, label in roots.items():
         for variant in {real, real.replace("\\", "/"), real.replace("/", "\\")} - {"", "/", "\\"}:
             flags = re.I if re.match(r"^[A-Za-z]:", variant) else 0
