@@ -159,9 +159,16 @@ class Contract:
                         if all(item.get("files") for item in items):
                             return f"scan found {count} ROMs"
                         # RomM 5.4.x ignores `with_files=true` on the list
-                        # endpoint and only returns `files` on /api/roms/{id}.
+                        # endpoint and leaves `files` empty for single-file
+                        # ROMs on /api/roms/{id}. Verify each ROM is actually
+                        # downloadable via /content/ within the remaining budget.
+                        from urllib.parse import quote
                         ready = True
                         for item in items:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                ready = False
+                                break
                             rom_id = item.get("id")
                             if rom_id is None:
                                 ready = False
@@ -169,20 +176,30 @@ class Contract:
                             detail_resp = requests.get(
                                 f"{self.base}/api/roms/{rom_id}",
                                 headers=self.romm._headers(),
-                                timeout=30,
+                                timeout=min(30.0, rem),
                             )
                             detail = detail_resp.json() if detail_resp.ok else {}
                             if not isinstance(detail, dict):
                                 ready = False
                                 break
-                            if "files" in detail:
-                                if not detail.get("files"):
-                                    ready = False
-                                    break
-                            elif not (detail.get("fs_name") and detail.get("sha1_hash")):
+                            if detail.get("files"):
+                                continue
+                            fs_name = str(detail.get("fs_name") or item.get("fs_name") or "").strip()
+                            rem = deadline - time.monotonic()
+                            if not fs_name or rem <= 0:
                                 ready = False
                                 break
-                        if ready:
+                            probe_headers = dict(self.romm._headers())
+                            probe_headers["Range"] = "bytes=0-0"
+                            probe = requests.get(
+                                f"{self.base}/api/roms/{rom_id}/content/{quote(fs_name, safe='')}",
+                                headers=probe_headers,
+                                timeout=min(30.0, rem),
+                            )
+                            if probe.status_code not in (200, 206):
+                                ready = False
+                                break
+                        if ready and time.monotonic() <= deadline:
                             return f"scan found {count} ROMs"
                 except Exception:
                     pass

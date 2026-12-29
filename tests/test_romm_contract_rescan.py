@@ -15,8 +15,8 @@ def _load_contract():
     return mod
 
 
-def test_rescan_and_wait_falls_back_to_rom_detail_for_romm_5_4(monkeypatch):
-    """RomM 5.4.0 omits `files` on /api/roms; rescan_and_wait checks /api/roms/{id}."""
+def test_rescan_and_wait_falls_back_to_content_probe_for_romm_5_4(monkeypatch):
+    """RomM 5.4.0 returns empty `files` for single-file ROMs; probe /content/."""
     mod = _load_contract()
     contract = mod.Contract("http://127.0.0.1:8089", expect_version="5.4.0")
     contract.romm = SimpleNamespace(
@@ -31,13 +31,20 @@ def test_rescan_and_wait_falls_back_to_rom_detail_for_romm_5_4(monkeypatch):
         if url.endswith("/api/roms"):
             return SimpleNamespace(
                 ok=True,
+                status_code=200,
                 json=lambda: {"items": [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]},
             )
         if url.endswith("/api/roms/1"):
-            return SimpleNamespace(ok=True, json=lambda: {"id": 1, "files": [{"id": 10}]})
+            return SimpleNamespace(
+                ok=True, status_code=200, json=lambda: {"id": 1, "files": [], "fs_name": "A.nes"}
+            )
         if url.endswith("/api/roms/2"):
-            return SimpleNamespace(ok=True, json=lambda: {"id": 2, "files": [{"id": 20}]})
-        return SimpleNamespace(ok=False, json=lambda: {})
+            return SimpleNamespace(
+                ok=True, status_code=200, json=lambda: {"id": 2, "files": [], "fs_name": "B.gba"}
+            )
+        if "/content/" in url:
+            return SimpleNamespace(ok=True, status_code=206, json=lambda: {})
+        return SimpleNamespace(ok=False, status_code=404, json=lambda: {})
 
     monkeypatch.setattr(mod.requests, "get", fake_get)
     result = contract.rescan_and_wait()
@@ -45,7 +52,9 @@ def test_rescan_and_wait_falls_back_to_rom_detail_for_romm_5_4(monkeypatch):
     assert calls == [
         "http://127.0.0.1:8089/api/roms",
         "http://127.0.0.1:8089/api/roms/1",
+        "http://127.0.0.1:8089/api/roms/1/content/A.nes",
         "http://127.0.0.1:8089/api/roms/2",
+        "http://127.0.0.1:8089/api/roms/2/content/B.gba",
     ]
 
 
