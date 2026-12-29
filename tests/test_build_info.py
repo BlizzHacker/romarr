@@ -155,7 +155,9 @@ def _check_docker_build_steps(workflow):
         push = push_match.group(1) if push_match else ""
         load_match = re.search(r"(?m)^          load: (.+?)[ \t]*$", step)
         load = load_match.group(1) if load_match else ""
-        if push in {"true", "${{ github.event_name != 'pull_request' }}"}:
+        if push in {"true", "${{ github.event_name != 'pull_request' }}",
+                    "${{ github.repository == 'BlizzHacker/romarr' && github.repository_id == "
+                    "'1314859463' && github.event_name != 'pull_request' }}"}:
             build_roles.add((selected_file, "publish"))
         if load == "true":
             build_roles.add((selected_file, "smoke"))
@@ -279,7 +281,7 @@ def test_docker_build_step_validator_rejects_misconfigured_steps():
         )),
         "non-standard Dockerfile": bad_dockerfile,
         "push disabled": workflow.replace(
-            "push: ${{ github.event_name != 'pull_request' }}", "push: false", 1
+            "push: ${{ github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request' }}", "push: false", 1
         ),
     }
     for label, changed in bad_cases.items():

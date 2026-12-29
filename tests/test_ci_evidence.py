@@ -36,11 +36,19 @@ def junit(args, body='<testcase name="private-token-example"/>', **totals):
     return path
 
 
+@pytest.fixture(autouse=True)
+def workflow_identity(monkeypatch):
+    """Default to the canonical Actions repository identity."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", ci.REPOSITORY)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_ID))
+    monkeypatch.setenv("CI_EVIDENCE_BASE", BASE)
+
+
 def prepared(args, monkeypatch):
     """Provide successful raw facts while retaining real collector and gate."""
-    ci.write(args.private / "pin.json", dict(head=HEAD, base=BASE, pr="188", ref=args.ref))
+    ci.write(args.private / "pin.json", dict(head=HEAD, base=BASE, pr="188", ref=args.ref, repository=ci.REPOSITORY, repo_id=ci.REPOSITORY_ID))
     ci.write(args.private / "run.json", dict(environment="PASS", test="PASS", exit=0))
-    monkeypatch.setattr(ci, "live", lambda *a: dict(head=HEAD, base=BASE))
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: dict(head=HEAD, base=BASE))
     monkeypatch.setattr(ci, "clean", lambda *a: True)
     monkeypatch.setenv("ARTIFACT_STATUS", "success")
     junit(args)
@@ -68,8 +76,8 @@ def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypa
                     "-c", "user.email=test@example.invalid", "commit", "-qm", "Public base"], check=True)
     base = subprocess.check_output(["git", "-C", args.root, "rev-parse", "HEAD"], text=True).strip()
     target = dict(head=HEAD, base=base)
-    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref))
-    monkeypatch.setattr(ci, "live", lambda *a: target)
+    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref, repository=ci.REPOSITORY, repo_id=ci.REPOSITORY_ID))
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: target)
     junit(args, '<testcase classname="tests.test_sample.TestSuite" name="test_visible[private-value]">'
                 '<failure>private traceback</failure></testcase>'
                 '<testcase classname="tests.test_sample" name="test_private"><error/></testcase>',
@@ -90,7 +98,7 @@ def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypa
 @pytest.mark.parametrize("changed", ["head", "base"])
 def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, changed):
     prepared(args, monkeypatch)
-    monkeypatch.setattr(ci, "live", lambda *a: dict(head=HEAD, base=BASE) | {changed: "c" * 40})
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: dict(head=HEAD, base=BASE) | {changed: "c" * 40})
     ci.finalize(args)
     assert ci.read(args.public / "summary.json")["source"] == "STALE_OR_UNVERIFIED"
     assert not ci.gate(args)
@@ -98,7 +106,7 @@ def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, change
 
 def test_metadata_unavailable_is_unverified(args, monkeypatch):
     prepared(args, monkeypatch)
-    def unavailable(*a):
+    def unavailable(*a, **kw):
         """Represent denied or unavailable postcheck metadata."""
         raise OSError("secret detail")
     monkeypatch.setattr(ci, "live", unavailable)
@@ -159,10 +167,14 @@ def test_missing_runtime_is_environment_failure(args, monkeypatch):
 
 def test_official_base_identity_and_full_sha_are_required():
     data = dict(number=188, state="open", head=dict(sha=HEAD),
-                base=dict(sha=BASE, repo=dict(full_name="fork/romarr")))
+                base=dict(sha=BASE, repo=dict(full_name="fork/romarr", id=ci.REPOSITORY_ID)))
     with pytest.raises(ValueError, match="source identity"):
         ci.live("188", "", fetch=lambda _: data)
     data["base"]["repo"]["full_name"] = ci.REPOSITORY
+    data["base"]["repo"]["id"] = 99
+    with pytest.raises(ValueError, match="source identity"):
+        ci.live("188", "", fetch=lambda _: data)
+    data["base"]["repo"]["id"] = ci.REPOSITORY_ID
     data["head"]["sha"] = "abc123"
     with pytest.raises(ValueError, match="commit identifier"):
         ci.live("188", "", fetch=lambda _: data)
@@ -236,7 +248,7 @@ def test_metadata_api_fails_closed_outside_retry_budget(monkeypatch, code, retry
 def test_source_pin_reports_why_it_rejected_a_checkout(args, monkeypatch, repository, head, clean, message):
     """Keep the repository, live head and checkout gates independently enforced."""
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
-    monkeypatch.setattr(ci, "live", lambda *a: {"head": head, "base": BASE})
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: {"head": head, "base": BASE})
     monkeypatch.setattr(ci, "clean", lambda *a: clean)
     with pytest.raises(ci.SourcePinError, match=message):
         ci.pin(args)
@@ -399,7 +411,7 @@ def test_ls_remote_prefers_the_peeled_commit_of_an_annotated_tag(monkeypatch):
 
     monkeypatch.setattr(ci.subprocess, "check_output", run)
     assert ci.ls_remote("refs/tags/v1.25.0") == HEAD
-    assert calls[0][:4] == ["git", "ls-remote", "--", "https://github.com/BlizzHacker/romarr"]
+    assert calls[0][:6] == ["git", "-c", "http.followRedirects=false", "ls-remote", "--", "https://github.com/BlizzHacker/romarr"]
 
 
 def test_ls_remote_rejects_a_missing_ref(monkeypatch):
@@ -519,3 +531,78 @@ def test_metadata_opener_rejects_redirects():
     request.add_unredirected_header("Authorization", "Bearer test-token")
     for target in ("https://example.org/collect", "https://api.github.com/other"):
         assert ci.NoMetadataRedirect().redirect_request(request, None, 302, "", {}, target) is None
+
+
+def fork_metadata(name, repo_id):
+    """Build a public fork response with an independent ultimate source."""
+    return {"full_name": name, "id": repo_id, "fork": True, "private": False,
+            "source": {"full_name": ci.REPOSITORY, "id": ci.REPOSITORY_ID}}
+
+
+@pytest.mark.parametrize("name", ["alice/romarr", "bob/renamed-romarr", "nested-owner/romarr.fork"])
+def test_any_public_fork_in_the_official_network_is_accepted(args, monkeypatch, name):
+    repo_id = 123456789
+    monkeypatch.setenv("GITHUB_REPOSITORY", name)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(repo_id))
+    calls = []
+    def fetch(path, *, repository):
+        calls.append((path, repository))
+        if not path:
+            return fork_metadata(name, repo_id)
+        return {"number": 188, "state": "open", "head": {"sha": HEAD},
+                "base": {"sha": BASE, "repo": {"full_name": name, "id": repo_id}}}
+    monkeypatch.setattr(ci, "api", fetch)
+    monkeypatch.setattr(ci, "clean", lambda *a: True)
+    ci.pin(args)
+    ci.write(args.private / "run.json", dict(environment="PASS", test="PASS", exit=0))
+    junit(args)
+    ci.finalize(args)
+    monkeypatch.setenv("ARTIFACT_STATUS", "success")
+    assert ci.gate(args)
+    assert ci.read(args.public / "summary.json")["repository"] == name
+    assert calls == [("", name), ("pulls/188", name)] * 2
+
+
+@pytest.mark.parametrize("change", [
+    {"id": 1}, {"full_name": "someone/other"}, {"fork": False}, {"private": True},
+    {"source": {"full_name": ci.REPOSITORY, "id": 1}},
+    {"source": {"full_name": "unrelated/romarr", "id": ci.REPOSITORY_ID}},
+    {"source": None},
+])
+def test_unrelated_or_mismatched_fork_metadata_is_rejected(monkeypatch, change):
+    name, repo_id = "owner/romarr", 12345
+    monkeypatch.setenv("GITHUB_REPOSITORY", name)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(repo_id))
+    with pytest.raises(ci.SourcePinError, match="not a verified"):
+        ci.repository_identity(lambda path, *, repository: fork_metadata(name, repo_id) | change)
+
+
+@pytest.mark.parametrize("name", ["https://github.com/owner/romarr", "owner/../romarr", "owner/..",
+                                 "owner/romarr?query", "owner/romarr#fragment"])
+def test_invalid_repository_never_reaches_metadata_api(monkeypatch, name):
+    monkeypatch.setenv("GITHUB_REPOSITORY", name)
+    with pytest.raises(ci.SourcePinError, match="invalid workflow repository"):
+        ci.repository_identity(lambda *a, **kw: pytest.fail("unexpected request"))
+
+
+def test_fork_identity_change_after_tests_is_unverified(args, monkeypatch):
+    prepared(args, monkeypatch)
+    monkeypatch.setattr(ci, "repository_identity", lambda: ("owner/romarr", 12345))
+    ci.finalize(args)
+    assert ci.read(args.public / "summary.json")["source"] == "STALE_OR_UNVERIFIED"
+    assert not ci.gate(args)
+
+
+def test_pr_event_base_must_match_live_base(args, monkeypatch):
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: {"head": HEAD, "base": HEAD})
+    with pytest.raises(ci.SourcePinError, match="event base"):
+        ci.pin(args)
+
+
+def test_fork_metadata_request_uses_exact_api_host_and_route(monkeypatch):
+    name = "owner/renamed-romarr"
+    def fetch(request, *, timeout):
+        assert request.full_url == "https://api.github.com/repos/" + name
+        return _Response(fork_metadata(name, 12345))
+    monkeypatch.setattr(ci, "urlopen", fetch)
+    assert ci.api("", repository=name) == fork_metadata(name, 12345)

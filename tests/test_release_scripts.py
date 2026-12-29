@@ -506,3 +506,31 @@ def test_pre_rendered_rc_still_requires_authenticated_receipt(packaging_tree, mo
     args = Namespace(tag="v1.30.0-rc.1", root=str(packaging_tree), release_dir=str(packaging_tree))
     with pytest.raises(ReleaseError, match="offline RC receipt"):
         cmd_bump(args)
+
+
+def test_candidate_source_tag_requires_matching_version_files(tmp_path, monkeypatch, capsys):
+    """No published fork tag is needed; the checked-out version files must agree."""
+    from release_cli import main
+
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    source_tree(tmp_path, "2.0.0", 100)
+    assert main(["source-tag", "--root", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    assert "output: tag=v2.0.0" in output
+    assert "output: version_code=100" in output
+    (tmp_path / versions.GRADLE).write_text(GRADLE % (100, "1.0.0"), encoding="utf-8")
+    assert main(["source-tag", "--root", str(tmp_path)]) == 1
+    assert "Version mismatch" in capsys.readouterr().err
+
+
+def test_unpublished_candidate_rehearses_its_exact_packaging_version(packaging_tree):
+    """Validate candidate packaging in scratch space without inventing release metadata."""
+    version = versions.csproj_version(versions.read(ROOT, versions.CSPROJ))
+    versions.check_versions(ROOT, version)
+    current = pkg.detect_version(packaging_tree)
+    if current == version:
+        assert pkg.verify(packaging_tree, version) == []
+    else:
+        rehearsal = facts()
+        assert pkg.bump(packaging_tree, version, rehearsal)
+        assert pkg.verify(packaging_tree, version, rehearsal) == []
