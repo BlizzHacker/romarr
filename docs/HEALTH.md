@@ -28,7 +28,7 @@ Health checks share a 25-second probe budget. A prior check that is still runnin
 * `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false}`: run one fix.
 * `GET /api/v1/health/support-bundle`: download the redacted support bundle (zip).
 
-Health requests that reach the server record one outcome with elapsed time in Logs. Identical report outcomes (automatic or manual) and repeated access denials are coalesced for five minutes; explicit scans, repairs and backups record their results individually. An HTTP 200 scan with unavailable or incomplete application data is recorded as a warning. Request details, credentials and raw exception tracebacks are not included in these operation summaries.
+Health requests that reach the server record one outcome with elapsed time in Logs. Identical report outcomes (automatic or manual) and repeated access denials are coalesced for five minutes; explicit scans, repairs and backups record their results individually. An HTTP 200 scan is recorded as a warning when the response identifies unavailable or incomplete data. A revision scan with no cached library data returns an empty result without that indication, so its outcome can be logged as completed. Request details, credentials and raw exception tracebacks are not included in these operation summaries.
 
 ## One-click fixes
 
