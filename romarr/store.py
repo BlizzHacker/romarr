@@ -342,6 +342,19 @@ def normalize_legacy_update_toggles(settings: dict[str, Any]) -> list[str]:
     return disabled
 
 
+def _retroachievements_switch(patch: dict[str, Any]) -> dict[str, Any]:
+    """The settings with the old import rule and the compatibility switch in step.
+
+    They move together, so an API client or a backup that sets either is
+    understood, and turning the switch off cannot leave the old rule on.
+    """
+    if "retroachievements_compatibility" in patch:
+        return dict(patch, import_require_retroachievements=patch["retroachievements_compatibility"])
+    if "import_require_retroachievements" in patch:
+        return dict(patch, retroachievements_compatibility=patch["import_require_retroachievements"])
+    return patch
+
+
 def _validate_retroachievements_criteria(settings: dict[str, Any]) -> None:
     """Refuse criteria the release ranking cannot apply."""
     for key in ("retroachievements_other_languages", "retroachievements_tagged_releases",
@@ -2056,6 +2069,8 @@ class Store:
     def restore_settings(self, settings: dict[str, Any]) -> None:
         """Restore config with the same update-toggle rules as General settings."""
         _validate_update_toggles(settings)
+        _validate_retroachievements_criteria(settings)
+        settings = _retroachievements_switch(settings)
         with self._lock:
             previous = self.settings.copy()
             self._invalidate_update_check_if_channel_changed(settings)
@@ -2103,13 +2118,7 @@ class Store:
         """
         _validate_update_toggles(patch)
         _validate_retroachievements_criteria(patch)
-        # The old import rule and the compatibility switch move together, so
-        # an API client that sets either is understood and turning the switch
-        # off cannot leave the old rule on.
-        if "retroachievements_compatibility" in patch:
-            patch = dict(patch, import_require_retroachievements=patch["retroachievements_compatibility"])
-        elif "import_require_retroachievements" in patch:
-            patch = dict(patch, retroachievements_compatibility=patch["import_require_retroachievements"])
+        patch = _retroachievements_switch(patch)
         # Validate before changing any settings: a rejected mapping must not
         # commit unrelated fields from the same API request.
         mapping = (validate_dat_catalog_platforms(patch["dat_catalog_platforms"])

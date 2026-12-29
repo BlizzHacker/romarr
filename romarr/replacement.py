@@ -72,34 +72,66 @@ def retire(old: Path, imported: Iterable[Path], roots: Iterable[Path]) -> Retire
         target = replacement_target(shown, roots)
     except ValueError as exc:
         return Retired(False, shown, f'not retired: {exc}')
+    imported = [Path(kept) for kept in imported]
     for kept in imported:
-        if _same_file(target, Path(kept)):
+        if _same_file(target, kept):
             return Retired(False, shown, 'not retired: it is the file that was just imported')
     try:
-        if hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
-            dfd = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        containing = [r for r in (Path(r).resolve() for r in roots) if target.is_relative_to(r)]
+        if not containing:
+            return Retired(False, shown, 'not retired: its library root changed')
+        root = max(containing, key=lambda r: len(r.parts))
+        kept_stats = []
+        for kept in imported:
             try:
-                st = os.lstat(target.name, dir_fd=dfd)
-                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                    return Retired(False, shown, 'not retired: it is no longer a regular file')
-                for kept in imported:
-                    try:
-                        if os.path.samestat(st, os.lstat(kept)):
-                            return Retired(False, shown, 'not retired: it is the file that was just imported')
-                    except OSError:
-                        pass
-                os.unlink(target.name, dir_fd=dfd)
-            finally:
-                os.close(dfd)
-        else:
-            mode = os.lstat(target).st_mode
-            if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
-                return Retired(False, shown, 'not retired: it is no longer a regular file')
-            os.unlink(target)
+                kept_stats.append(os.stat(kept))
+            except OSError:
+                pass
+        if not _unlink_beneath(root, target, kept_stats):
+            return Retired(False, shown, 'not retired: it is no longer a regular file, '
+                                         'or it is the file that was just imported')
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         return Retired(False, shown, f'could not delete it: {reason}')
     return Retired(True, shown, 'replaced file deleted')
+
+
+def _unlink_beneath(root: Path, target: Path, keep: Sequence[os.stat_result] = ()) -> bool:
+    '''Delete a regular file under the root without following a symlink on the way.
+
+    False, deleting nothing, when it is not a regular file, or when it is one
+    of the `keep` files (checked again right before the delete).
+
+    Where the OS allows, each directory below the root is opened relative to
+    the one above it, refusing symlinks, and the file is checked and deleted
+    through that last directory. A directory swapped for a symlink after the
+    target was validated then fails the walk instead of leading outside the root.
+    '''
+    parts = target.relative_to(root).parts
+    def deletable(found: os.stat_result) -> bool:
+        return (stat.S_ISREG(found.st_mode) and not stat.S_ISLNK(found.st_mode)
+                and not any(os.path.samestat(found, kept) for kept in keep))
+
+    if not ({os.open, os.stat, os.unlink} <= os.supports_dir_fd):
+        if not deletable(os.lstat(target)):
+            return False
+        os.unlink(target)
+        return True
+    # O_PATH (Linux) needs only search permission, as walking a path does;
+    # elsewhere a directory must also be readable to be opened.
+    flags = getattr(os, 'O_PATH', os.O_RDONLY) | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(root, flags)
+    try:
+        for part in parts[:-1]:
+            below = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        if not deletable(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)):
+            return False
+        os.unlink(parts[-1], dir_fd=fd)
+        return True
+    finally:
+        os.close(fd)
 
 
 #: Suffixes a release or file name may end in, dropped before names are compared.
@@ -117,14 +149,15 @@ _PLATFORM_TAGS = _NAME_SUFFIXES | frozenset((
     'game boy', 'game boy color', 'game boy advance', 'master system', 'game gear', 'pc engine',
     'turbografx 16', 'turbografx-16', 'tg16', 'atari 2600', '2600',
 ))
-_TAG = re.compile(r'\s*[(\[]([^()\[\]]*)[)\]]')
+_TAG = re.compile(r'[(\[]([^()\[\]]*)[)\]]')
 
 
 def _without_platform_tags(text: str) -> str:
     return _TAG.sub(lambda m: '' if m.group(1).strip().casefold() in _PLATFORM_TAGS else m.group(0), text)
 
 
-def _without_suffix(name: str) -> str:
+def without_suffix(name: str) -> str:
+    '''The name without a ROM or archive suffix (two, as in `Game.sfc.zip`); `v1.0` keeps its `.0`.'''
     text = str(name or '').strip()
     for _ in range(2):  # `Game.sfc.zip`
         stem, dot, suffix = text.rpartition('.')
@@ -132,6 +165,9 @@ def _without_suffix(name: str) -> str:
             break
         text = stem
     return text
+
+
+_without_suffix = without_suffix
 
 
 def release_titles(names: Iterable[str]) -> list[str]:
@@ -144,7 +180,7 @@ def release_titles(names: Iterable[str]) -> list[str]:
     '''
     titles = []
     for name in names:
-        title = re.split(r'\s*[(\[]', _without_suffix(name), maxsplit=1)[0].strip()
+        title = re.split(r'[(\[]', _without_suffix(name), maxsplit=1)[0].strip()
         if title and title not in titles:
             titles.append(title)
     return titles
@@ -187,7 +223,7 @@ def _identity(name: str):
     verified dump, says nothing about which release it is.
     '''
     text = _without_platform_tags(_without_suffix(name))
-    title = ' '.join(re.findall(r'[0-9a-z]+', re.split(r'\s*[(\[]', text, maxsplit=1)[0].casefold()))
+    title = ' '.join(re.findall(r'[0-9a-z]+', re.split(r'[(\[]', text, maxsplit=1)[0].casefold()))
     regions, languages, other = set(), None, []
     for bracket, content in _ALL_TAGS.findall(text):
         parts = [part.strip() for part in content.split(',') if part.strip()]
@@ -208,6 +244,12 @@ def _identity(name: str):
             languages = frozenset(low)
         else:
             other.append(' '.join(re.findall(r'[0-9a-z]+', content.casefold())))
+    # Words outside the tags after the title, as in `Alien 3 (USA) + Predator
+    # (USA)`, name something more than the release: they count as a tag.
+    rest = _ALL_TAGS.sub(' ', text[len(re.split(r'[(\[]', text, maxsplit=1)[0]):])
+    words = re.findall(r'[0-9a-z]+', rest.casefold())
+    if words:
+        other.append('+ ' + ' '.join(words))
     return title, frozenset(regions), languages, tuple(sorted(other))
 
 

@@ -234,9 +234,10 @@ is lifted, and the `wanted` event in History says so. Other blocks stay.
 
 **RomM keeps a replaced file's entry**, marked missing from the filesystem,
 and the new file becomes a new entry. With a RomM token that may write ROMs
-(`roms.write`), ROMarr removes that old entry from RomM's database when it
-deletes the file in a verified replacement, and later for entries left by
-earlier replacements once RomM reports them missing. It never deletes a file
+(`roms.write`), ROMarr removes that old entry from RomM's database once RomM
+itself reports the file missing: right after the replacement if RomM already
+does, otherwise on a later library refresh, after RomM's rescan. An entry RomM
+cannot be asked about yet is tried again on later refreshes. It never deletes a file
 this way (`delete_from_fs` is always empty). An entry with saves, states,
 screenshots, notes, or collections attached is kept, and History says what it
 holds (`cleaned`). Until it is removed, ROMarr hides such an entry, so the game

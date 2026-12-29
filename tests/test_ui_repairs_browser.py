@@ -29,7 +29,7 @@ def _serve(page, *, enabled=True, cases=(CASE,), config=None, posts=None):
         if path == "/api/v1/repairs":
             body = ({"enabled": False, "cases": []} if not enabled else
                     {"enabled": True, "cases": state["cases"], "retroachievements": "available",
-                     "summary": {"files": 1}, "handoff": {}})
+                     "summary": {"files": 1}, "handoff": {}, "library_reading": state.get("reading", False)})
             return route.fulfill(json=body)
         if path == "/api/v1/repairs/repair" and request.method == "POST":
             if posts is not None:
@@ -88,6 +88,43 @@ def test_a_repair_finishes_without_a_reload(managed_chromium):
     pw.expect(card).to_have_count(0)
 
 
+def test_a_case_missing_from_an_incomplete_answer_is_not_called_repaired(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(card.locator(".repair-result")).to_have_text("Searching for the release.")
+    state["cases"], state["reading"] = [], True  # the library is being read again
+    page.clock.run_for(8_500)
+    page.clock.run_for(8_500)
+    pw.expect(card.locator(".repair-status")).not_to_contain_text("Repaired.")
+    pw.expect(card.get_by_role("button", name="Repair With This Release", exact=True)).to_be_enabled()
+    state["reading"] = False
+    page.clock.run_for(8_500)
+    pw.expect(card.locator(".repair-status")).to_contain_text("Repaired.")
+
+
+def test_returning_to_repairs_keeps_watching_a_running_repair(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    page.locator(".repair-case").get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(page.locator(".repair-result")).to_have_text("Searching for the release.")
+    page.evaluate("location.hash='#calendar'")
+    page.clock.run_for(1_000)
+    page.evaluate("location.hash='#repairs'")
+    card = page.locator(".repair-case")
+    pw.expect(card.locator(".repair-state")).to_have_count(1)
+    state["cases"] = []  # the repair lands while the user is back on the page
+    page.clock.run_for(8_500)
+    pw.expect(card.locator(".repair-status")).to_contain_text("Repaired.")
+
+
 def test_with_the_switch_off_repairs_says_how_to_turn_it_on(managed_chromium):
     pw, browser = managed_chromium
     page = browser.new_page()
@@ -111,3 +148,39 @@ def test_turning_the_switch_on_shows_repairs_in_the_sidebar(managed_chromium):
     switch.check()
     page.locator("#s-save").click()
     pw.expect(page.locator("#nav-repairs")).to_have_js_property("hidden", False)
+
+
+def test_a_late_release_lookup_does_not_replace_a_newer_one(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+
+    def fixture(route):
+        path = urlsplit(route.request.url).path
+        if path == "/":
+            return route.fulfill(content_type="text/html", body=ui.page(retroachievements=True))
+        if path == "/api/v1/retroachievements/releases":
+            game = dict(p.split("=") for p in urlsplit(route.request.url).query.split("&"))["game"]
+            name = {"1": "Old Platform Game (USA)", "2": "New Platform Game (USA)"}[game]
+            return route.fulfill(json={"status": "available", "game_id": int(game), "title": name,
+                                       "releases": [{"name": name, "hash": game * 32, "english": "explicit",
+                                                     "patch_url": ""}]})
+        if path.startswith("/api/"):
+            return route.fulfill(json={})
+        return route.abort()
+
+    page.route("**/*", fixture)
+    page.goto("http://romarr.test/#calendar")
+    names = page.evaluate("""async () => {
+      const box = document.createElement('div'), input = document.createElement('input');
+      document.body.append(box, input);
+      let release;
+      const slow = new Promise(r => { release = r; });
+      const first = raChooseRelease(box, input, 'snes', () => slow);
+      await raChooseRelease(box, input, 'gba',
+        async () => ({status: 'available', games: [{game_id: 2, title: 'New'}]}));
+      release({status: 'available', games: [{game_id: 1, title: 'Old'}]});
+      await first;
+      await new Promise(r => setTimeout(r, 50));
+      return [...box.querySelectorAll('option')].map(o => o.textContent);
+    }""")
+    assert any("New Platform Game" in n for n in names) and not any("Old Platform" in n for n in names), names

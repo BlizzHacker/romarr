@@ -87,13 +87,14 @@ class Server:
         return [] if offset else list(self.rows)
 
 
-def _shelf(tmp_path, rows, before=lambda svc, root: None):
+def _shelf(tmp_path, rows, before=lambda svc, root: None, *, configured=None):
     root = tmp_path / "romm" / "roms"
     (root / "snes").mkdir(parents=True)
     svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(tmp_path / "local"),
                       "ROMARR_API_KEY": "k"}, defer_dats=True)
     before(svc, root)
-    svc.game_libraries = [({"name": "RomM", "id": "r1", "type": "romm", "path": str(root)}, Server(rows))]
+    svc.game_libraries = [({"name": "RomM", "id": "r1", "type": "romm", "path": str(configured or root)},
+                           Server(rows))]
 
     def wait(seconds):
         raise EndRefresh()
@@ -115,6 +116,36 @@ def test_the_entry_a_replacement_left_behind_is_hidden(tmp_path):
     shown, svc = _shelf(tmp_path, ROWS, retire)
     assert shown == {"Alien 3 (USA).sfc", "Catalogued (USA).zip"}, "other catalogued entries stay"
     assert svc._count_cache[0] == 2, "the count leaves the hidden entry out"
+
+
+def test_a_library_configured_through_a_symlink_hides_its_retired_entry(tmp_path):
+    link = tmp_path / "romm-link"
+    link.symlink_to(tmp_path / "romm" / "roms", target_is_directory=True)
+
+    def retire(svc, root):
+        svc._remember_retired(str(root.resolve() / "snes" / "Alien 3 (USA) (Rev 1).zip"), "snes")
+    shown, svc = _shelf(tmp_path, ROWS, retire, configured=link)
+    assert "Alien 3 (USA) (Rev 1).zip" not in shown, "the stored path is resolved, the configured root is not"
+    assert [row[1] for row in svc._romm_leftovers] == ["1"]
+
+
+def test_a_library_root_in_a_symlink_loop_does_not_stop_the_refresh(tmp_path, monkeypatch):
+    """Python 3.11 and 3.12 raise RuntimeError resolving a symlink loop; later versions do not."""
+    import pathlib
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    real = pathlib.Path.resolve
+
+    def resolve(self, strict=False):
+        if self == loop:
+            raise RuntimeError(f"Symlink loop from {self!r}")
+        return real(self, strict=strict)
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve)
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(tmp_path / "local"),
+                      "ROMARR_API_KEY": "k"}, defer_dats=True)
+    svc._remember_retired(str(tmp_path / "elsewhere" / "Old.sfc"), "snes")
+    assert svc._retired_names({"path": str(loop)}) == set()
 
 
 def test_replacements_recorded_only_in_history_are_hidden_too(tmp_path):
@@ -139,6 +170,41 @@ def test_a_file_retired_from_another_library_hides_nothing_here(tmp_path):
         svc._remember_retired(str(tmp_path / "local" / "snes" / "Alien 3 (USA) (Rev 1).zip"), "snes")
     shown, _ = _shelf(tmp_path, ROWS, retire)
     assert "Alien 3 (USA) (Rev 1).zip" in shown
+
+
+def test_a_same_named_file_on_another_platform_stays(tmp_path):
+    rows = ROWS + [Game(id="4", name="Alien 3", platform="genesis-slash-megadrive",
+                        file_name="Alien 3 (USA) (Rev 1).zip", origin="cloud")]
+
+    def retire(svc, root):
+        svc._remember_retired(str(root / "snes" / "Alien 3 (USA) (Rev 1).zip"), "snes")
+    shown, svc = _shelf(tmp_path, rows, retire)
+    assert "Alien 3 (USA) (Rev 1).zip" in shown, "only the SNES entry is the retired file"
+    assert svc._count_cache[0] == 3
+
+
+def test_romm_genesis_and_the_row_spelling_are_one_platform(tmp_path):
+    rows = [Game(id="1", name="Sonic", platform="Sega Genesis", platform_slug="genesis-slash-megadrive",
+                 file_name="Sonic (USA).zip", origin="cloud"),
+            Game(id="2", name="Sonic 2", platform="genesis-slash-megadrive", file_name="Sonic 2 (USA).zip",
+                 origin="cloud")]
+
+    def retire(svc, root):
+        svc._remember_retired(str(root / "genesis" / "Sonic (USA).zip"), "genesis")
+        svc._remember_retired(str(root / "genesis" / "Sonic 2 (USA).zip"), "genesis")
+    shown, _ = _shelf(tmp_path, rows, retire)
+    assert shown == set(), "RomM's rows name the platform for display; the slug is what matches"
+
+
+def test_a_romm_row_is_matched_by_its_slug_not_its_display_name(tmp_path):
+    rows = [Game(id="1", name="Old", platform="Game Boy Advance", platform_slug="gba",
+                 file_name="Old (USA).gba", origin="cloud")]
+
+    def retire(svc, root):
+        svc._remember_retired(str(root / "gba" / "Old (USA).gba"), "gba")
+    shown, svc = _shelf(tmp_path, rows, retire)
+    assert shown == set()
+    assert [row[1] for row in svc._romm_leftovers] == ["1"], "and it is queued for cleanup"
 
 
 def test_a_verified_replacement_remembers_the_file_it_retired(patching):

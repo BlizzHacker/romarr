@@ -392,10 +392,11 @@ class Catalogue:
         except (TypeError, KeyError, AttributeError):
             return
         wall = time.time()
-        for game_id, (expires, listed) in rows:
+        for game_id, entry in rows:
             try:
+                expires, listed = entry
                 left = float(expires) - wall
-                if 0 < left <= _DAY and isinstance(listed, list):
+                if 0 < left <= _DAY and isinstance(listed, list) and all(map(_cached_release, listed)):
                     self._releases.setdefault(int(game_id), (now + left, [dict(r) for r in listed]))
             except (TypeError, ValueError):
                 continue
@@ -688,6 +689,13 @@ def patch_source(url):
             and not re.search(r"%(2e|2f|5c)", parts.path, re.IGNORECASE))
 
 
+def _cached_release(row) -> bool:
+    """Whether a release row read back from the disk cache has the shape `_releases` builds."""
+    return (isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("hash"), str)
+            and bool(HASH.fullmatch(row["hash"])) and isinstance(row.get("labels"), list)
+            and isinstance(row.get("patch_url"), str) and row.get("english") in ("explicit", "region", ""))
+
+
 def fetch_patches(url, suffixes, limit):
     """Download one RetroAchievements patch link; return its (name, bytes) patches.
 
@@ -707,7 +715,7 @@ def fetch_patches(url, suffixes, limit):
                     try:
                         with archive.open(info) as member:
                             blob = member.read(limit + 1)
-                    except (RuntimeError, NotImplementedError, zipfile.BadZipFile, OSError):
+                    except (RuntimeError, NotImplementedError, zipfile.BadZipFile, OSError, zlib.error, EOFError):
                         continue  # encrypted, unsupported or corrupt member
                     if 0 < len(blob) <= limit:
                         total += len(blob)
@@ -722,16 +730,29 @@ def fetch_patches(url, suffixes, limit):
 
 
 def _download_patch(url):
-    """GET a patch link, following at most two redirects inside the patch repository."""
+    """GET a patch link, following at most two redirects inside the patch repository.
+
+    The whole download, redirects included, gets 30 seconds: every connect and
+    read waits at most what is left of that, and a body finished late is refused.
+    """
     deadline = time.monotonic() + 30
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ValueError("Patch download exceeds time budget")
+        return min(10.0, left)
+
     for _ in range(3):
         if not patch_source(url):
             raise ValueError("Patch link is outside RetroAchievements' patch repository")
         parts = urlsplit(url)
-        connection = http.client.HTTPSConnection(parts.hostname, timeout=10)
+        connection = http.client.HTTPSConnection(parts.hostname, timeout=remaining())
         try:
             connection.request("GET", parts.path + (f"?{parts.query}" if parts.query else ""),
                                headers={"User-Agent": "ROMarr (RetroAchievements patch)"})
+            # Kept here: http.client lets go of the socket once the response owns it.
+            sock = getattr(connection, "sock", None)
             with connection.getresponse() as response:
                 if response.status in (301, 302, 303, 307, 308):
                     url = urljoin(url, response.getheader("Location") or "")
@@ -740,10 +761,14 @@ def _download_patch(url):
                     raise ValueError("Patch download failed")
                 data = bytearray()
                 while True:
-                    if time.monotonic() > deadline:
-                        raise ValueError("Patch download exceeds time budget")
+                    left = remaining()
+                    # A body read to its length closes the response and, with
+                    # `Connection: close`, its socket; only the EOF read is left.
+                    if sock is not None and not response.isclosed():
+                        sock.settimeout(left)
                     chunk = response.read1(65536)
                     if not chunk:
+                        remaining()
                         return bytes(data)
                     if len(data) + len(chunk) > PATCH_DOWNLOAD_LIMIT:
                         raise ValueError("Patch download exceeds size budget")

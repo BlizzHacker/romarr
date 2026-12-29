@@ -27,7 +27,6 @@ _UNL_RE = re.compile(r"\((?:unl|unlicensed|pirate)\)", re.IGNORECASE)
 _REV_NUM_RE = re.compile(r"\(rev\s*(\d+)\)", re.IGNORECASE)
 _REV_ALPHA_RE = re.compile(r"\(rev\s*([a-z])\)", re.IGNORECASE)
 _VER_RE = re.compile(r"\(v(\d+)(?:\.(\d+))?(?:\.(\d+))?\)", re.IGNORECASE)
-_EXTENSION_RE = re.compile("[.][A-Za-z0-9]{1,5}$")
 
 
 @dataclass(frozen=True)
@@ -131,8 +130,12 @@ def classify_release(name: str) -> ReleaseQuality:
 
 
 def _support_key(name) -> str:
-    """Fold a release name for RetroAchievements matching: no extension, case, or extra spaces."""
-    text = _EXTENSION_RE.sub("", str(name or "").strip())
+    """Fold a release name for RetroAchievements matching: no ROM suffix, case, or extra spaces.
+
+    Only a known ROM or archive suffix goes, so `Game (USA) v1.0` keeps its version.
+    """
+    from .replacement import without_suffix
+    text = without_suffix(name)
     return " ".join(text.split()).casefold()
 
 
@@ -174,11 +177,20 @@ def compare_upgrade(current_name: str, candidate_name: str, *,
     return out
 
 
+def support_key(game_id, library_id="") -> str:
+    """The key of one library row in RetroAchievements support data.
+
+    Backend game ids repeat across libraries, so the library is part of it.
+    """
+    game_id, library_id = str(game_id or ""), str(library_id or "")
+    return f"{library_id}/{game_id}" if library_id else game_id
+
+
 def scan_upgrade_candidates(games: Iterable[Mapping[str, object]], *,
                             retroachievements: Mapping[str, Mapping[str, object]] | None = None) -> dict:
     """Scan a library and report every game eligible for a retail or revision upgrade.
 
-    `retroachievements` maps a game id to whether its file is supported and the
+    `retroachievements` maps a row's `support_key` to whether its file is supported and the
     supported release names, best first. A supported file keeps its achievements
     and is not reported; an unsupported file with a supported release is reported
     with that first release as its target, even when its tier is retail.
@@ -198,7 +210,7 @@ def scan_upgrade_candidates(games: Iterable[Mapping[str, object]], *,
         by_tier[q.tier_label] = by_tier.get(q.tier_label, 0) + 1
         ra = None
         if retroachievements is not None:
-            ra = retroachievements.get(str(g.get("id") or ""))
+            ra = retroachievements.get(support_key(g.get("id"), g.get("library_id")))
         if ra is not None:
             checked += 1
             if ra.get("supported"):

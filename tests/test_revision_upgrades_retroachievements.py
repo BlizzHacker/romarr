@@ -57,6 +57,12 @@ RA = {
 }
 
 
+def test_a_dotted_version_is_part_of_the_name_not_an_extension():
+    for supported in ("Alien 3 (USA) v1.0", "Alien 3 (USA) v1.0.sfc"):
+        out = compare_upgrade("Alien 3 (USA) v1.0.sfc", REV1, supported=[supported])
+        assert out["retroachievements"]["current"] is True and out["upgrade"] is False, (supported, out)
+
+
 def test_scan_without_support_data_is_unchanged():
     out = scan_upgrade_candidates(GAMES)
     assert set(out) == {"scanned", "upgradeable_count", "tier_breakdown", "opportunities"}
@@ -97,3 +103,14 @@ def test_the_target_tier_is_the_target_release_tier():
     out = scan_upgrade_candidates(games, retroachievements={
         "1": {"supported": False, "releases": ["Star Fox 2 (USA) (Beta)"]}})
     assert out["opportunities"][0]["target_tier"] == "beta"
+
+
+def test_the_same_game_id_in_two_libraries_is_two_files():
+    from romarr.revision_upgrades import scan_upgrade_candidates, support_key
+    rows = [{"id": "1", "library_id": "a", "file_name": "Alien 3 (USA).sfc"},
+            {"id": "1", "library_id": "b", "file_name": "Alien 3 (USA) (Rev 1).sfc"}]
+    support = {support_key("1", "a"): {"supported": True, "releases": []},
+               support_key("1", "b"): {"supported": False, "releases": ["Alien 3 (USA)"]}}
+    out = scan_upgrade_candidates(rows, retroachievements=support)
+    assert [o["title"] for o in out["opportunities"]] == ["Alien 3 (USA) (Rev 1).sfc"], out["opportunities"]
+    assert out["retroachievements_supported"] == 1

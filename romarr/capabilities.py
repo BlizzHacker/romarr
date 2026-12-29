@@ -151,12 +151,15 @@ def check_setup(check: dict, ctx: "Context") -> bool:
     * ``{"builtin": "handheld-sync"}`` -- that built-in plugin is on;
     * ``{"hub": true}`` / ``{"hub_search": true}`` -- ROM Hub runs here, or
       has a searchable plugin;
-    * ``{"any": [...]}`` -- at least one of the checks passes.
+    * ``{"any": [...]}`` -- at least one of the checks passes;
+    * ``{"all": [...]}`` -- every one of the checks passes.
     """
     if not check:
         return True
     if "any" in check:
         return any(check_setup(c, ctx) for c in check["any"] or [])
+    if "all" in check:
+        return bool(check["all"]) and all(check_setup(c, ctx) for c in check["all"])
     if "list" in check:
         rows = ctx.list_items(check["list"])
         field = check.get("field")

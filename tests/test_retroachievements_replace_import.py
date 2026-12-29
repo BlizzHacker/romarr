@@ -95,6 +95,30 @@ def test_a_wrong_download_leaves_the_old_file_in_place(service):
     assert svc.store.replaces("Alien 3", "snes") == str(old.resolve()), "still wanted as a replacement"
 
 
+def test_a_request_changed_during_the_import_is_not_retired(service):
+    """The import verified request A; request B replaced it before retirement."""
+    svc, lib, old, rescans, tmp = service
+    other = lib / "snes" / "Alien 3 (Japan).sfc"
+    other.write_bytes(b"\x02" * 8192)
+    svc.request_replacement("Alien 3", "snes", str(old), [md5(USA)])
+    build = svc._retroachievements_import_check
+
+    def racing(platform, queue_item):
+        check = build(platform, queue_item)
+
+        def run(path):
+            renamed = check(path)
+            svc.request_replacement("Alien 3", "snes", str(other), [md5(b"\x03" * 8192)])
+            return renamed
+        return run
+
+    svc._retroachievements_import_check = racing
+    sweep(svc, tmp, USA)
+    assert other.exists() and old.exists(), "neither file is deleted on another request's check"
+    assert svc.store.replaces("Alien 3", "snes") == str(other.resolve()), "request B stays wanted"
+    assert any(k == "failed" and "request changed" in d for k, d in kinds(svc))
+
+
 def test_a_vanished_old_file_is_recorded_and_the_new_one_kept(service):
     svc, lib, old, rescans, tmp = service
     svc.request_replacement("Alien 3", "snes", str(old), [md5(USA)])

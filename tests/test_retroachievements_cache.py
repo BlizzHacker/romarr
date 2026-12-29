@@ -52,6 +52,18 @@ def test_expired_or_unreadable_saves_are_fetched_again(tmp_path, monkeypatch):
     assert len(calls) == 2, "unreadable saves are ignored"
 
 
+def test_malformed_saved_release_lists_are_fetched_again(tmp_path, monkeypatch):
+    calls = []
+    _fake_api(monkeypatch, ALIEN_HASHES, calls)
+    listed = ra.Catalogue(tmp_path / "ra").releases("snes", KEY, 273)
+    path = tmp_path / "ra" / "releases.json"
+    for broken in ("not a pair", [time.time() + 600, [{"bad": "row"}]]):
+        path.write_text(json.dumps({"version": 1, "rows": {"273": broken}}))
+        calls.clear()
+        assert ra.Catalogue(tmp_path / "ra").releases("snes", KEY, 273) == listed, broken
+        assert calls, "the malformed save is not used"
+
+
 def test_without_a_cache_folder_nothing_is_written(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _fake_api(monkeypatch, ALIEN_HASHES, [])

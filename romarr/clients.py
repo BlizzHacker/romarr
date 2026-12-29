@@ -1657,7 +1657,8 @@ class Romm:
 
         `{"missing": bool, "attached": {name: count}}`, counting only kinds
         with something in them; None when RomM cannot be read or answers
-        something else.
+        something else, including a row without one of the fields (RomM 5.4
+        and later always send them).
         """
         try:
             response = self._get(f"{self._config.base_url.rstrip('/')}/api/roms/{int(rom_id)}", {},
@@ -1671,11 +1672,9 @@ class Romm:
             return None
         attached = {}
         for name in self.ATTACHMENTS:
-            if name not in row:
-                return None          # absent attachment field (e.g. older RomM) keeps the entry
-            value = row[name]
+            value = row.get(name)
             if not isinstance(value, list):
-                return None          # None or non-list keeps the entry
+                return None          # an answer this code does not understand keeps the entry
             if value:
                 attached[name.replace("all_user_", "").replace("user_", "")] = len(value)
         return {"missing": bool(row.get("missing_from_fs")), "attached": attached}

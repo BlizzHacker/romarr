@@ -479,6 +479,9 @@ def _patch_server(monkeypatch, routes, calls):
 
         read1 = io.BytesIO.read
 
+        def isclosed(self):
+            return self.closed
+
         def getheader(self, name):
             return self._headers.get(name)
 
@@ -544,6 +547,95 @@ def test_patch_download_is_bounded(monkeypatch):
     monkeypatch.setattr(ra, "PATCH_DOWNLOAD_LIMIT", 100)
     with pytest.raises(ValueError, match="size budget"):
         ra.fetch_patches(raw_link, {".bps"}, 1024)
+
+
+def test_the_patch_deadline_covers_redirects_and_the_last_read(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: now[0])
+    _patch_server(monkeypatch, {
+        ("github.com", urlsplit(LINK).path): (302, {"Location": "https://" + RAW[0] + RAW[1]}, b""),
+        RAW: (200, {}, _zip([("Game.bps", b"BPS1")]))}, [])
+    real, waits = ra.http.client.HTTPSConnection, []
+
+    def slow(host, timeout):
+        waits.append(timeout)
+        now[0] += 29 if host == "github.com" else 0
+        return real(host, timeout)
+
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection", slow)
+    assert ra.fetch_patches(LINK, {".bps"}, 1024) == [("Game.bps", b"BPS1")]
+    assert waits[0] == 10 and waits[1] <= 1, "the redirect gets only the second that is left"
+    now[0] = 0
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection",
+                        lambda host, timeout: (now.__setitem__(0, now[0] + 31), real(host, timeout))[1])
+    with pytest.raises(ValueError, match="time budget"):
+        ra.fetch_patches(LINK, {".bps"}, 1024)
+
+
+def test_a_body_that_ends_after_the_deadline_is_refused(monkeypatch):
+    import types
+    now = [0.0]
+    monkeypatch.setattr(ra.time, "monotonic", lambda: now[0])
+    _patch_server(monkeypatch, {RAW: (200, {}, b"BPS1data")}, [])
+    fake = ra.http.client.HTTPSConnection
+
+    def late(self, size=-1):
+        chunk = io.BytesIO.read(self, size)
+        if not chunk:
+            now[0] += 31  # the end of the body arrives late
+        return chunk
+
+    class Slow(fake):
+        def getresponse(self):
+            response = super().getresponse()
+            response.read1 = types.MethodType(late, response)
+            return response
+
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection", Slow)
+    with pytest.raises(ValueError, match="time budget"):
+        ra.fetch_patches("https://" + RAW[0] + RAW[1], {".bps"}, 1024)
+
+
+def test_a_corrupt_member_does_not_hide_the_next_patch(monkeypatch):
+    archive = bytearray(_zip([("Bad.bps", b"B" * 4096), ("Good.bps", b"BPS1good")]))
+    start = archive.index(b"Bad.bps") + len("Bad.bps")
+    archive[start:start + 8] = b"\xff" * 8
+    _patch_server(monkeypatch, {RAW: (200, {}, bytes(archive))}, [])
+    assert ra.fetch_patches("https://" + RAW[0] + RAW[1], {".bps"}, 8192) == [("Good.bps", b"BPS1good")]
+
+
+@pytest.mark.parametrize("connection", ["close", "keep-alive"])
+def test_a_real_response_that_closes_its_connection_downloads(monkeypatch, connection):
+    """A length-delimited body read to its end closes the socket; the download still succeeds."""
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "8")
+            self.send_header("Connection", connection)
+            self.end_headers()
+            self.wfile.write(b"BPS1data")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    plain = ra.http.client.HTTPConnection
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection",
+                        lambda host, timeout: plain("127.0.0.1", server.server_port, timeout=timeout))
+    try:
+        path = "/RetroAchievements/RAPatches/main/SNES/Game.bps"
+        assert ra.fetch_patches("https://raw.githubusercontent.com" + path, {".bps"}, 1024) == [("Game.bps", b"BPS1data")]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_a_direct_patch_link_is_one_patch(monkeypatch):
@@ -660,7 +752,7 @@ def test_criteria_are_on_the_media_management_page():
 
 def _zip_members(path, members, *, method=None):
     import zipfile
-    with zipfile.ZipFile(path, "w", compression=method or zipfile.ZIP_DEFLATED) as bundle:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED if method is None else method) as bundle:
         for name, data in members:
             bundle.writestr(name, data)
     return path

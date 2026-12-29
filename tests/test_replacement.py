@@ -68,6 +68,85 @@ def test_retire_refuses_a_file_swapped_for_a_symlink(library):
     assert outside.read_bytes() == b"not in the library" and old.is_symlink(), "neither the link nor its target is touched"
 
 
+@pytest.mark.skipif(not {os.open, os.unlink} <= os.supports_dir_fd, reason="needs dir_fd support")
+def test_retire_refuses_a_parent_swapped_for_a_symlink_after_the_check(library, tmp_path, monkeypatch):
+    """The platform folder becomes a link out of the library between validation and deletion."""
+    from romarr import replacement
+    root, old, new, _ = library
+    away = tmp_path / "away"
+    away.mkdir()
+    victim = away / old.name
+    victim.write_bytes(b"outside the library")
+    real = replacement._same_file
+
+    def swap(one, other):
+        if (root / "snes").is_dir() and not (root / "snes").is_symlink():
+            (root / "snes").rename(root / "snes.moved")
+            (root / "snes").symlink_to(away, target_is_directory=True)
+        return real(one, other)
+
+    monkeypatch.setattr(replacement, "_same_file", swap)
+    result = retire(old, [new], [root])
+    assert result.ok is False, result
+    assert victim.read_bytes() == b"outside the library", "nothing outside the root is deleted"
+
+
+def test_retire_refuses_the_imported_file_swapped_in_after_the_check(library, monkeypatch):
+    """The old name becomes a hardlink to the new file between the first check and the delete."""
+    from romarr import replacement
+    root, old, new, _ = library
+    real = replacement._same_file
+
+    def swap(one, other):
+        answer = real(one, other)
+        if not os.path.samefile(old, new):
+            old.unlink()
+            os.link(new, old)
+        return answer
+
+    monkeypatch.setattr(replacement, "_same_file", swap)
+    result = retire(old, [new], [root])
+    assert result.ok is False, result
+    assert old.exists() and new.read_bytes() == b"supported"
+
+
+def test_retire_reports_a_library_root_that_moved(tmp_path, monkeypatch):
+    """A root given as a symlink is re-pointed after validation: a failure, never an exception."""
+    from romarr import replacement
+    first, second = tmp_path / "first", tmp_path / "second"
+    for folder in (first, second):
+        (folder / "snes").mkdir(parents=True)
+    old, new = first / "snes" / "Old.sfc", first / "snes" / "New.sfc"
+    old.write_bytes(b"old")
+    new.write_bytes(b"new")
+    link = tmp_path / "library"
+    link.symlink_to(first, target_is_directory=True)
+    real = replacement._same_file
+
+    def repoint(one, other):
+        if link.resolve() == first:
+            link.unlink()
+            link.symlink_to(second, target_is_directory=True)
+        return real(one, other)
+
+    monkeypatch.setattr(replacement, "_same_file", repoint)
+    result = retire(link / "snes" / "Old.sfc", [new], [link])
+    assert result.ok is False and "root" in result.detail, result
+    assert old.read_bytes() == b"old"
+
+
+@pytest.mark.skipif(not hasattr(os, "O_PATH") or os.geteuid() == 0, reason="needs O_PATH and a non-root user")
+def test_retire_needs_only_search_permission_above_the_file(library):
+    """A library root that can be entered but not listed still lets the replaced file go."""
+    root, old, new, _ = library
+    root.chmod(0o311)
+    try:
+        assert retire(old, [new], [root]).ok is True
+    finally:
+        root.chmod(0o755)
+    assert not old.exists() and new.exists()
+
+
 def test_retire_refuses_paths_outside_the_roots_and_directories(library):
     root, _, new, outside = library
     assert retire(outside, [new], [root]).ok is False and outside.exists()
