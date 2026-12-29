@@ -188,8 +188,21 @@ case's `key` and the release's `hash`):
   release's exact hash, under the release's name. The base itself is not
   filed. A patch that cannot be fetched keeps the download for a retry; a base
   no listed patch fits is refused as the release's fault.
+- **Where the clean base comes from.** The base is the release
+  RetroAchievements or the RAChecker handoff names. When neither names one,
+  as for a translation that is the set's only supported release, a loaded
+  No-Intro DAT can: `Tomato Adventure (Japan) (En) (v1.1.1) (Translator)` is
+  patched from `Tomato Adventure (Japan)`. The longest run of the name's
+  leading tags that is exactly an entry in any loaded DAT for the platform is
+  taken, with its MD5 as the base's hash; for cartridges a No-Intro ROM's MD5
+  is its RetroAchievements hash. For NES that holds only without the 16-byte
+  iNES header, so only a Headerless DAT's entries are used. DATs still
+  loading are not waited for: their bases appear once they are loaded. The base and the patched output are both still
+  checked by hash, so a DAT entry that is not the patch's base only means no
+  download fits.
 - **A patched release with no base known at all**, such as a fix patch made
-  for the very release you have, is built from the case's own file. ROMarr
+  for the very release you have, is built from the case's own file. So is
+  one whose base is the case's own file. ROMarr
   reads its ROM (loose, or the only ROM in its zip), applies the listed patch,
   and imports the output through Manual Import with the release's hash
   expected and the old file to replace. A file the patch does not fit changes

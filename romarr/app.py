@@ -8578,19 +8578,25 @@ class ROMarr:
                        also_at=also_at.get((case.platform, case.current_hash), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
                                                 requested=requested),
-                       candidates=[{**{k: c[k] for k in ("name", "hash", "english", "patch_url",
-                                                         "patch_base_hash")},
-                                    "bases": [{"name": b.name, "hash": b.hash}
-                                              for b in repairs.bases_for(case, c["hash"])],
-                                    **({"patch_base": {"id": str(base.id), "library_id": str(base.library_id or ""),
-                                                       "source": str(base.source or "")}}
-                                       if (base := bases.get((case.platform, c["patch_base_hash"])))
-                                       is not None else {})}
-                                   for c in ranked],
+                       candidates=[self._repair_candidate(case, c, bases) for c in ranked],
                        history=self._repair_history(recent, case, title))
             out.append(row)
         return {"retroachievements": "available" if key else "disabled", "summary": summary,
                 "handoff": handoff, "cases": out}
+
+    def _repair_candidate(self, case: "repairs.Case", c: dict, owned: dict) -> dict:
+        """One release of a repair case for the page: its clean bases, and the one in the library."""
+        row = {k: c[k] for k in ("name", "hash", "english", "patch_url", "patch_base_hash")}
+        row["bases"] = [{"name": b.name, "hash": b.hash} for b in repairs.bases_for(case, c["hash"])]
+        if c["patch_url"] and not row["bases"]:
+            # RetroAchievements named no base: a loaded DAT may name the original.
+            row["bases"] = self._dat_bases(case.platform, c["name"])
+        base_hash = c["patch_base_hash"] or (row["bases"][0]["hash"] if len(row["bases"]) == 1 else "")
+        base = owned.get((case.platform, base_hash)) if base_hash else None
+        if base is not None:
+            row["patch_base"] = {"id": str(base.id), "library_id": str(base.library_id or ""),
+                                 "source": str(base.source or "")}
+        return row
 
     def _patchable_in_place(self, base: dict) -> bool:
         """Whether a case's clean base is a game in a folder library, which ROMarr can patch."""
@@ -8646,7 +8652,8 @@ class ROMarr:
             if replaced and not replaced.get("ok"):
                 message += f" The old file was kept: {replaced.get('detail', '')}"
             return 200, {**out, "action": "patch", "message": message}
-        if not pick["bases"]:
+        if not pick["bases"] or case["current_hash"] in {b["hash"] for b in pick["bases"]}:
+            # No base to download, or the library's own file is the base.
             return self._patch_current_file(case, pick, game)
         # A request takes up to 64 names, and the release itself is one of them.
         bases = pick["bases"][:63]
@@ -10956,6 +10963,43 @@ class ROMarr:
         if not names:
             return None
         return lambda title: str(title or "").strip().casefold() in names
+
+    def _dat_bases(self, slug: str, patched_name: str) -> list[dict]:
+        """The clean release a loaded DAT names for a patched release, as [{"name", "hash"}], or [].
+
+        RetroAchievements links a translation or fix patch without saying
+        which clean ROM it applies to, and supports only the patched release.
+        No-Intro names the original: `Tomato Adventure (Japan) (En) (v1.1.1)
+        (Translator)` is patched from `Tomato Adventure (Japan)`. The longest
+        run of the name's leading tags that is exactly a DAT entry for this
+        platform, in any loaded DAT, wins; the patched name itself never does.
+        For cartridges a No-Intro ROM's MD5 is its RetroAchievements hash, but
+        for NES only without the 16-byte iNES header, so a Headered DAT's entry
+        is not used. The base and the patched output are still checked by hash
+        before anything is filed. Never waits for DATs still loading.
+        """
+        dats = getattr(self._dats_now(), "dats", None) or ()
+        stem = replacement.without_suffix(patched_name).strip()
+        title = stem.split("(", 1)[0].strip()
+        if not dats or not title or slug not in retroachievements.CARTRIDGES:
+            return []
+        ends = [m.end() for m in re.finditer(r"\s*\([^()]*\)", stem[len(title):])]
+        names = [name for name in (stem[:len(title) + end].strip() for end in reversed(ends))
+                 if name != stem]
+        wanted = self._retired_platform(slug)
+        mine = [dat for dat in dats if self._retired_platform(self._dat_platform(dat.name)) == wanted]
+        for name in names:
+            for dat in mine:
+                game = dat.games.get(name)
+                if game is None or len(game.roms) != 1:
+                    continue
+                rom = game.roms[0]
+                if wanted == "nes" and int(rom.size or 0) % 1024:
+                    continue  # an iNES header in the DAT's file: not the RetroAchievements hash
+                digest = str(rom.md5 or "").lower()
+                if retroachievements.HASH.fullmatch(digest):
+                    return [{"name": name, "hash": digest}]
+        return []
 
     def _dat_platform(self, dat_name: str) -> str:
         """The platform slug a DAT most likely covers, or "" (a UI default)."""
