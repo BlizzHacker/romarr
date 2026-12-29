@@ -6133,15 +6133,19 @@ RENDER.missing=async()=>{
     lastSelIdx=null;
     syncSel();
   };
+  const BULK_LIMIT=5000;
   const searchFailed=$('#w-failed'), searchPicked=$('#w-bulk-search');
   if(searchFailed) searchFailed.onclick=()=>startBulkSearch('missing',{scope:'wanted-failed'});
   if(searchPicked) searchPicked.onclick=()=>{
-    const items=selBoxes.filter(cb=>cb.checked).map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
-    if(!items.length) return;
     const picked=selBoxes.filter(cb=>cb.checked);
+    if(!picked.length) return;
+    const batchBoxes=picked.slice(0,BULK_LIMIT);
+    const items=batchBoxes.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
+    const overflow=picked.length-batchBoxes.length;
     // Kept until ROMarr takes the job, so a refusal costs nobody their ticks.
     return startBulkSearch('missing',{scope:'wanted-selected',items},()=>{
-      picked.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+      batchBoxes.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+      if(overflow>0) toast(`Started search for the first ${BULK_LIMIT} selected games (${overflow} remain ticked)`);
     });
   };
   if(typeof showBulkSearch==='function') showBulkSearch('missing');
@@ -6152,16 +6156,24 @@ RENDER.missing=async()=>{
     if(!confirm(`Remove ${picked.length} selected game(s) from ${scope}?`)) return;
     bulkDrop.disabled=true; bulkDrop.textContent='Removing…';
     const items=picked.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
-    let r=null;
-    try{
-      r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
-        headers:{'content-type':'application/json'},body:JSON.stringify({items})});
-    }catch(_err){
-      r=null;
+    let totalDeleted=0, errMsg='';
+    for(let off=0; off<items.length; off+=BULK_LIMIT){
+      const chunk=items.slice(off,off+BULK_LIMIT);
+      if(items.length>BULK_LIMIT) bulkDrop.textContent=`Removing… (${off}/${items.length})`;
+      let r=null;
+      try{
+        r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
+          headers:{'content-type':'application/json'},body:JSON.stringify({items:chunk})});
+      }catch(_err){
+        r=null;
+      }
+      if(r&&r.ok){ totalDeleted+=(r.deleted??chunk.length); }
+      else { errMsg=(r&&r.error)||'Could not remove selected items'; break; }
     }
     if(version!==pageVersion||activePage!=='missing')return;
-    if(r&&r.ok){ toast(`Removed ${r.deleted??picked.length} game(s)`); go('missing'); refreshCounts(); }
-    else { bulkDrop.disabled=false; syncSel(); toast((r&&r.error)||'Could not remove selected items'); }
+    if(!errMsg){ toast(`Removed ${totalDeleted} game(s)`); go('missing'); refreshCounts(); }
+    else if(totalDeleted>0){ toast(`Removed ${totalDeleted} game(s) before error: ${errMsg}`); go('missing'); refreshCounts(); }
+    else { bulkDrop.disabled=false; syncSel(); toast(errMsg); }
   };
   const b=$('#w-all'); if(b) b.onclick=async()=>{
     // The bulk search's status must not enable this again while it runs.
