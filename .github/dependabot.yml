@@ -64,6 +64,10 @@ updates:
     open-pull-requests-limit: 2
     cooldown:
       default-days: 7
+    ignore:
+      # androidx.core:core >= 1.18 requires compileSdk 37+; this app targets compileSdk 36.
+      - dependency-name: "androidx.core:core"
+        versions: [">= 1.18.0"]
     groups:
       android:
         patterns: ["*"]

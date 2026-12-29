@@ -141,6 +141,7 @@ class Contract:
             raise AssertionError("Romm.rescan() was refused")
         deadline = time.monotonic() + SCAN_TIMEOUT
         count = 0
+        last_reason = ""
         while time.monotonic() < deadline:
             count = self.romm.count()
             if count >= len(SEEDED_ROMS):
@@ -148,21 +149,77 @@ class Contract:
                 # returning as soon as the ROM rows appear races /content/ downloads
                 # (RomM answers 404 "No files found for ROM <id>") and soundtrack moves.
                 try:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
                     resp = requests.get(
                         f"{self.base}/api/roms",
                         params={"limit": max(10, len(SEEDED_ROMS)), "with_files": "true"},
                         headers=self.romm._headers(),
-                        timeout=30,
+                        timeout=min(30.0, rem),
                     )
-                    items = resp.json().get("items") if resp.ok else None
-                    if isinstance(items, list) and len(items) >= len(SEEDED_ROMS):
+                    payload = resp.json() if resp.ok else None
+                    items = payload.get("items") if isinstance(payload, dict) else payload
+                    if not isinstance(items, list) or len(items) < len(SEEDED_ROMS):
+                        last_reason = f"/api/roms status={resp.status_code} items={type(items).__name__}"
+                    else:
                         if all(item.get("files") for item in items):
+                            if time.monotonic() <= deadline:
+                                return f"scan found {count} ROMs"
+                            break
+                        # RomM 5.4.x ignores `with_files=true` on the list
+                        # endpoint and may leave `files` empty for single-file
+                        # ROMs on /api/roms/{id}. Verify each ROM is actually
+                        # downloadable via /content/ within the remaining budget.
+                        from urllib.parse import quote
+                        ready = True
+                        for item in items:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                ready = False
+                                last_reason = "deadline exceeded before detail check"
+                                break
+                            rom_id = item.get("id")
+                            if rom_id is None:
+                                ready = False
+                                last_reason = "item missing id"
+                                break
+                            detail_resp = requests.get(
+                                f"{self.base}/api/roms/{rom_id}",
+                                headers=self.romm._headers(),
+                                timeout=min(30.0, rem),
+                            )
+                            detail = detail_resp.json() if detail_resp.ok else {}
+                            if not isinstance(detail, dict):
+                                ready = False
+                                last_reason = f"/api/roms/{rom_id} status={detail_resp.status_code}"
+                                break
+                            if detail.get("files"):
+                                continue
+                            fs_name = str(detail.get("fs_name") or item.get("fs_name") or "").strip()
+                            rem = deadline - time.monotonic()
+                            if not fs_name or rem <= 0:
+                                ready = False
+                                last_reason = f"rom {rom_id} missing fs_name or deadline exceeded"
+                                break
+                            with requests.get(
+                                f"{self.base}/api/roms/{rom_id}/content/{quote(fs_name, safe='')}",
+                                headers=self.romm._headers(),
+                                stream=True,
+                                timeout=min(30.0, rem),
+                            ) as probe:
+                                if probe.status_code not in (200, 206):
+                                    ready = False
+                                    last_reason = f"/content/ rom {rom_id} status={probe.status_code}"
+                                    break
+                        if ready and time.monotonic() <= deadline:
                             return f"scan found {count} ROMs"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    last_reason = f"{exc.__class__.__name__}: {exc}"
             time.sleep(3)
+        suffix = f" ({last_reason})" if last_reason else ""
         raise AssertionError(f"after {SCAN_TIMEOUT}s RomM lists {count} ROMs, "
-                             f"expected {len(SEEDED_ROMS)}")
+                             f"expected {len(SEEDED_ROMS)}{suffix}")
 
     def platform_rescan(self):
         assert self.romm is not None
