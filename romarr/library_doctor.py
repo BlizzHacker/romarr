@@ -225,6 +225,31 @@ def _local_directory(path: Path) -> bool:
         return False
 
 
+class _ScopedEntry:
+    """Keep directory-entry identity lookup bound to the enumerated pinned view."""
+
+    def __init__(self, entry, pins, descriptor, path, identify_files):
+        """Retain the listing location until the consumer inspects this entry."""
+        self.name = entry.name
+        self._entry = entry
+        self._pins = pins
+        self._location = (descriptor, path, entry.name)
+        self._identify_files = identify_files
+
+    def stat(self, *, follow_symlinks):
+        """Inspect the entry and complete missing identity without following links."""
+        if follow_symlinks:
+            raise ValueError("Library inventory must not follow links.")
+        info = self._entry.stat(follow_symlinks=False)
+        if (stat.S_ISREG(info.st_mode) and not info.st_ino
+                and (self._identify_files or Path(self.name).suffix.lower() in (".cue", ".gdi", ".m3u"))):
+            # Windows DirEntry.stat() does not supply file identities.
+            self._pins.validate()
+            info = self._pins.entry_stat(self._location)
+            self._pins.validate()
+        return info
+
+
 @contextmanager
 def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int],
                     *, directory_ids: list[tuple[int, int]] | None = None):
@@ -244,7 +269,8 @@ def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int],
         # Inspect each mount view: directory identity alone does not establish
         # that mounted descendants are identical.
         with os.scandir(path if pins.windows else descriptor) as entries:
-            yield entries
+            yield (_ScopedEntry(entry, pins, descriptor, path, directory_ids is not None)
+                   for entry in entries)
         pins.validate()
 
 
@@ -492,11 +518,6 @@ def scan_library_health(
                     budget.entries -= 1
                     try:
                         info = entry.stat(follow_symlinks=False)
-                        if (os.name == "nt" and stat.S_ISREG(info.st_mode)
-                                and (Path(entry.name).suffix.lower() in parsers
-                                     or (budget.scanned_entries is not None and not info.st_ino))):
-                            # Windows DirEntry.stat() does not provide file IDs.
-                            info = _scoped_stat(base, cur_dir / entry.name, identity)
                     except (OSError, ValueError) as exc:
                         incomplete(exc)
                         continue
