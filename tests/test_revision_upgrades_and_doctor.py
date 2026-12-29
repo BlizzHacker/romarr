@@ -508,3 +508,39 @@ def test_doctor_classifies_shared_file_in_each_mount_view(tmp_path, monkeypatch)
         assert result["coverage_complete"] and result["total_files"] == 2
         assert result["summary"]["duplicate_groups"] == 1
         assert result["summary"]["duplicate_reclaimable_bytes"] == 3
+
+
+def test_doctor_shared_directory_uses_one_duplicate_unit_classification(tmp_path, monkeypatch):
+    """The same physical directory has one unit interpretation across all root orders."""
+    import itertools
+    import os
+
+    from romarr import library_doctor
+
+    parent = tmp_path / "library"
+    platform = parent / "nes"
+    alias = platform / "alias"
+    for folder in (platform / "x", alias / "x", alias / "alias"):
+        folder.mkdir(parents=True)
+    for region in ("USA", "Europe"):
+        path = platform / f"Game ({region}).nes"
+        path.write_bytes(b"x" * 1024)
+        os.link(path, alias / path.name)
+    (platform / "x" / "Game (Japan).nes").write_bytes(b"x" * 1024)
+    platform_path, platform_id = library_doctor._verified_root(platform)
+    alias_path = alias.resolve()
+    real_scandir = library_doctor._scoped_scandir
+
+    def alias_scandir(base, path, identity, **kwargs):
+        """Model the same named entries through a nested mount view."""
+        if path == alias_path:
+            return real_scandir(platform_path, platform_path, platform_id, **kwargs)
+        return real_scandir(base, path, identity, **kwargs)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", alias_scandir)
+    for roots in itertools.permutations((parent, platform, alias)):
+        report = scan_configured_libraries(list(roots))
+        assert report["coverage_complete"] and report["total_files"] == 3
+        assert report["summary"]["duplicate_groups"] == 1
+        assert report["summary"]["duplicate_reclaimable_bytes"] == 2048
+        assert report["duplicate_groups"][0]["count"] == 3

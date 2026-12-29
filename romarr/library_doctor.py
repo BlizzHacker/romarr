@@ -48,7 +48,8 @@ class _InventoryBudget:
     references: int = _MAX_DESCRIPTOR_REFERENCES
     scanned_entries: set[_NamedEntry] | None = None
     broken_cues_seen: dict[tuple[_NamedEntry, tuple[str, ...]], dict] = field(default_factory=dict)
-    classified_entries: set[tuple[Path, str, str, _NamedEntry]] = field(default_factory=set)
+    classification_dirs: dict[tuple[Path, str, tuple[int, int]], Path] = field(default_factory=dict)
+    classified_entries: dict[tuple[Path, str, str, _NamedEntry], tuple[Path, int]] = field(default_factory=dict)
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -355,6 +356,37 @@ _DuplicateUnits = dict[tuple[str, str], dict[str, _DuplicateUnit]]
 _DuplicateSignature = tuple[str, str, frozenset[frozenset[_NamedEntry | Path]]]
 
 
+def _path_rank(path: Path) -> tuple[int, str]:
+    """Prefer the shallowest observed spelling, then a stable lexical tie-break."""
+    return len(path.parts), str(path)
+
+
+def _add_duplicate_unit(
+    groups: _DuplicateUnits, platform: str, title: str, relative_dir: Path,
+    member: _NamedEntry | Path, representative: str, size: int,
+) -> None:
+    """Assign a named member to a logical file or multi-file game unit."""
+    units = groups.setdefault((platform, title), {})
+    is_structure_b_roms = len(relative_dir.parts) == 2 and relative_dir.parts[1].lower() == "roms"
+    unit_key = (f"dir:{relative_dir}" if len(relative_dir.parts) >= 2 and not is_structure_b_roms
+                else f"file:{member}")
+    unit = units.setdefault(unit_key, _DuplicateUnit(representative))
+    if member not in unit.members:
+        unit.members.add(member)
+        unit.size += size
+
+
+def _collect_classified_entries(
+    budget: _InventoryBudget, units_by_library: dict[Path, _DuplicateUnits],
+) -> None:
+    """Group shared members once using the canonical observed physical directory."""
+    for (library, platform, title, member), (path, size) in sorted(budget.classified_entries.items()):
+        directory = budget.classification_dirs[(library, platform, member[:2])]
+        _add_duplicate_unit(
+            units_by_library[library], platform, title, directory, member, str(path), size,
+        )
+
+
 def _duplicate_findings(
     by_platform_title: _DuplicateUnits, seen: set[_DuplicateSignature] | None = None,
 ) -> tuple[list[dict], int, int]:
@@ -622,24 +654,23 @@ def scan_library_health(
                 if not (is_extra_folder or is_arcade_chd or is_multifile_pc_dir or is_switch_extra_tag):
                     dedup_key = _doctor_dedup_key(fname)
                     if dedup_key:
-                        # Duplicate classification is scoped to a logical
-                        # library, separately from the global file totals.
-                        if entry_key is not None:
+                        # Defer shared-entry grouping until all mount views have
+                        # contributed their directory context. One physical
+                        # directory gets one canonical observed unit shape.
+                        if entry_key is not None and duplicate_units is not None:
+                            directory_key = (classification_base, platform, entry_key[:2])
+                            previous_dir = budget.classification_dirs.get(directory_key)
+                            if previous_dir is None or _path_rank(rel_dir) < _path_rank(previous_dir):
+                                budget.classification_dirs[directory_key] = rel_dir
                             classification_key = (classification_base, platform, dedup_key, entry_key)
-                            if classification_key in budget.classified_entries:
-                                continue
-                            budget.classified_entries.add(classification_key)
-                        units = by_platform_title.setdefault((platform, dedup_key), {})
-                        is_structure_b_roms = len(rel_dir.parts) == 2 and rel_dir.parts[1].lower() == "roms"
-                        unit_key = (f"dir:{rel_dir}" if (len(rel_dir.parts) >= 2 and not is_structure_b_roms)
-                                    else f"file:{fpath.relative_to(classification_base)}")
-                        unit = units.setdefault(
-                            unit_key, _DuplicateUnit(str(fpath) if duplicate_units is not None else rel)
+                            previous = budget.classified_entries.get(classification_key)
+                            if previous is None or _path_rank(fpath) < _path_rank(previous[0]):
+                                budget.classified_entries[classification_key] = (fpath, size)
+                            continue
+                        _add_duplicate_unit(
+                            by_platform_title, platform, dedup_key, rel_dir, fpath,
+                            str(fpath) if duplicate_units is not None else rel, size,
                         )
-                        member = entry_key if entry_key is not None else fpath
-                        if member not in unit.members:
-                            unit.members.add(member)
-                            unit.size += size
         if truncated:
             break
 
@@ -754,6 +785,7 @@ def scan_configured_libraries(
                       for row in report["broken_cues"][:200 - len(broken)])
         discs.extend({**row, "path": str(root / row["path"])}
                      for row in report["compressible_discs"][:200 - len(discs)])
+    _collect_classified_entries(budget, units_by_library)
     seen_groups: set[_DuplicateSignature] = set()
     for base in sorted(units_by_library):
         groups, count, reclaim = _duplicate_findings(units_by_library[base], seen_groups)
