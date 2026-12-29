@@ -117,7 +117,9 @@ def _unlink_beneath(root: Path, target: Path, keep: Sequence[os.stat_result] = (
             return False
         os.unlink(target)
         return True
-    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    # O_PATH (Linux) needs only search permission, as walking a path does;
+    # elsewhere a directory must also be readable to be opened.
+    flags = getattr(os, 'O_PATH', os.O_RDONLY) | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
     fd = os.open(root, flags)
     try:
         for part in parts[:-1]:

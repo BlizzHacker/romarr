@@ -18142,7 +18142,10 @@ class ROMarr:
         """
         if getattr(self, "store", None) is None or not (cfg.get("path") or getattr(self, "library", None)):
             return set()
-        root = self.library_root(cfg)
+        # Replacement requests store resolved paths; a root given through a
+        # symlink must match them too.
+        root = Path(self.library_root(cfg))
+        roots = {root, root.resolve()}
         paths = {(str(item.get("path") or ""), item.get("platform"))
                  for item in self.store.list_items("retired_files")}
         for event in self.store.history(limit=0, kind="replaced"):
@@ -18152,7 +18155,7 @@ class ROMarr:
             if not path or not platform:
                 continue
             file = Path(path)
-            if file.is_relative_to(root) and file != root:
+            if any(file.is_relative_to(r) and file != r for r in roots):
                 names.add((self._retired_platform(platform), file.name))
         return names
 

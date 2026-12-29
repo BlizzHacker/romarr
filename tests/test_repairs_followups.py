@@ -87,13 +87,14 @@ class Server:
         return [] if offset else list(self.rows)
 
 
-def _shelf(tmp_path, rows, before=lambda svc, root: None):
+def _shelf(tmp_path, rows, before=lambda svc, root: None, *, configured=None):
     root = tmp_path / "romm" / "roms"
     (root / "snes").mkdir(parents=True)
     svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(tmp_path / "local"),
                       "ROMARR_API_KEY": "k"}, defer_dats=True)
     before(svc, root)
-    svc.game_libraries = [({"name": "RomM", "id": "r1", "type": "romm", "path": str(root)}, Server(rows))]
+    svc.game_libraries = [({"name": "RomM", "id": "r1", "type": "romm", "path": str(configured or root)},
+                           Server(rows))]
 
     def wait(seconds):
         raise EndRefresh()
@@ -115,6 +116,17 @@ def test_the_entry_a_replacement_left_behind_is_hidden(tmp_path):
     shown, svc = _shelf(tmp_path, ROWS, retire)
     assert shown == {"Alien 3 (USA).sfc", "Catalogued (USA).zip"}, "other catalogued entries stay"
     assert svc._count_cache[0] == 2, "the count leaves the hidden entry out"
+
+
+def test_a_library_configured_through_a_symlink_hides_its_retired_entry(tmp_path):
+    link = tmp_path / "romm-link"
+    link.symlink_to(tmp_path / "romm" / "roms", target_is_directory=True)
+
+    def retire(svc, root):
+        svc._remember_retired(str(root.resolve() / "snes" / "Alien 3 (USA) (Rev 1).zip"), "snes")
+    shown, svc = _shelf(tmp_path, ROWS, retire, configured=link)
+    assert "Alien 3 (USA) (Rev 1).zip" not in shown, "the stored path is resolved, the configured root is not"
+    assert [row[1] for row in svc._romm_leftovers] == ["1"]
 
 
 def test_replacements_recorded_only_in_history_are_hidden_too(tmp_path):

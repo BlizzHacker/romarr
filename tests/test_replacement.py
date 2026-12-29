@@ -135,6 +135,18 @@ def test_retire_reports_a_library_root_that_moved(tmp_path, monkeypatch):
     assert old.read_bytes() == b"old"
 
 
+@pytest.mark.skipif(not hasattr(os, "O_PATH") or os.geteuid() == 0, reason="needs O_PATH and a non-root user")
+def test_retire_needs_only_search_permission_above_the_file(library):
+    """A library root that can be entered but not listed still lets the replaced file go."""
+    root, old, new, _ = library
+    root.chmod(0o311)
+    try:
+        assert retire(old, [new], [root]).ok is True
+    finally:
+        root.chmod(0o755)
+    assert not old.exists() and new.exists()
+
+
 def test_retire_refuses_paths_outside_the_roots_and_directories(library):
     root, _, new, outside = library
     assert retire(outside, [new], [root]).ok is False and outside.exists()
