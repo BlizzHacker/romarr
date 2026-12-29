@@ -1200,7 +1200,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         },
     }}}
     _guide_contracts(paths)
-    paths["/api/v1/doctor/scan"]["get"]["responses"]["200"]["description"] = "Scan results. If coverage_complete is false, the scan only partially covered the configured sources."
+    paths["/api/v1/doctor/scan"]["get"]["responses"]["200"]["description"] = "Scan results across distinct enabled library folders (the default folder when no libraries are configured or an enabled library has an empty path), with a shared scan limit. When roots is present, each entry records path, coverage_complete, ok, files_checked (null if unavailable), and any error. If coverage_complete is false, the scan did not cover every source."
 
     return {
         "openapi": VERSION,

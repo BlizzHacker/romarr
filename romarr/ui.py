@@ -16799,19 +16799,23 @@ RENDER.health=async()=>{
     return rows.length?'<details><summary>'+esc(t(label))+' ('+esc(fmt(rows.length))+(items.length>rows.length?' '+esc(t('of'))+' '+esc(fmt(items.length)):'')+')</summary><ul>'+rows.map(x=>'<li>'+format(x)+'</li>').join('')+'</ul></details>':'';
   };
   bindScan($('#run-library-doctor'),'#doctor-out','/api/v1/doctor/scan','Library Scan Failed',(out,d)=>{
+    const roots=Array.isArray(d?.roots)?d.roots.filter(r=>r&&typeof r.path==='string'):[];
+    const rootDetails=roots.length?'<details class="doctor-detail"><summary>'+esc(t('Library Folders'))+' ('+esc(fmt(roots.length))+')</summary><ul class="health-detail-list">'+roots.map(r=>detailRow(r.path,r.ok===true?(r.coverage_complete===true?t('Files checked'):t('Partial')):t(typeof r.error==='string'&&r.error?r.error:'Unavailable'),r.ok===true&&Number.isInteger(r.files_checked)?fmt(r.files_checked):t('Unavailable'))).join('')+'</ul></details>':'';
     if(d?.ok!==true||!Number.isInteger(d.total_files)||d.total_files<0||!d.summary
       ||['broken_cues','empty_files','duplicate_groups','compressible_discs'].some(k=>!Array.isArray(d[k]))){
-      paint(out,'failed','Library Scan Failed',explain(d)||t('Invalid library scan response.'));return;
+      paint(out,'failed','Library Scan Failed',explain(d)||t('Invalid library scan response.'));
+      if(rootDetails)out.innerHTML+=rootDetails;
+      return;
     }
     const s=d.summary,checked=d.total_files;
     const truncBanner=d.truncated?'<p class="help warn">'+esc(t('Scan limit reached. The score covers only part of the library.'))+'</p>':'';
     const scoreValid=checked>0&&typeof d.health_score==='number'&&Number.isFinite(d.health_score)&&d.health_score>=0&&d.health_score<=100;
     const coverageComplete=d.coverage_complete!==false;
     const isPartial=d.truncated||!coverageComplete;
-    const issue=(label,count)=>metric(label,fmt(count||0),count>0?'warn':isPartial?'':'ok');
+    const issue=(label,count)=>{const known=Number.isInteger(count)&&count>=0;return metric(label,known?fmt(count):t('Unavailable'),!known?'':count>0?'warn':isPartial?'':'ok');};
     const score=metric(isPartial?'Partial Health Score':'Health Score',scoreValid?d.health_score+'/100':t('Unavailable'),
       !scoreValid||isPartial?'':d.health_score===100?'ok':'warn');
-    const root=d.root?'<details class="doctor-detail"><summary>'+esc(t('Library Folders'))+' (1)</summary><ul class="health-detail-list">'+detailRow(d.root,t('Files checked'),fmt(checked))+'</ul></details>':'';
+    const root=rootDetails||(d.root?'<details class="doctor-detail"><summary>'+esc(t('Library Folders'))+' (1)</summary><ul class="health-detail-list">'+detailRow(d.root,t(isPartial?'Partial':'Files checked'),fmt(checked))+'</ul></details>':'');
     const candidates=d.compressible_discs.slice(0,200),candidateCount=Math.max(candidates.length,Number(s.compressible_disc_count)||0);
     const candidateLabel=candidates.length<candidateCount?fmt(candidates.length)+' '+t('of')+' '+fmt(candidateCount):fmt(candidates.length);
     const candidateRows=candidates.map(r=>{const path=String(r.path||'');const split=Math.max(path.lastIndexOf('/'),path.lastIndexOf(String.fromCharCode(92)));return detailRow(path.slice(split+1),split>=0?path.slice(0,split)||'/':'','~'+fmtBytes(r.estimated_savings_bytes||0));}).join('');
