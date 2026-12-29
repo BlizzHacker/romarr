@@ -69,6 +69,7 @@ import time
 import unicodedata
 
 import requests
+import zlib
 
 from .backlog import BacklogStore, fetch_pc_compatibility, pc_intel_links
 from .backlog_tables import backlog_file
@@ -8636,6 +8637,12 @@ class ROMarr:
             code, out = self.request_replacement(game, case["platform"], case["current_file"],
                                                  [pick["hash"]], names=[pick["name"]], search=True)
             return self._repair_outcome(code, out, "search", f"the release {pick['name']}")
+        if not pick.get("patch_base_hash"):
+            # No base named by RetroAchievements or a handoff: the patch itself says.
+            checked = self._bases_by_patch(case, pick)
+            if isinstance(checked, tuple):
+                return checked
+            pick = checked
         base = pick.get("patch_base")
         if base and self._patchable_in_place(base):
             try:
@@ -8663,6 +8670,78 @@ class ROMarr:
                                              bases=[b["hash"] for b in bases], search=True)
         what = "the clean base " + " or ".join(names) if names else "the clean base"
         return self._repair_outcome(code, out, "base-and-patch", what + ", to patch on import")
+
+    def _bases_by_patch(self, case: dict, pick: dict):
+        """The release to build `pick` from, by the patch's own record of its base.
+
+        BPS and UPS patches record the size and CRC32 of the ROM they are made
+        for. When one of them is the case's own file, that file is patched;
+        when one is a DAT entry for the platform, that entry is the base to
+        download, whatever the release's name suggests. When the patch names
+        a ROM neither is, the repair stops here and says so, before anything
+        is downloaded. A patch that records nothing (IPS), or a fetch that
+        fails, leaves the choice as it was. Returns the pick to go on with,
+        or the (status, answer) to return.
+        """
+        slug = case["platform"]
+        try:
+            fetched, _ = self._fetch_retroachievements_patches(slug, pick["hash"])
+        except (rom_patches.PatchError, BlockingIOError):
+            return pick
+        sources = {found for name, blob in fetched
+                   if (found := rom_patches.source_of(blob, Path(str(name)).suffix))}
+        if not sources:
+            return pick
+        try:
+            current = replacement.replacement_target(case["current_file"], self._replacement_roots())
+            held = retroachievements.rom_bytes(current, slug, rom_patches.MAX_ROM)
+        except ValueError:
+            held = None
+        if held is not None and (len(held[1]), zlib.crc32(held[1]) & 0xffffffff) in sources:
+            return dict(pick, bases=[], patch_base=None)  # the case's own file is the base
+        bases = self._dat_bases_by_crc(slug, sources)
+        if not bases and self._unchecked_dat_bases(slug, pick.get("bases") or []):
+            return pick  # the DAT records no CRC for the base it names: nothing to check against
+        if bases:
+            keep = pick.get("patch_base") if [b["hash"] for b in pick.get("bases") or []] == [
+                b["hash"] for b in bases] else None
+            return dict(pick, bases=bases, patch_base=keep)
+        wanted = " or ".join(f"CRC32 {crc:08x} ({size:,} bytes)" for size, crc in sorted(sources))
+        return 409, {"ok": False, "error": (
+            f"RetroAchievements' patch for {pick['name']} is made for a ROM with {wanted}, which is "
+            "neither your file nor a release in your loaded DATs, so ROMarr cannot build it. "
+            "Nothing was downloaded. Another release of this case may be buildable.")}
+
+    def _unchecked_dat_bases(self, slug: str, bases: list[dict]) -> bool:
+        """Whether a loaded DAT lists one of these bases without a CRC32 to check it by."""
+        wanted = self._retired_platform(slug)
+        for dat in getattr(self._dats_now(), "dats", None) or ():
+            if self._retired_platform(self._dat_platform(dat.name)) != wanted:
+                continue
+            for base in bases:
+                game = dat.games.get(base.get("name", ""))
+                if game is not None and game.roms and not str(game.roms[0].crc or "").strip():
+                    return True
+        return False
+
+    def _dat_bases_by_crc(self, slug: str, sources: set) -> list[dict]:
+        """The DAT entries for a platform with one of these (size, CRC32)s, as [{"name", "hash"}]."""
+        wanted = self._retired_platform(slug)
+        found = []
+        for dat in getattr(self._dats_now(), "dats", None) or ():
+            if self._retired_platform(self._dat_platform(dat.name)) != wanted:
+                continue
+            for size, crc in sorted(sources):
+                match = dat.lookup(crc=f"{crc:08x}", size=size)
+                rom = match.rom if match.ok else None
+                if rom is None or int(rom.size or 0) != size:
+                    continue
+                digest = str(rom.md5 or "").lower()
+                if (retroachievements.HASH.fullmatch(digest)
+                        and not (wanted in ("nes", "snes") and size % 1024)
+                        and all(b["hash"] != digest for b in found)):
+                    found.append({"name": match.game, "hash": digest})
+        return found
 
     def _repair_staging_dir(self) -> Path:
         folder = self.store.path.parent / "cache" / "repair-staging"
@@ -18242,8 +18321,11 @@ class ROMarr:
                                             f"Base SHA-256: {hashlib.sha256(base).hexdigest()}; "
                                             f"Output SHA-256: {hashlib.sha256(result).hexdigest()}")))
             return name
+        # The base itself is the right one: its block carries its hash, so a later
+        # request that wants this base (another release patched from it) lifts it.
         refuse(f"The clean base {digest} arrived, but no RetroAchievements patch turns it into "
-               f"a release this request requires: {'; '.join(reasons) or 'no patch listed'}.", True)
+               f"a release this request requires: {'; '.join(reasons) or 'no patch listed'}.", True,
+               digest)
         raise AssertionError("unreachable")
 
     def _retire_replaced(self, queue_item, platform, outcomes, target_cfg, label: str) -> None:

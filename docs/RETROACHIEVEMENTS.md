@@ -200,6 +200,16 @@ case's `key` and the release's `hash`):
   loading are not waited for: their bases appear once they are loaded. The base and the patched output are both still
   checked by hash, so a DAT entry that is not the patch's base only means no
   download fits.
+- **The patch's own record of its base comes first.** BPS and UPS patches
+  record the size and CRC32 of the ROM they are made for. When neither
+  RetroAchievements nor the handoff names a base, **Repair With This Release**
+  fetches the patch first. If the case's own file is that ROM, it is patched.
+  If a loaded DAT has that ROM, it is the base to download, whatever the
+  release's name suggests. If neither has it, the repair stops before
+  anything is downloaded and names the CRC32. An IPS patch records nothing,
+  so its base is still taken from the name. A downloaded base with the right
+  hash that no patch fits is blocked by that hash, so a later request that
+  wants the same base (another release made from it) lifts the block.
 - **A patched release with no base known at all**, such as a fix patch made
   for the very release you have, is built from the case's own file. So is
   one whose base is the case's own file. ROMarr
