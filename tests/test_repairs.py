@@ -2,8 +2,18 @@
 
 import pytest
 
-from romarr.repairs import MAX_CANDIDATES, MAX_ITEMS, Candidate, Case, case_state, cases_from_handoff, \
-    cases_from_scan, merge_cases, patch_bases
+from romarr.repairs import (
+    MAX_CANDIDATES,
+    MAX_ITEMS,
+    Candidate,
+    Case,
+    bases_for,
+    case_state,
+    cases_from_handoff,
+    cases_from_scan,
+    merge_cases,
+    patch_bases,
+)
 
 OLD = "a" * 32        # Alien 3 (USA) (Rev 1), unsupported
 USA = "b" * 32        # Alien 3 (USA), supported
@@ -179,5 +189,22 @@ def test_patch_bases_are_the_named_base_or_every_unpatched_release():
     assert patch_bases(case, named_base) == (base,), "the handoff's named base only"
     assert patch_bases(case, unnamed) == (base, other), "otherwise every unpatched release, in order"
     assert patch_bases(case, base) == (), "an unpatched release needs no base"
+    assert bases_for(case, named_base.hash) == (base,)
+    assert bases_for(case, unnamed.hash) == (base, other)
+    assert bases_for(case, base.hash) == ()
+    assert bases_for(case, "0" * 32) == ()
     lone = Case("snes", 2374, "Clock Tower", CT_OLD, "/x.zip", "x.zip", (named_base,), ("handoff",))
     assert patch_bases(lone, named_base) == (Candidate("", CT_BASE),), "a named base not listed is kept by hash"
+
+
+
+def test_bases_for_distinguishes_two_named_patch_candidates():
+    """Each patched candidate must keep its own named clean base."""
+    base = Candidate("Original", CT_BASE)
+    other = Candidate("Other revision", "9" * 32)
+    patched = Candidate("First patch", CT_EN, "explicit", "https://example.org/1.zip", base.hash)
+    patched_other = Candidate("Second patch", "8" * 32, "explicit", "https://example.org/2.zip", other.hash)
+    case = Case("snes", 2374, "Clock Tower", CT_OLD, "/x.zip", "x.zip",
+                (base, other, patched, patched_other), ("romarr",))
+    assert bases_for(case, patched.hash) == (base,)
+    assert bases_for(case, patched_other.hash) == (other,)

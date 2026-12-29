@@ -231,3 +231,194 @@ def test_repeated_bundles_do_not_stack_status_workers(service, monkeypatch):
     release.set()
     assert len(calls) == 1
     assert "TimeoutError" in members["status.json"]
+
+
+def test_bundle_removes_encoded_overlapping_and_nested_secrets(service):
+    """Inspect every member, including literal and URL-encoded credentials."""
+    from urllib.parse import quote, quote_plus
+
+    short = "testing-credential"
+    long = short + " / extra"
+    nested = "value in nested credential"
+    service.store.settings["api_key"] = short
+    service.store.settings["password"] = long
+    service.store.settings["credentials"] = {"arbitrary": [nested]}
+    service.logring.add("WARNING", "romarr.test",
+                        f"unexpected {long} {short} {quote(long, safe='')} "
+                        f"{quote_plus(long)} {quote_plus(nested)}")
+    service.logring.add("WARNING", "romarr.test",
+                        'Cookie: SID=unknown-cookie-one; session=unknown-cookie-two')
+    service.logring.add("WARNING", "romarr.test",
+                        'password="unknown secret with spaces"')
+    members = _members(sb.build_bundle(service))
+    for name, text in members.items():
+        for secret in (short, long, nested, quote(long, safe=""), quote_plus(long),
+                       quote_plus(nested), "unknown-cookie-one", "unknown-cookie-two",
+                       "unknown secret with spaces", " / extra"):
+            assert secret not in text, name
+
+
+def test_bundle_logs_failed_section_before_collected_logs(service, monkeypatch, caplog):
+    """A collection error leaves a sanitized warning in the same ZIP."""
+    def broken():
+        raise RuntimeError("private /custom/folder password=private-password")
+
+    monkeypatch.setattr(service, "safe_settings", broken)
+    with caplog.at_level("WARNING"):
+        members = _members(sb.build_bundle(service))
+    assert json.loads(members["settings.json"])["error"] == "RuntimeError: could not be collected"
+    assert "Health support bundle settings unavailable (RuntimeError)" in members["logs.txt"]
+    assert "private-password" not in members["logs.txt"]
+
+
+def test_hung_settings_section_does_not_stack_workers(service, monkeypatch):
+    """Other sections have the same bounded collection protection as status."""
+    import threading
+
+    release = threading.Event()
+    calls = []
+    monkeypatch.setattr(sb, "STATUS_BUDGET_SECONDS", .15)
+    monkeypatch.setattr(service, "safe_settings", lambda: calls.append(1) or release.wait(5))
+    try:
+        first = _members(sb.build_bundle(service))
+        second = _members(sb.build_bundle(service))
+        assert len(calls) == 1
+        assert "TimeoutError" in first["settings.json"]
+        assert "TimeoutError" in second["settings.json"]
+    finally:
+        release.set()
+        for thread in service._bundle_inflight.values():
+            thread.join(2)
+
+
+def test_url_credentials_with_multiple_at_signs_are_removed():
+    """The userinfo boundary is the final at-sign before the host."""
+    assert sb.scrub_text("https://user:private@more@host.example/path") == (
+        "https://<redacted>@host.example/path")
+
+
+@pytest.mark.parametrize("suffix", ["?contact=alice@example.org", "#contact=alice@example.org"])
+def test_url_credentials_preserve_host_at_query_or_fragment(suffix):
+    """An at-sign beyond the authority is not part of URL userinfo."""
+    assert sb.scrub_text("https://user:fixture@host.example" + suffix) == (
+        "https://<redacted>@host.example" + suffix.replace("alice@example.org", "<email>"))
+
+
+@pytest.mark.parametrize("encoded", ["aa%2Bbb%2fcc", "aa%2bbb%2Fcc", "aa%2Bbb%2Fcc"])
+def test_mixed_case_percent_escaped_credentials(encoded):
+    """Percent-escape hex digits are case-insensitive, unlike the secret itself."""
+    assert sb.scrub_text(encoded, literals=["aa+bb/cc"]) == sb.REDACTED
+    assert sb.scrub_text("AA%2Bbb%2fcc", literals=["aa+bb/cc"]) == "AA%2Bbb%2fcc"
+
+
+@pytest.mark.parametrize("encoded", [
+    "alpha+beta%20gamma", "alpha%20beta+gamma",
+    "alpha+beta+gamma", "alpha%20beta%20gamma",
+])
+def test_mixed_space_encoded_credentials(encoded):
+    """Each encoded space may independently use a plus or percent escape."""
+    assert sb.scrub_text(encoded, literals=["alpha beta gamma"]) == sb.REDACTED
+    assert sb.scrub_text("Alpha+beta%20gamma", literals=["alpha beta gamma"]) == "Alpha+beta%20gamma"
+
+
+def test_space_encoding_preserves_longer_overlapping_secrets():
+    """Variable-length space matches cannot hide a longer literal match."""
+    assert sb.scrub_text("a+b+cD", literals=["a b c", "a+b+cD"]) == sb.REDACTED
+    assert sb.scrub_text("a%2Bb+c%20d", literals=["a+b c d"]) == sb.REDACTED
+    assert sb.scrub_text("a+b+c%20d", literals=["a+b c d"]) == "a+b+c%20d"
+
+
+@pytest.mark.parametrize("encoded", [
+    "alpha/beta%2Bgamma%20delta%20echo",
+    "alpha/beta%2Bgamma+delta%20echo",
+    "alpha%2fbeta%2bgamma+delta%20echo",
+    "alpha/beta%2bgamma%20delta+echo",
+])
+def test_slash_preserving_encoded_credentials(encoded):
+    """Path quoting can retain slashes and independently encode spaces."""
+    assert sb.scrub_text(encoded, literals=["alpha/beta+gamma delta echo"]) == sb.REDACTED
+
+
+def test_slash_encoding_preserves_longer_overlapping_secrets():
+    """A slash-preserving form cannot hide a longer matching credential."""
+    assert sb.scrub_text("a/b%2BcD", literals=["a/b+c", "a/b%2BcD"]) == sb.REDACTED
+    assert sb.scrub_text("a/b%2Fc", literals=["a/b/c"]) == sb.REDACTED
+
+
+def test_quoted_credential_escaped_backslashes():
+    """Quoted field scrubbing accepts escaped characters without leaking suffixes."""
+    raw = r'password="very\\private \"quoted\" value"'
+    assert sb.scrub_text(raw) == 'password="<redacted>"'
+
+
+def test_overlapping_literals_and_root_are_masked_as_original_ranges():
+    """No unmatched suffix survives a secret overlap or a secret within a root."""
+    assert sb.scrub_text("abcde", literals=["abc", "cde"]) == sb.REDACTED
+    assert sb.scrub_text("/mnt/private-ABCD/library/file", literals=["ABCD"],
+                         roots={"/mnt/private-ABCD/library": "<library>"}) == "<library>/file"
+    assert sb.scrub_text("/mnt/library-archive/file",
+                         roots={"/mnt/library": "<library>"}) == "/mnt/library-archive/file"
+
+
+def test_exact_numeric_credentials_are_removed_but_counts_remain_numeric():
+    """Known scalar credential values cannot survive under innocent names."""
+    result = sb.redact_value({"count": 42, "code": 123456, "other": 123456.0,
+                              "items": [123456, 1234567, True]},
+                             literals=["123456"])
+    assert result == {"count": 42, "code": sb.REDACTED, "other": sb.REDACTED,
+                      "items": [sb.REDACTED, 1234567, True]}
+
+
+def test_bundle_fails_closed_on_unavailable_redaction_context(service, monkeypatch):
+    """No diagnostics are exported if root/secret discovery fails or hangs."""
+    import threading
+
+    release = threading.Event()
+    calls = []
+    monkeypatch.setattr(sb, "STATUS_BUDGET_SECONDS", .1)
+    monkeypatch.setattr(sb, "known_roots", lambda *_: calls.append(1) or release.wait(5))
+    partial = []
+    service.logring.add("WARNING", "romarr.test", f"private diagnostic {FAKE_API}")
+    try:
+        for _ in range(2):
+            members = _members(sb.build_bundle(service, on_partial=lambda: partial.append(True)))
+            for name, text in members.items():
+                if name != "README.txt":
+                    assert "Redaction context unavailable; section omitted" in text
+                assert FAKE_API not in text
+        assert len(calls) == 1 and partial == [True, True]
+    finally:
+        release.set()
+        service._bundle_inflight["redaction"].join(2)
+
+
+def test_numeric_and_overlapping_secrets_are_removed_from_zip(service, monkeypatch):
+    """Inspect real ZIP members for numeric credentials and embedded-root fragments."""
+    service.store.settings.update({"password": "abc", "api_key": "cde", "client_secret": 123456})
+    service.store.settings["download_path"] = "/mnt/private-abc/library"
+    monkeypatch.setattr(service, "status", lambda: {"counter": 42, "value": 123456})
+    service.logring.add("WARNING", "romarr.test", "abcde /mnt/private-abc/library/x")
+    members = _members(sb.build_bundle(service))
+    for name, text in members.items():
+        assert "abcde" not in text and "/mnt/private-" not in text, name
+        assert "123456" not in text, name
+    status = json.loads(members["status.json"])
+    assert status == {"counter": 42, "value": sb.REDACTED}
+
+
+def test_short_known_literal_cannot_hide_an_unrelated_credential():
+    """All credential shape matches operate on the original input."""
+    for label, literal, expected in (("token", "t", "<redacted>oken"),
+                                     ("apikey", "k", "api<redacted>ey")):
+        assert sb.scrub_text(f"{label}=external-credential", literals=[literal]) == (
+            f"{expected}=<redacted>")
+
+
+def test_bundle_masks_literal_plus_and_encoded_plus_in_nested_password(service):
+    """Both original and encoded nested passwords disappear from all ZIP files."""
+    sample = "nested+credential"
+    encoded = "nested%2Bcredential"
+    service.store.settings["credentials"] = {"provider": {"password": sample}}
+    service.logring.add("WARNING", "romarr.test", f"private diagnostic {sample} {encoded}")
+    for name, text in _members(sb.build_bundle(service)).items():
+        assert sample not in text and encoded not in text, name
