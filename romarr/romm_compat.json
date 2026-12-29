@@ -3,8 +3,8 @@
   "minimum": "5.5.2",
   "tested": {
     "stable": "5.5.2",
-    "prerelease": "",
-    "nightly_checked_at": ""
+    "prerelease": "5.6.0-alpha.1",
+    "nightly_checked_at": "2026-12-29"
   },
   "known_broken": []
 }
