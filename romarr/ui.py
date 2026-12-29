@@ -17215,15 +17215,18 @@ RENDER.health=async()=>{
     const candidateLabel=candidates.length<candidateCount?fmt(candidates.length)+' '+t('of')+' '+fmt(candidateCount):fmt(candidates.length);
     const candidateRows=candidates.map(r=>{const path=String(r.path||'');const split=Math.max(path.lastIndexOf('/'),path.lastIndexOf(String.fromCharCode(92)));return detailRow(path.slice(split+1),split>=0?path.slice(0,split)||'/':'','~'+fmtBytes(r.estimated_savings_bytes||0));}).join('');
     const savingsValue='<span class="doctor-compression-value"><b>~'+esc(fmtBytes(s.estimated_compression_savings_bytes||0))+'</b><span>'+esc(t('Estimated compression savings'))+'</span><span>'+esc(fmt(candidateCount))+' '+esc(t('discs'))+' · CHD or RVZ</span></span>';
-    const compressionPanel=candidateCount>0?'<details class="doctor-compression"><summary class="doctor-compression-row">'+savingsValue+'<span class="btn ghost"><span class="doctor-compression-show">'+esc(t('Review Compression'))+'</span><span class="doctor-compression-hide">'+esc(t('Hide Compression'))+'</span></span></summary>'
+    const unavailableSavings=s.estimated_compression_savings_bytes===null;
+    const compressionPanel=unavailableSavings?'<p class="help health-result">'+esc(t('Estimated compression savings'))+': '+esc(t('Unavailable'))+'.</p>':candidateCount>0?'<details class="doctor-compression"><summary class="doctor-compression-row">'+savingsValue+'<span class="btn ghost"><span class="doctor-compression-show">'+esc(t('Review Compression'))+'</span><span class="doctor-compression-hide">'+esc(t('Hide Compression'))+'</span></span></summary>'
       +'<div class="doctor-eligible"><div class="doctor-eligible-title">'+esc(t('Discs That Can Be Compressed'))+' ('+esc(candidateLabel)+')</div><p class="help">'+esc(t('Check eligibility in the Conversion preview.'))+'</p>'
       +(candidateRows?'<ul class="health-detail-list">'+candidateRows+'</ul>':'<p class="help">'+esc(t('No disc details were returned. Scan again.'))+'</p>')+'<a class="doctor-open-conversion" href="#conversion">'+esc(t('Go to Conversion'))+'</a></div></details>':'';
-    const broken=detailList('Disc Set Issues',d.broken_cues,r=>'<code>'+esc(r.cue)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')));
+    const hasDiscSets=Number.isInteger(s.broken_descriptors)&&s.broken_descriptors>=0;
+    const discIssues=[...d.broken_cues,...(Array.isArray(d.broken_descriptors)?d.broken_descriptors:[])];
+    const broken=detailList('Disc Set Issues',discIssues,r=>'<code>'+esc(r.cue||r.descriptor)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')));
     const duplicates=detailList('Possible Duplicates',d.duplicate_groups,g=>'<b>'+esc(g.platform)+'</b> — '+esc(g.title)+' ('+esc(fmt(g.count))+' files, ~'+esc(fmtBytes(g.reclaimable_bytes||0))+'): '+(g.files||[]).map(f=>'<code>'+esc(f)+'</code>').join(', '),50);
     const empty=detailList('Empty Files',d.empty_files,r=>'<code>'+esc(r)+'</code>');
     out.innerHTML=truncBanner+(checked===0?statusMarkup('info','No files were checked.',''):'')
       +'<div class="status-metrics doctor-summary">'+score+metric('Files Checked',fmt(checked))+'</div><div class="status-metrics doctor-issues">'
-      +issue('Broken Cue Sheets',s.broken_cues)+issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
+      +issue(hasDiscSets?'Disc Set Issues':'Broken Cue Sheets',hasDiscSets&&Number.isInteger(s.broken_cues)?s.broken_cues+s.broken_descriptors:s.broken_cues)+issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
       +(s.duplicate_reclaimable_bytes?'<p class="help health-result">Possible duplicate savings: ~'+esc(fmtBytes(s.duplicate_reclaimable_bytes))+'.</p>':'')
       +scannedMeta()+compressionPanel+broken+duplicates+empty+root;
   });

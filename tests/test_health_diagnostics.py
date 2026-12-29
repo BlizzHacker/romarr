@@ -211,3 +211,15 @@ def test_bundle_write_failure_logs_actual_outcome(server, monkeypatch, caplog, f
     assert outcome in records[0].getMessage() and records[0].levelname == level
     assert "private-transfer-credential" not in caplog.text
     assert records[0].exc_info is None
+
+
+def test_doctor_partial_ownership_reports_warning_without_walk_error(server, monkeypatch, caplog):
+    """An incomplete ownership result is partial even without a directory exception."""
+    monkeypatch.setattr(app, "scan_library_health", lambda *_a, **_k: {
+        "ok": True, "coverage_complete": False, "total_files": 2,
+    })
+    with caplog.at_level(logging.INFO, logger="romarr.app"):
+        assert request(server, "/api/v1/doctor/scan")[0] == 200
+    records = outcomes(caplog, "Library Doctor scan")
+    assert len(records) == 1 and records[0].levelname == "WARNING"
+    assert "partial" in records[0].getMessage()

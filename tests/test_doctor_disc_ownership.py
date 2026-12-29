@@ -1,0 +1,181 @@
+"""Library Doctor estimates require a complete, scan-wide view of disc ownership."""
+from pathlib import Path
+
+from romarr.library_doctor import scan_configured_libraries, scan_library_health
+
+MIB = 1024 * 1024
+
+
+def _disc_file(path: Path, size: int) -> Path:
+    """Create a sparse local fixture without allocating a real disc image."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as stream:
+        stream.truncate(size)
+    return path
+
+
+def test_cue_tracks_in_another_directory_do_not_look_like_duplicates(tmp_path):
+    """A descriptor owns its tracks even if their directory is scanned first."""
+    platform = tmp_path / "psx"
+    first = _disc_file(platform / "Game (USA).bin", 6 * MIB)
+    second = _disc_file(platform / "Game (Europe).bin", 6 * MIB)
+    descriptor = platform / "sets" / "Game.cue"
+    descriptor.parent.mkdir()
+    descriptor.write_text(f'FILE "../{first.name}" BINARY\nFILE "../{second.name}" BINARY\n')
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["duplicate_groups"] == 0
+    # Conversion correctly rejects a sheet that references outside its own folder.
+    assert result["summary"]["compressible_disc_count"] == 0
+    assert result["summary"]["estimated_compression_savings_bytes"] == 0
+
+
+def test_cue_can_own_tracks_in_a_distinct_configured_root(tmp_path):
+    """Cross-root references remain within explicitly verified libraries."""
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    a = _disc_file(second / "Game (USA).bin", 6 * MIB)
+    b = _disc_file(second / "Game (Europe).bin", 6 * MIB)
+    cue = first / "Game.cue"
+    cue.write_text(f'FILE "../second/{a.name}" BINARY\nFILE "../second/{b.name}" BINARY\n')
+    for roots in ([first, second], [second, first]):
+        report = scan_configured_libraries(roots)
+        assert report["coverage_complete"]
+        assert report["summary"]["duplicate_groups"] == 0
+        assert report["summary"]["compressible_disc_count"] == 0
+        assert report["summary"]["estimated_compression_savings_bytes"] == 0
+
+
+def test_shared_disc_tracks_are_not_counted_twice(tmp_path):
+    """Two different descriptors using the same track are not independent savings."""
+    _disc_file(tmp_path / "track.bin", 20 * MIB)
+    for name in ("First", "Second"):
+        (tmp_path / f"{name}.cue").write_text('FILE "track.bin" BINARY\n')
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["compressible_disc_count"] == 0
+    assert result["summary"]["estimated_compression_savings_bytes"] == 0
+
+
+def test_gdi_descriptor_is_one_disc_and_playlist_is_not_another(tmp_path):
+    """A playlist references discs rather than creating another compression unit."""
+    _disc_file(tmp_path / "track01.bin", 6 * MIB)
+    _disc_file(tmp_path / "track02.raw", 6 * MIB)
+    (tmp_path / "Game.gdi").write_text("2\n1 0 4 2352 track01.bin 0\n2 100 0 2352 track02.raw 0\n")
+    (tmp_path / "Game.m3u").write_text("Game.gdi\n")
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["compressible_disc_count"] == 1
+    assert result["summary"]["compressible_bytes"] == 12 * MIB
+    assert result["compressible_discs"][0]["path"] == "Game.gdi"
+
+
+def test_incomplete_ownership_is_not_a_zero_or_reliable_estimate(tmp_path):
+    """An unscanned root could contain descriptors that own previously seen files."""
+    readable = tmp_path / "readable"
+    _disc_file(readable / "Game (USA).bin", 20 * MIB)
+    _disc_file(readable / "Game (Europe).bin", 20 * MIB)
+    result = scan_configured_libraries([readable, tmp_path / "missing"])
+    assert result["ok"] and not result["coverage_complete"]
+    assert result["total_files"] == 2
+    assert result["summary"]["duplicate_groups"] is None
+    assert result["summary"]["duplicate_reclaimable_bytes"] is None
+    assert result["summary"]["compressible_disc_count"] is None
+    assert result["summary"]["estimated_compression_savings_bytes"] is None
+    assert result["duplicate_groups"] == result["compressible_discs"] == []
+
+
+def test_broken_disc_does_not_offer_its_present_track_for_compression(tmp_path):
+    """Keep the broken CUE finding; do not estimate a partial disc's savings."""
+    _disc_file(tmp_path / "present.bin", 20 * MIB)
+    (tmp_path / "Game.cue").write_text('FILE "present.bin" BINARY\nFILE "missing.bin" BINARY\n')
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["broken_cues"] == 1
+    assert result["summary"]["compressible_disc_count"] == 0
+
+
+def test_malformed_descriptor_does_not_allow_unverified_estimates(tmp_path):
+    """A nonempty descriptor with an unparsed declaration makes ownership uncertain."""
+    _disc_file(tmp_path / "track.bin", 20 * MIB)
+    (tmp_path / "Game.cue").write_text("FILE\n")
+    result = scan_library_health(tmp_path)
+    assert not result["coverage_complete"]
+    assert result["summary"]["compressible_disc_count"] is None
+    assert result["compressible_discs"] == []
+
+
+def test_hardlinked_images_do_not_promise_reclaimable_storage(tmp_path):
+    """An independently compressible name may still share its original storage."""
+    import os
+    image = _disc_file(tmp_path / "Game.iso", 20 * MIB)
+    os.link(image, tmp_path / "Other.iso")
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["compressible_disc_count"] == 0
+    assert result["summary"]["estimated_compression_savings_bytes"] == 0
+
+
+def test_cross_root_reference_cannot_collapse_link_components(tmp_path):
+    """Never accept a lexical path that would traverse an unverified link."""
+    import pytest
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    _disc_file(second / "track.bin", 20 * MIB)
+    link = first / "link"
+    try:
+        link.symlink_to(second, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Symlink creation unavailable: {exc}")
+    (first / "Game.cue").write_text('FILE "link/../../second/track.bin" BINARY\n')
+    result = scan_configured_libraries([first, second])
+    assert not result["coverage_complete"]
+    assert result["summary"]["compressible_disc_count"] is None
+
+
+def test_valid_cue_with_nested_tracks_is_one_conversion_candidate(tmp_path):
+    """A complete sheet in Conversion's supported shape aggregates its small tracks."""
+    from romarr.format_scan import scan
+    _disc_file(tmp_path / "tracks" / "Game (USA).bin", 6 * MIB)
+    _disc_file(tmp_path / "tracks" / "Game (Europe).bin", 6 * MIB)
+    cue = tmp_path / "Game.cue"
+    cue.write_text('FILE "tracks\\Game (USA).bin" BINARY\nFILE "tracks\\Game (Europe).bin" BINARY\n')
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["duplicate_groups"] == 0
+    assert result["summary"]["compressible_disc_count"] == 1
+    assert result["summary"]["compressible_bytes"] == 12 * MIB
+    assert result["summary"]["estimated_compression_savings_bytes"] == 6 * MIB
+    assert result["compressible_discs"][0]["path"] == "Game.cue"
+    units = scan(tmp_path).units
+    assert len(units) == 1 and units[0].primary == cue and not units[0].problems
+    assert len(units[0].payload) == 3
+
+
+def test_loose_unsupported_images_are_not_reported_as_eligible(tmp_path):
+    """Match the existing Conversion source contract, not an extension-only guess."""
+    for suffix in ("bin", "img", "mdf", "nrg", "iso"):
+        _disc_file(tmp_path / f"Game.{suffix}", 20 * MIB)
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["compressible_disc_count"] == 1
+    assert result["compressible_discs"][0]["path"] == "Game.iso"
+
+
+def test_missing_gdi_and_playlist_references_are_reported_separately(tmp_path):
+    """The existing CUE response stays compatible while other descriptors are actionable."""
+    (tmp_path / "Game.cue").write_text('FILE "missing.bin" BINARY\n')
+    (tmp_path / "Game.gdi").write_text("1\n1 0 4 2352 missing.bin 0\n")
+    (tmp_path / "Game.m3u").write_text("missing-disc.chd\n")
+    report = scan_library_health(tmp_path)
+    assert report["summary"]["broken_cues"] == 1
+    assert report["summary"]["broken_descriptors"] == 2
+    assert {row["descriptor"] for row in report["broken_descriptors"]} == {"Game.gdi", "Game.m3u"}
+    assert report["summary"]["estimated_compression_savings_bytes"] is None
+    result = scan_configured_libraries([tmp_path])
+    assert result["summary"]["broken_descriptors"] == 2
+    assert {row["descriptor"] for row in result["broken_descriptors"]} == {
+        str(tmp_path / "Game.gdi"), str(tmp_path / "Game.m3u"),
+    }

@@ -267,3 +267,33 @@ def test_doctor_malformed_folder_error_preserves_server_message():
                "roots": [{"path": "/denied", "ok": False, "error": {"toString": None}}]}
     result = run_health(REPORT, "doctor", doctor=payload)["doctor"]
     assert "No available libraries" in result and "/denied" in result and "Unavailable" in result
+
+
+def test_doctor_unknown_ownership_does_not_display_zero_savings():
+    """Keep unverified estimates explicitly unavailable, not a healthy zero."""
+    html = run_health(REPORT, "doctor", doctor={
+        "ok": True, "root": "/library", "total_files": 2, "health_score": 100,
+        "coverage_complete": False, "truncated": False,
+        "summary": {"broken_cues": 0, "empty_files": 0, "duplicate_groups": None,
+                    "compressible_disc_count": None, "estimated_compression_savings_bytes": None},
+        "broken_cues": [], "empty_files": [], "duplicate_groups": [], "compressible_discs": [],
+    })["doctor"]
+    assert "Estimated compression savings: Unavailable" in html
+    assert "<b>Unavailable</b><span>Duplicate Groups</span>" in html
+    assert "Review Compression" not in html
+
+
+def test_doctor_displays_gdi_and_playlist_issues_with_cue_findings():
+    """New scan responses use a shared disc-set count without dropping legacy CUE data."""
+    html = run_health(REPORT, "doctor", doctor={
+        "ok": True, "root": "/library", "total_files": 3, "health_score": 70,
+        "coverage_complete": False, "truncated": False,
+        "summary": {"broken_cues": 1, "broken_descriptors": 2,
+                    "empty_files": 0, "duplicate_groups": None},
+        "broken_cues": [{"cue": "broken.cue", "missing_tracks": ["missing.bin"]}],
+        "broken_descriptors": [{"descriptor": "broken.gdi", "missing_tracks": ["track.raw"]},
+                               {"descriptor": "broken.m3u", "missing_tracks": ["Disc 2.chd"]}],
+        "empty_files": [], "duplicate_groups": [], "compressible_discs": [],
+    })["doctor"]
+    assert ">3</b><span>Disc Set Issues</span>" in html
+    assert all(name in html for name in ("broken.cue", "broken.gdi", "broken.m3u", "track.raw", "Disc 2.chd"))
