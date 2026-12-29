@@ -252,3 +252,14 @@ def test_a_file_in_two_libraries_is_repaired_where_its_platform_imports_go(tmp_p
     assert after["current_file"] == "", "the sandbox copy never stands in for the retired target copy"
     assert after["state"] == "confirmed", "judged in the target library: old file gone, supported copy in"
     assert after["also_at"] == [str(sandbox.resolve())]
+
+
+def test_a_title_lookup_that_cannot_answer_counts_as_skipped(library, monkeypatch):
+    """A file whose set cannot be looked up yet is not missing from a complete answer."""
+    svc, *_ = library
+    monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: (
+        {"status": "busy"} if name.startswith("Alien 3") else {"status": "no_match"}))
+    out = svc.repair_cases()
+    assert out["cases"] == [] and out["summary"]["skipped"] == 1, out["summary"]
+    monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: {"status": "no_match"})
+    assert svc.repair_cases()["summary"]["skipped"] == 0, "no set by that title is an answer, not a skip"

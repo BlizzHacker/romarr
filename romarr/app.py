@@ -8382,6 +8382,10 @@ class ROMarr:
                 summary["skipped"] += 1
                 continue
             named = self._ra_catalogue.games_named(f["platform"], key, f["name"])
+            if named.get("status") not in ("available", "no_match"):
+                # Not known yet, not known to be fine: the answer is incomplete.
+                summary["skipped"] += 1
+                continue
             if named.get("status") != "available" or len(named["games"]) != 1:
                 continue
             game = named["games"][0]

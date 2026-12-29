@@ -5359,6 +5359,8 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
       action.replaceChildren();
       const release=got.releases.find(r=>r.hash===pick.value);
       input.value=release?release.hash:'';
+      // Remembered apart from the list, which a later lookup replaces.
+      input.dataset.raPicked=input.value;
       let host='';
       try{host=release?.patch_url?new URL(release.patch_url).host:'';}catch(_){host='';}
       patch.hidden=!host;
@@ -5424,9 +5426,10 @@ async function raChooseRelease(box,input,platform,findGames,options={}){
 function raForget(box,input){
   if(!box)return;
   box.raLookup=null;
-  const picked=box.querySelector('select');
   box.replaceChildren();
-  if(picked&&input)input.value='';
+  // Only a hash a lookup filled in; one typed by hand is the user's own.
+  if(input&&input.dataset.raPicked&&input.value===input.dataset.raPicked)input.value='';
+  if(input)delete input.dataset.raPicked;
 }
 function gamePatchCard(d){
   if(!d.patchable)return '';
