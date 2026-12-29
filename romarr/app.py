@@ -6781,6 +6781,7 @@ class ROMarr:
     def status(self) -> dict:
         """Everything the System status page reports on."""
         up = int(time.monotonic() - self._started)
+        widget = self.store.widget_counts()
         downloads_enabled = self.downloads_allowed()
         installed_channel = self._installed_update_channel()
         check = {}
@@ -6828,6 +6829,9 @@ class ROMarr:
             "moonlight": self.moonlight_status(),
             "clamav": self.clamav_status(),
             "events": len(self.store.events),
+            "games_count": int(self._count_cache[0] or 0),
+            "wanted_count": int(widget.get("wanted", 0)),
+            "queue_count": int(widget.get("queued", widget.get("queue", 0))),
             "uptime": f"{up // 3600}h {(up % 3600) // 60}m",
         }
 
