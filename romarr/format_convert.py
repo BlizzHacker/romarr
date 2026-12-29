@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -40,7 +41,10 @@ from .decompress_local import STAGING_PREFIX
 from .format_catalog import FORMATS, upstream
 from .format_plan import ALREADY, READY, Plan, PlanItem
 from .path_guard import confined
-from .format_scan import KIND_CUE, KIND_GDI, SourceUnit, _cue_unit
+from .format_scan import (
+    KIND_CUE, KIND_GDI, KIND_RAW_CD, RAW_SECTOR_BYTES, SourceUnit, _cue_unit,
+    open_raw_cd, raw_cd_sidecar, raw_cd_track_mode, raw_sector_matches,
+)
 
 log = logging.getLogger(__name__)
 
@@ -186,21 +190,86 @@ def _wait_one(client: Any, job_id: str, timeout: int, poll: int):
     return client.wait_for_jobs([job_id], timeout=timeout, poll_interval=poll).get(job_id)
 
 
+def _checked_job_path(path: Path, destination: Path, root: Path, *,
+                      allow_dir: bool = False) -> Path:
+    """Check a service-reported path against the requested, pinned directory."""
+    path = path.absolute()
+    relative = next((path.relative_to(base) for base in (destination, root)
+                     if path.is_relative_to(base)), None)
+    if (relative is None or ".." in relative.parts
+            or path.resolve(strict=True) != root / relative):
+        raise ValueError("service output escapes its staging directory or traverses a link")
+    mode = path.lstat().st_mode
+    if not stat.S_ISREG(mode) and not (allow_dir and stat.S_ISDIR(mode)):
+        raise ValueError("service output is not a regular file or directory")
+    return path
+
+
+# The path and identity captured before the service runs, kept through restore.
+_JobLocation = tuple[Path, Path, os.stat_result]
+
+
+def _job_location_unchanged(location: _JobLocation) -> bool:
+    """Check the originally requested directory still has its pinned identity."""
+    destination, root, identity = location
+    return (not destination.is_symlink() and destination.resolve(strict=True) == root
+            and os.path.samestat(root.stat(), identity))
+
+
 def _job(client: Any, *, source: Path, mode: str, out_dir: Path, timeout: int,
-         poll: int) -> tuple[str, list[Path], str]:
-    """Run one service job: (job id, output files, error)."""
+         poll: int) -> tuple[str, list[Path], str, _JobLocation | None]:
+    """Run one service job: (job id, confined output files, error, location)."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    destination = out_dir.absolute()
+    root = destination.resolve(strict=True)
+    if destination.is_symlink() or not root.is_dir():
+        return "", [], "the staging destination is not a regular directory", None
+    location = (destination, root, root.stat())
     submitted = client.submit_job(file_path=str(source), mode=mode,
                                   output_dir=str(out_dir), duplicate_action="skip")
     if not submitted.job_id:
-        return "", [], submitted.error or "submission failed"
+        return "", [], submitted.error or "submission failed", None
     done = _wait_one(client, submitted.job_id, timeout, poll)
     if done is None or done.status != COMPLETED:
         why = (done.error if done is not None else "") or \
             f"job ended as {getattr(done, 'status', 'vanished')!r}"
-        return submitted.job_id, [], why
-    files = [Path(p) for p in _output_files(done.output_path)]
-    return submitted.job_id, files, "" if files else "the job wrote no files"
+        return submitted.job_id, [], why, None
+    if not done.output_path:
+        return submitted.job_id, [], "the job wrote no files", None
+    try:
+        if not _job_location_unchanged(location):
+            raise ValueError("the staging destination changed")
+        reported = _checked_job_path(Path(done.output_path), destination, root,
+                                     allow_dir=True)
+        # Validate directory entries before _output_files can read a cue sheet.
+        # Its existing expansion also handles track files beside a reported cue.
+        entries: list[str] = []
+        if reported.is_dir():
+            for child in sorted(reported.rglob("*")):
+                child = _checked_job_path(child, destination, root, allow_dir=True)
+                if child.is_file():
+                    entries.append(str(child))
+            if not entries:
+                return submitted.job_id, [], "the job wrote no files", None
+        files = [_checked_job_path(Path(p), destination, root)
+                 for p in _output_files(str(reported), tuple(entries))]
+    except (OSError, RuntimeError, ValueError):
+        return submitted.job_id, [], "the service reported an invalid or unreadable output path", None
+    return submitted.job_id, files, "" if files else "the job wrote no files", location
+
+
+def _check_staged_output(path: Path, location: _JobLocation,
+                         expected_identity: list[int]) -> None:
+    """Refuse paths or files that changed since the completed create job."""
+    destination, root, _ = location
+    try:
+        if not _job_location_unchanged(location):
+            raise ValueError("the staging destination changed")
+        _checked_job_path(path, destination, root)
+        if _identity(path) != expected_identity:
+            raise ValueError("the staged file changed")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise OSError("the staged conversion output changed; it was not published") from exc
 
 
 def _space_error(out_dir: Path, needed: int) -> str:
@@ -224,6 +293,53 @@ def _explain(message: str) -> str:
     return message
 
 
+def _stage_raw_cd(unit: SourceUnit, staging: Path) -> tuple[Path, list[dict], str]:
+    """Copy a coherent raw data track and make a temporary one-track cue.
+
+    Nothing is written beside the original. The generated cue is an assumption
+    for a trial, not the missing original TOC. Check the entire copied track
+    before submitting it, and preserve the source identity and exact digest.
+    """
+    path = unit.primary
+    identity = _identity(path)
+    if identity is None or identity[2] != unit.bytes or raw_cd_sidecar(path):
+        raise OSError("raw CD image or its associated files changed; preview again")
+    folder = staging / "source"
+    folder.mkdir(mode=0o700)
+    data = folder / "track.bin"
+    cue = folder / "track.cue"
+    digest = hashlib.sha256()
+    with open_raw_cd(path) as original:
+        st = os.fstat(original.fileno())
+        actual = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+        if actual != identity:
+            raise OSError("raw CD image changed; preview again")
+
+        def read_at(offset, length):
+            original.seek(offset)
+            return original.read(length)
+
+        mode = raw_cd_track_mode(path.suffix, st.st_size, read_at)
+        if not mode or (mode,) != unit.track_modes:
+            raise OSError("raw CD data layout changed or is no longer supported")
+        original.seek(0)
+        with data.open("xb") as copy:
+            for index in range(st.st_size // RAW_SECTOR_BYTES):
+                sector = original.read(RAW_SECTOR_BYTES)
+                if not raw_sector_matches(sector, index, mode):
+                    raise OSError("raw CD has mixed, missing or noncontiguous data sectors; "
+                                  "the original cue sheet is required")
+                digest.update(sector)
+                copy.write(sector)
+        if original.read(1) or _identity(path) != identity or raw_cd_sidecar(path):
+            raise OSError("raw CD image or its associated files changed; preview again")
+    cue.write_text(f'FILE "track.bin" BINARY\n  TRACK 01 {mode}\n'
+                   "    INDEX 01 00:00:00\n", encoding="ascii")
+    checksum = digest.hexdigest()
+    return cue, [{"path": str(path), "size": identity[2], "identity": identity,
+                  "sha256": checksum}], checksum
+
+
 def _convert_item(item: PlanItem, unit: SourceUnit, client: Any, timeout: int,
                   poll: int) -> RunItem:
     fmt = FORMATS[item.format]
@@ -235,28 +351,65 @@ def _convert_item(item: PlanItem, unit: SourceUnit, client: Any, timeout: int,
     except OSError as exc:
         run.status, run.error = "failed", str(exc)
         return run
-    problem = _space_error(out_dir, 2 * item.input_bytes)
+    problem = _space_error(out_dir, (3 if unit.kind == KIND_RAW_CD else 2) * item.input_bytes)
     if problem:
         run.status, run.error = "blocked", problem
         return run
     staging = out_dir / f"{STAGING_PREFIX}convert-{uuid.uuid4().hex[:8]}"
+    staging_created = unit.kind != KIND_RAW_CD
     try:
-        run.payload, run.payload_sha256 = _payload_record(unit)
-        run.job_id, files, error = _job(client, source=unit.primary, mode=item.mode,
-                                        out_dir=staging / "out", timeout=timeout,
-                                        poll=poll)
-        if error or len(files) != 1:
+        if unit.kind == KIND_RAW_CD:
+            staging.mkdir(mode=0o700)
+            staging_created = True
+            source, run.payload, run.payload_sha256 = _stage_raw_cd(unit, staging)
+        else:
+            source = unit.primary
+            run.payload, run.payload_sha256 = _payload_record(unit)
+        run.job_id, files, error, location = _job(
+            client, source=source, mode=item.mode, out_dir=staging / "out",
+            timeout=timeout, poll=poll)
+        if error or len(files) != 1 or location is None:
             run.status = "failed"
             run.error = _explain(error or f"expected one output file, got {len(files)}")
             return run
-        _verify(run, fmt, files[0], staging / "check", client, timeout, poll)
+        output = files[0]
+        output_identity = _identity(output)
+        if output_identity is None:
+            raise OSError("the staged conversion output disappeared")
+        _check_staged_output(output, location, output_identity)
+        # Only modes that make a second service call need a pre-restore hash.
+        # The output hash already recorded at publication doubles as its
+        # post-restore comparison, so unverifiable formats are not rehashed.
+        before_restore = (sha256_files([output])
+                          if fmt.restore_mode and not fmt.unverifiable else None)
+        _check_staged_output(output, location, output_identity)
+        _verify(run, fmt, output, staging / "check", client, timeout, poll)
         if run.status == "failed":
             return run
-        _publish(run, files[0], final)
+        try:
+            _check_staged_output(output, location, output_identity)
+            output_sha256 = sha256_files([output])
+            if before_restore is not None and output_sha256 != before_restore:
+                raise OSError("the staged conversion output changed during restoration; "
+                              "it was not published")
+            _check_staged_output(output, location, output_identity)
+        except OSError as exc:
+            run.status, run.error = "failed", str(exc)
+            run.verification.update({"ok": False, "detail": str(exc)})
+            return run
+        if unit.kind == KIND_RAW_CD:
+            # Byte-for-byte restoration cannot prove the assumed missing TOC.
+            run.status = "unverified"
+            run.verification["data_bytes_match"] = run.verification["ok"]
+            run.verification["ok"] = False
+            run.verification["detail"] = ("restored data bytes match; original disc layout "
+                                          "is unknown, so cleanup must retain the image")
+        _publish(run, output, final, output_identity[2], output_sha256)
     except OSError as exc:
         run.status, run.error = "failed", str(exc)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if staging_created:
+            shutil.rmtree(staging, ignore_errors=True)
     return run
 
 
@@ -268,8 +421,8 @@ def _verify(run: RunItem, fmt, output: Path, check_dir: Path, client: Any,
         run.verification = {"method": "none", "ok": False,
                             "detail": fmt.unverifiable or "no restore path"}
         return
-    _, restored, error = _job(client, source=output, mode=fmt.restore_mode,
-                              out_dir=check_dir, timeout=timeout, poll=poll)
+    _, restored, error, _ = _job(client, source=output, mode=fmt.restore_mode,
+                                 out_dir=check_dir, timeout=timeout, poll=poll)
     if error:
         run.status, run.error = "failed", f"verification could not restore it: {_explain(error)}"
         run.verification = {"method": "round-trip", "ok": False, "detail": error}
@@ -284,10 +437,9 @@ def _verify(run: RunItem, fmt, output: Path, check_dir: Path, client: Any,
         run.error = "the output does not restore to the original; it was discarded"
 
 
-def _publish(run: RunItem, staged: Path, final: Path) -> None:
-    """Move the output to its final name without replacing anything."""
-    output_bytes = staged.stat().st_size
-    output_sha256 = sha256_files([staged])
+def _publish(run: RunItem, staged: Path, final: Path,
+             output_bytes: int, output_sha256: str) -> None:
+    """Publish a checked output under its final name without overwriting."""
     try:
         library.publish_staged(staged, final, overwrite=False)
     except FileExistsError:
@@ -322,6 +474,9 @@ def run_plan(plan: Plan, client: CompressatoriumClient, manifest_dir: str | Path
         elif item.status != READY:
             report.items.append(RunItem(item.source, status="skipped",
                                         error=f"{item.status}: {item.reason}"))
+        elif item.kind == KIND_RAW_CD and wanted is None:
+            report.items.append(RunItem(item.source, status="skipped",
+                                        error="raw CD trial requires explicit source selection"))
         else:
             report.items.append(_convert_item(item, plan.units[item.source], client,
                                               job_timeout, poll_interval))

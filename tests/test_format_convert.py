@@ -384,3 +384,208 @@ def test_a_manifest_survives_a_json_round_trip(tmp_path):
     assert load_run(manifests, report.run_id)["run_id"] == report.run_id
     assert json.dumps(report.to_dict())
     assert os.path.isfile(report.manifest)
+
+
+class _OutsideOutput(FakeService):
+    """A service reporting an existing source instead of its staged output."""
+
+    def __init__(self, original, *, restore=False):
+        super().__init__()
+        self.original = original
+        self.restore = restore
+
+    def _create(self, source, mode, out_dir):
+        if self.restore:
+            return super()._create(source, mode, out_dir)
+        return self.original
+
+    def _restore(self, container, out_dir):
+        if self.restore:
+            return self.original
+        # Reproduce a bad completed response whose reported restore matches
+        # the source bytes. A correct client refuses the first output path
+        # before invoking this job, regardless of the apparent round trip.
+        return write(out_dir / "restored.bin", self.original.read_bytes())
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("restore", [False, True])
+def test_service_output_path_cannot_escape_stage_or_move_original(tmp_path, monkeypatch,
+                                                                 raw, restore):
+    """Preserve originals even on the no-clobber rename path used for NFS."""
+    from test_raw_cd_trial import raw_data_cd
+
+    root = tmp_path / "psx"
+    original = (write(root / "Game.bin", raw_data_cd()) if raw
+                else make_iso(root, "Game"))
+    contents = original.read_bytes()
+    service = _OutsideOutput(original, restore=restore)
+    monkeypatch.setattr(format_convert.library, "network_filesystem", lambda _path: True)
+    report, _, manifests = run(root, "psx", service, only=[str(original)])
+    item = report.items[0]
+    assert item.status == "failed" and "invalid or unreadable output path" in item.error
+    assert original.read_bytes() == contents and not (root / "Game.chd").exists()
+    assert len(service.calls) == (2 if restore else 1)
+    assert cleanup(manifests, report.run_id, authorize=True)["results"][0]["status"] == "kept"
+    assert original.exists() and not staging_left(root)
+
+
+def _symlink_or_skip(link, target, *, directory=False):
+    """A Windows host may need permission for this platform-specific fixture."""
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except (NotImplementedError, OSError) as exc:
+        if isinstance(exc, NotImplementedError) or (os.name == "nt" and getattr(exc, "winerror", None) == 1314):
+            pytest.skip("symlink creation is unavailable on this test host")
+        raise
+
+
+@pytest.mark.parametrize("inside", [False, True])
+@pytest.mark.parametrize("directory", [False, True])
+def test_service_output_links_are_refused(tmp_path, inside, directory):
+    root = tmp_path / "psx"
+    original = make_iso(root, "Game")
+    before = original.read_bytes()
+
+    class LinkedOutput(FakeService):
+        def _create(self, source, mode, out_dir):
+            target = super()._create(source, mode, out_dir)
+            link = out_dir / "link.chd"
+            _symlink_or_skip(link, target if inside else original)
+            return out_dir if directory else link
+
+    report, _, _ = run(root, "psx", LinkedOutput())
+    assert report.items[0].status == "failed"
+    assert original.read_bytes() == before and not (root / "Game.chd").exists()
+    assert not staging_left(root)
+
+
+def test_nonregular_reported_directory_entry_is_refused(tmp_path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFO files are not available on this platform")
+    root = tmp_path / "psx"
+    original = make_iso(root, "Game")
+    before = original.read_bytes()
+
+    class FifoOutput(FakeService):
+        def _create(self, source, mode, out_dir):
+            super()._create(source, mode, out_dir)
+            os.mkfifo(out_dir / "pipe")
+            return out_dir
+
+    report, _, _ = run(root, "psx", FifoOutput())
+    assert report.items[0].status == "failed"
+    assert original.read_bytes() == before and not (root / "Game.chd").exists()
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_restored_cue_cannot_reference_linked_track(tmp_path, inside):
+    root = tmp_path / "psx"
+    cue = make_cue_set(root, "Game", tracks=1)
+    originals = {p: p.read_bytes() for p in root.iterdir()}
+
+    class LinkedTrack(FakeService):
+        def _restore(self, container, out_dir):
+            result = super()._restore(container, out_dir)
+            track = next(result.glob("*.bin"))
+            target = result / "other.bin"
+            track.rename(target)
+            _symlink_or_skip(track, target if inside else cue)
+            return next(result.glob("*.cue"))
+
+    report, _, _ = run(root, "psx", LinkedTrack())
+    assert report.items[0].status == "failed"
+    assert all(p.read_bytes() == saved for p, saved in originals.items())
+    assert not (root / "Game.chd").exists()
+
+
+def test_reported_cue_with_regular_sibling_track_is_supported(tmp_path):
+    root = tmp_path / "psx"
+    cue = make_cue_set(root, "Game", tracks=2)
+
+    class CueOutput(FakeService):
+        def _restore(self, container, out_dir):
+            result = super()._restore(container, out_dir)
+            return next(result.glob("*.cue"))
+
+    report, _, _ = run(root, "psx", CueOutput())
+    assert report.items[0].status == "verified" and cue.exists()
+
+
+def test_service_cannot_replace_staging_destination_with_link(tmp_path):
+    root = tmp_path / "psx"
+    original = make_iso(root, "Game")
+    before = original.read_bytes()
+
+    class ReplacedDirectory(FakeService):
+        def _create(self, source, mode, out_dir):
+            out_dir.rmdir()
+            _symlink_or_skip(out_dir, root, directory=True)
+            return out_dir / original.name
+
+    report, _, _ = run(root, "psx", ReplacedDirectory())
+    assert report.items[0].status == "failed"
+    assert original.read_bytes() == before and not (root / "Game.chd").exists()
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_create_output_directory_cannot_change_during_restore(tmp_path, monkeypatch, raw):
+    """Recheck the original stage after the separate restore service call."""
+    from test_raw_cd_trial import raw_data_cd
+
+    root = tmp_path / "psx"
+    original = (write(root / "Game.bin", raw_data_cd()) if raw
+                else make_iso(root, "Game"))
+    contents = original.read_bytes()
+
+    class ChangedStage(FakeService):
+        def _create(self, source, mode, out_dir):
+            return write(out_dir / original.name, contents)
+
+        def _restore(self, container, out_dir):
+            payload = container.read_bytes()
+            container.unlink()
+            container.parent.rmdir()
+            _symlink_or_skip(container.parent, root, directory=True)
+            return write(out_dir / "restored.bin", payload)
+
+    monkeypatch.setattr(format_convert.library, "network_filesystem", lambda _path: True)
+    report, service, manifests = run(root, "psx", ChangedStage(), only=[str(original)])
+    item = report.items[0]
+    assert len(service.calls) == 2 and item.restored_sha256 == item.payload_sha256
+    assert item.status == "failed" and not item.verification["ok"]
+    assert "output changed" in item.error
+    assert original.read_bytes() == contents and not (root / "Game.chd").exists()
+    assert cleanup(manifests, report.run_id, authorize=True)["results"][0]["status"] == "kept"
+    assert original.exists() and not staging_left(root)
+
+
+@pytest.mark.parametrize("replace_file", [False, True])
+def test_create_output_cannot_change_after_restoration(tmp_path, replace_file):
+    """Refuse changed bytes or identity even if restored bytes already matched."""
+    root = tmp_path / "psx"
+    original = make_iso(root, "Game")
+    contents = original.read_bytes()
+
+    class ChangedOutput(FakeService):
+        def _restore(self, container, out_dir):
+            result = super()._restore(container, out_dir)
+            data = container.read_bytes()
+            before = container.stat()
+            if replace_file:
+                replacement = write(container.with_suffix(".replacement"), data)
+                replacement.replace(container)
+            else:
+                container.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+                # Simulate a same-size modification with restored mtime. A
+                # path and stat check alone must not accept the changed bytes.
+                os.utime(container, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return result
+
+    report, _, _ = run(root, "psx", ChangedOutput())
+    item = report.items[0]
+    assert item.restored_sha256 == item.payload_sha256
+    assert item.status == "failed" and not item.verification["ok"]
+    assert "output changed" in item.error
+    assert original.read_bytes() == contents and not (root / "Game.chd").exists()
+    assert not staging_left(root)
