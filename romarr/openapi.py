@@ -458,6 +458,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/search/bulk": ("GET", "The bulk search running now, or how the last one went: scope, total, done, grabbed, not_found, skipped, current and message."),
     "/api/v1/search/bulk/cancel": ("POST", "Stop the bulk search after the game it is on."),
+    "/api/v1/search/sources": ("GET", "Configured search sources (Prowlarr, direct indexers, Hydra group, and ROM Hub search plugins) available for per-platform restrictions."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
                                     "{state} (e.g. failed or imported)."),
     "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),

@@ -12324,8 +12324,10 @@ RENDER.media=()=>settingsPage('Media Management',
     }
     // Per-platform allowed indexers & plugins (#889).
     const selEl=$('#psrc-platform'), chkEl=$('#psrc-checks'), sumEl=$('#psrc-summary');
-    if(!selEl||!chkEl) return;
-    let allSources=[];
+    const saveBtn=$('#psrc-save'), clearBtn=$('#psrc-clear');
+    if(!selEl||!chkEl||!saveBtn||!clearBtn) return;
+    let allSources=[], discovered=false, saving=false;
+    saveBtn.disabled=true;
     const curMap=()=>Object.assign({},SETTINGS.platform_sources||{});
     const renderPlatforms=()=>{
       const m=curMap(), prev=selEl.value||'win';
@@ -12335,10 +12337,13 @@ RENDER.media=()=>settingsPage('Media Management',
     };
     const renderChecks=()=>{
       const m=curMap(), slug=selEl.value, chosen=new Set(m[slug]||[]);
-      if(!allSources.length){
+      const knownIds=new Set(allSources.map(s=>s.id));
+      const extras=[...chosen].filter(id=>!knownIds.has(id)).map(id=>({id,label:`${id} (disabled/saved)`}));
+      const list=[...allSources,...extras];
+      if(!list.length){
         chkEl.innerHTML='<span class="muted">No indexers or ROM Hub search plugins configured yet.</span>';
       }else{
-        chkEl.innerHTML=allSources.map(s=>`<label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:normal"><input type="checkbox" class="psrc-box" value="${esc(s.id)}"${chosen.has(s.id)?' checked':''}> ${esc(s.label)}</label>`).join('');
+        chkEl.innerHTML=list.map(s=>`<label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:normal"><input type="checkbox" class="psrc-box" value="${esc(s.id)}"${chosen.has(s.id)?' checked':''}> ${esc(s.label)}</label>`).join('');
       }
       const entries=Object.entries(m).filter(([,v])=>Array.isArray(v)&&v.length);
       sumEl.innerHTML=entries.length
@@ -12346,25 +12351,47 @@ RENDER.media=()=>settingsPage('Media Management',
         : 'No per-platform source restrictions set (every platform searches all enabled sources).';
     };
     const saveMap=async(next,msg)=>{
-      const r=await outcome(j('/api/v1/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({platform_sources:next})}),msg);
-      if(r){ SETTINGS.platform_sources=r.platform_sources||next; renderPlatforms(); renderChecks(); }
+      if(saving) return;
+      saving=true; saveBtn.disabled=true; clearBtn.disabled=true;
+      try{
+        const r=await outcome(j('/api/v1/config',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({platform_sources:next})}),msg);
+        if(r&&document.contains(chkEl)){
+          SETTINGS.platform_sources=r.platform_sources||next;
+          renderPlatforms(); renderChecks();
+        }
+      }finally{
+        saving=false;
+        if(document.contains(chkEl)){ saveBtn.disabled=!discovered; clearBtn.disabled=false; }
+      }
     };
-    selEl.onchange=renderChecks;
-    $('#psrc-save').onclick=()=>{
+    selEl.onchange=()=>{ if(discovered) renderChecks(); };
+    saveBtn.onclick=()=>{
+      if(!discovered||saving) return;
       const slug=selEl.value;
       const picked=[...chkEl.querySelectorAll('.psrc-box:checked')].map(el=>el.value);
       const next=curMap();
       if(picked.length) next[slug]=picked; else delete next[slug];
       saveMap(next,picked.length?`Restricted ${slug} to ${picked.length} source(s)`:`Cleared restriction for ${slug}`);
     };
-    $('#psrc-clear').onclick=()=>{
+    clearBtn.onclick=()=>{
+      if(saving) return;
       const slug=selEl.value, next=curMap();
       delete next[slug];
       saveMap(next,`Cleared source restriction for ${slug}`);
     };
     renderPlatforms();
-    j('/api/v1/search/sources').then(d=>{ allSources=(d&&d.sources)||[]; renderChecks(); })
-      .catch(()=>{ chkEl.innerHTML='<span class="muted">Could not load search sources.</span>'; });
+    j('/api/v1/search/sources').then(d=>{
+      if(!document.contains(chkEl)) return;
+      allSources=(d&&d.sources)||[];
+      discovered=true;
+      saveBtn.disabled=false;
+      renderChecks();
+    }).catch(()=>{
+      if(!document.contains(chkEl)) return;
+      discovered=false;
+      saveBtn.disabled=true;
+      chkEl.innerHTML='<span class="muted">Could not load search sources.</span>';
+    });
   });
 
 // Switch package tools on the Switch page: per-file actions and the job list

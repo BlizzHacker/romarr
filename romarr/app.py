@@ -4698,7 +4698,8 @@ class ROMarr:
         asked = {id(client) for _, client in searchable}
         note_left_out({getattr(i, "name", "indexer"):
                        self.indexer_status.blocked_for(getattr(i, "name", ""))
-                       for i in getattr(self, "indexers", []) if id(i) not in asked})
+                       for i in getattr(self, "indexers", [])
+                       if id(i) not in asked and self.indexer_status.blocked_for(getattr(i, "name", ""))})
 
         def record_timing(label: str, elapsed_ms: int, count: int) -> None:
             with timing_lock:
@@ -4757,7 +4758,10 @@ class ROMarr:
             if include_browser:
                 _SEARCH_REPORT.include_browser = True
             try:
-                found = list(self._hub_releases(query, platform, only=allowed_hub) or [])
+                if allowed_hub is not None:
+                    found = list(self._hub_releases(query, platform, only=allowed_hub) or [])
+                else:
+                    found = list(self._hub_releases(query, platform) or [])
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
