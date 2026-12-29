@@ -6831,7 +6831,7 @@ class ROMarr:
             "events": len(self.store.events),
             "games_count": int(self._count_cache[0] or 0),
             "wanted_count": int(widget.get("wanted", 0)),
-            "queue_count": int(widget.get("queue", 0)),
+            "queue_count": int(widget.get("queued", widget.get("queue", 0))),
             "uptime": f"{up // 3600}h {(up % 3600) // 60}m",
         }
 
