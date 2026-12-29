@@ -4707,7 +4707,8 @@ class ROMarr:
             if extra >= ALIAS_SEARCH_TERMS:
                 break
             extra += 1
-            terms.append(search_spellings(alias)[0])
+            terms.extend(search_spellings(alias))
+        terms = list(dict.fromkeys(terms))
 
         pool_size = min(12, max(4, len(terms) * max(1, len(sources)) + 1 + len(named)))
         with ThreadPoolExecutor(max_workers=pool_size) as pool:
@@ -5786,10 +5787,19 @@ class ROMarr:
                         privacy = client._private_ids()
                         client = copy(client)
                         client._privacy = privacy
-                    for spelling in search_spellings(game):
+                    spellings = search_spellings(game)
+                    failures = []
+                    for spelling in spellings:
                         have = {(r.title, r.download_url) for r in p_rel}
-                        p_rel += [r for r in client.search(spelling) or []
-                                  if (r.title, r.download_url) not in have]
+                        try:
+                            p_rel += [r for r in client.search(spelling) or []
+                                      if (r.title, r.download_url) not in have]
+                        except Exception as err:  # noqa: BLE001 - the other spelling may answer
+                            failures.append(err)
+                            log.warning("interactive search prowlarr failed for %r: %s",
+                                        spelling, loggable_search_error(err))
+                    if len(failures) == len(spellings):
+                        p_err = failures[0]
                     _SEARCH_REPORT.left_out = [
                         {"indexer": name, "seconds": max(1, round(waiting))}
                         for name, waiting in sorted((getattr(client, "left_out", None) or {}).items(),

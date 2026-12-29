@@ -65,7 +65,7 @@ Credentials are stored by ROM Hub, not in ROMarr's settings or plugin configurat
 
 ### Archive.org and platforms it cannot emulate
 
-Archive.org files games under the emulator that plays them in the browser, so it has no such label for the Xbox 360, Wii, PS3, Switch and similar platforms. With version 0.7.0 or later of the Archive.org plugin, ROMarr searches those platforms by title and works out what each item is for from its title, tags and description:
+Archive.org files games under the emulator that plays them in the browser, so it has no such label for the Xbox 360, Wii, PS3, Switch and similar platforms. An Archive.org plugin that searches those platforms by title (one that sends `requested_platform` with its results) lets ROMarr work out what each item is for from its title, tags and description. The version ROMarr installs by default does not do this yet. Items are sorted into:
 
 - **Confirmed for your platform:** used by both automatic searches and Interactive Search.
 - **For another platform:** refused, such as the PC copy of an Xbox 360 game.

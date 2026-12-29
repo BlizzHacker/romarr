@@ -222,3 +222,19 @@ def test_files_fetched_together_get_a_folder_of_their_own():
     one = hub._plan_folder(SimpleNamespace(title="Halo 3: a/b", source_id="x"))
     two = hub._plan_folder(SimpleNamespace(title="Halo 3: a/b", source_id="y"))
     assert one != two and not set(one) & set('/\\:*?"<>|')
+
+
+@pytest.mark.parametrize("title", [
+    "Viva Pinata (Viva Pinata + Viva Pinata Trouble in Paradise)",
+    "Viva Pinata (Xbox 360 controller support)",
+])
+def test_unexplained_words_in_brackets_are_left_to_a_person(title):
+    assert read(X360, GAME, title, subjects="Xbox 360").manual_only == EXTRA_WORDS
+
+
+@pytest.mark.parametrize("title", [
+    "Viva Pinata (USA, Europe) (En,Ja,Fr,De,Es,It) (Rev 2)", "Viva Pinata [4D5307E6]",
+    "Viva Pinata (2006) [Xbox 360] [Region Free]", "Viva Pinata (Viva Pinata) (v1.1) [!]",
+])
+def test_ordinary_dump_tags_do_not_hold_a_copy_back(title):
+    assert read(X360, GAME, title, subjects="Xbox 360") == ("xbox360", "")

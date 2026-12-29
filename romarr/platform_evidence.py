@@ -66,13 +66,6 @@ _DEVELOPMENT_WORDS = re.compile(
 _DEVELOPMENT_COLLECTION = re.compile(r"proto|press-?kit", re.IGNORECASE)
 _DISC = re.compile(r"\b(?:disc|disk|dvd|cd) ?\d+\b", re.IGNORECASE)
 _BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
-#: Bracketed words that name something made for a game instead of the game.
-#: Brackets otherwise hold regions, languages, revisions and dump tags.
-_NOT_THE_GAME = re.compile(
-    r"\b(?:manuals?|soundtracks?|ost|saves?|savegames?|mods?|modded|tools?|maps?|guides?|"
-    r"themes?|covers?|art|artworks?|artbook|scans?|videos?|trailers?|wallpapers?|avatars?|"
-    r"editors?|patch\w*|updates?|dlc|add ?ons?|music|fileshare|box|case|inserts?|cheats?|"
-    r"hacks?|textures?|installer|bonus|extras?)\b", re.IGNORECASE)
 #: Words beside a game's name that only say what kind of file it is.
 _FILE_WORDS = frozenset({
     "rom", "iso", "wbfs", "wad", "nkit", "rvz", "xci", "nsp", "pkg", "god", "xex",
@@ -80,6 +73,17 @@ _FILE_WORDS = frozenset({
     "redump", "usa", "us", "europe", "eu", "japan", "pal", "ntsc", "en", "eng",
     "english", "multi", "the",
 })
+#: What brackets may hold and still leave the title a plain copy of the game:
+#: regions, languages, revisions, years, title IDs and dump marks.
+_BRACKET_WORDS = _FILE_WORDS | frozenset({
+    "u", "e", "j", "w", "world", "uk", "asia", "korea", "china", "australia", "canada",
+    "brazil", "france", "germany", "italy", "spain", "russia", "scandinavia", "region",
+    "free", "rf", "all", "regions", "ja", "jp", "fr", "de", "es", "it", "nl", "pt", "sv",
+    "no", "da", "fi", "zh", "ko", "pl", "ru", "cs", "hu", "sk", "tr", "el", "ar", "he",
+    "french", "german", "italian", "spanish", "japanese", "russian", "rev", "version",
+    "verified", "good", "xgd2", "xgd3", "jtag", "rgh", "x360",
+})
+_BRACKET_CODE = re.compile(r"v?\d{1,4}|rev[a-z0-9]|multi\d+|[0-9a-f]{8}")
 _ROMAN = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9"}
 _APOSTROPHE = re.compile(r"['\u2018\u2019`]")
 _NON_WORD = re.compile(r"[\W_]+")
@@ -177,12 +181,15 @@ def _says_more(title: str, names: list[str]) -> bool:
     "Halo 3 Xbox 360 Fileshare Files" names the game and the machine and is
     neither: a category would have said so, and here nothing else does.
     """
-    if _NOT_THE_GAME.search(_without_game(title, names)):
-        return True
-    left = _without_game(_BRACKETED.sub(" ", title), names)
-    for name, _ in _NAMES:
-        left = left.replace(f" {name} ", " ")
-    return any(word not in _FILE_WORDS for word in left.replace("|", " ").split())
+    def unexplained(text: str) -> list[str]:
+        left = _without_game(text, names)
+        for name, _ in _NAMES:
+            left = left.replace(f" {name} ", " ")
+        return [word for word in left.replace("|", " ").split() if word not in _FILE_WORDS]
+
+    return bool(unexplained(_BRACKETED.sub(" ", title))) or any(
+        word not in _BRACKET_WORDS and not _BRACKET_CODE.fullmatch(word)
+        for part in _BRACKETED.findall(title) for word in unexplained(part))
 
 
 def read(wanted: Platform, game: str, title: str, *, subjects: str = "",
