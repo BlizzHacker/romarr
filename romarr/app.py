@@ -18202,6 +18202,41 @@ class ROMarr:
                f"a release this request requires: {'; '.join(reasons) or 'no patch listed'}.", True)
         raise AssertionError("unreachable")
 
+    #: Times one row's direct download is fetched again after arriving damaged.
+    MAX_DAMAGED_FETCHES = 2
+
+    def _settle_damaged_download(self, queue_item, client, path, exc) -> None:
+        """Decide what a download that arrived as a damaged archive means.
+
+        A torrent or Usenet client checks every piece it downloads, so a
+        damaged archive from one is the upload itself: the release's fault,
+        which the dead-download sweep blocklists and replaces. A direct
+        download (ROM Hub, a ROM site) is checked by nothing; a short or
+        cut-off transfer looks complete. Its client fetches the same file
+        again, a few times, before the release is blamed. Any other client
+        keeps the row as a failed import, as before.
+        """
+        protocol = str(getattr(client, "protocol", "") or "")
+        if protocol in ("torrent", "usenet"):
+            queue_item.release_fault = True
+            queue_item.detail += (f". The {protocol} client checked every piece it downloaded, "
+                                  "so the upload itself is damaged")
+            return
+        fetch_again = getattr(client, "fetch_again", None)
+        if not callable(fetch_again):
+            return
+        tries = int(getattr(queue_item, "damaged_fetches", 0) or 0)
+        if tries >= self.MAX_DAMAGED_FETCHES:
+            queue_item.release_fault = True
+            queue_item.detail += f". The archive was damaged again after {tries} fresh download(s)"
+            return
+        why = f"the download arrived damaged ({exc}); fetching it again"
+        if fetch_again(str(path), why):
+            queue_item.damaged_fetches = tries + 1
+            queue_item.state = "grabbed"
+            queue_item.download_complete = False
+            queue_item.detail = f"{why} (attempt {tries + 1} of {self.MAX_DAMAGED_FETCHES})"
+
     def _retire_replaced(self, queue_item, platform, outcomes, target_cfg, label: str) -> None:
         """After a verified import for a replacement request, delete the file it replaces.
 
@@ -19164,6 +19199,8 @@ class ROMarr:
                     queue_item.state = "import-failed"
                     queue_item.release_fault = False
                     queue_item.detail = f"could not preview import: {exc}"
+                    if _damaged_archive(exc):
+                        self._settle_damaged_download(queue_item, source_client, path, exc)
                     self.store.record(Event(kind="failed", game=queue_item.game,
                                             platform=platform.slug, detail=queue_item.detail))
                     results.append({"name": name, "ok": False, "reason": queue_item.detail})
@@ -19522,6 +19559,22 @@ class ROMarr:
 
 
 # -- HTTP ------------------------------------------------------------------
+
+def _damaged_archive(exc: BaseException) -> bool:
+    """Whether an import failure says the archive's bytes are damaged or cut off.
+
+    Not an archive ROMarr cannot open by design (an unsupported format or
+    nesting): only a zip, 7z or RAR that is truncated or fails its checks.
+    """
+    import zipfile
+    import zlib
+    if isinstance(exc, (zipfile.BadZipFile, EOFError, zlib.error)):
+        return True
+    text = str(exc).casefold()
+    return any(sign in text for sign in (
+        "end-of-central-directory", "end of central directory", "truncated",
+        "unexpected end", "bad crc", "crc error", "crc failed", "corrupt"))
+
 
 def _patched_release_name(listed: str, staged: Path) -> str:
     """A file name for a patched base: RetroAchievements' release name with the staged suffix."""

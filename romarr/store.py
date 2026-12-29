@@ -265,6 +265,9 @@ class QueueItem:
     # the queue after a set time (#548). Empty on rows imported before this
     # field existed; those age from `at`.
     imported_at: str = ""
+    # How many times a direct download (ROM Hub, a ROM site) arrived as a
+    # damaged archive and was fetched again for this row.
+    damaged_fetches: int = 0
     # What the Queue page and the API name this row by. A position is not a
     # name: a sweep that drops an earlier row moves every later one. Rows
     # stored before this field existed are given one when they are loaded.
