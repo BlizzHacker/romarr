@@ -328,6 +328,23 @@ def test_space_encoding_preserves_longer_overlapping_secrets():
     assert sb.scrub_text("a+b+c%20d", literals=["a+b c d"]) == "a+b+c%20d"
 
 
+@pytest.mark.parametrize("encoded", [
+    "alpha/beta%2Bgamma%20delta%20echo",
+    "alpha/beta%2Bgamma+delta%20echo",
+    "alpha%2fbeta%2bgamma+delta%20echo",
+    "alpha/beta%2bgamma%20delta+echo",
+])
+def test_slash_preserving_encoded_credentials(encoded):
+    """Path quoting can retain slashes and independently encode spaces."""
+    assert sb.scrub_text(encoded, literals=["alpha/beta+gamma delta echo"]) == sb.REDACTED
+
+
+def test_slash_encoding_preserves_longer_overlapping_secrets():
+    """A slash-preserving form cannot hide a longer matching credential."""
+    assert sb.scrub_text("a/b%2BcD", literals=["a/b+c", "a/b%2BcD"]) == sb.REDACTED
+    assert sb.scrub_text("a/b%2Fc", literals=["a/b/c"]) == sb.REDACTED
+
+
 def test_quoted_credential_escaped_backslashes():
     """Quoted field scrubbing accepts escaped characters without leaking suffixes."""
     raw = r'password="very\\private \"quoted\" value"'

@@ -28,7 +28,7 @@ Health checks share a 25-second probe budget. A prior check that is still runnin
 * `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false}`: run one fix.
 * `GET /api/v1/health/support-bundle`: download the redacted support bundle (zip).
 
-Health requests that reach the server record one outcome with elapsed time in Logs. Periodic identical report outcomes and repeated access denials are coalesced for five minutes; explicit scans, repairs and backups record their results individually. An HTTP 200 scan with unavailable or incomplete application data is recorded as a warning. Request details, credentials and raw exception tracebacks are not included in these operation summaries.
+Health requests that reach the server record one outcome with elapsed time in Logs. Identical report outcomes (automatic or manual) and repeated access denials are coalesced for five minutes; explicit scans, repairs and backups record their results individually. An HTTP 200 scan with unavailable or incomplete application data is recorded as a warning. Request details, credentials and raw exception tracebacks are not included in these operation summaries.
 
 ## One-click fixes
 
@@ -49,7 +49,7 @@ The bundle is a zip with `report.json`, `status.json`, `settings.json`, `tasks.j
 
 1. Any field whose **name** says it is a credential (password, API key, token, secret, cookie, authorization, passkey...) is masked.
 2. Credentials **inside strings** are masked: `user:pass@host` in URLs, `?apikey=` style parameters, `Authorization:` headers, JWTs, common vendor token formats and 32-character hex keys.
-3. The service's own stored secrets, including nested credentials, are masked by value in raw form and standard URL-encoded forms (including mixed-case percent escapes and spaces encoded as either `+` or `%20`, even within the same value). Other encodings are not guaranteed to be masked.
+3. The service's own stored secrets, including nested credentials, are masked by value in raw form and the URL-encoded forms produced by `quote` and `quote_plus` with an empty safe set or preserved slashes. Percent-escape hex digits may use either case, spaces may use `+` or `%20`, and slashes may use `/` or `%2F`, including mixtures within one value. Other encodings are not guaranteed to be masked.
 4. Configured library, data and download folders become placeholders (`<library-1>`, `<data>`, `<downloads-1>`); home directories keep their shape but lose the account name (`C:\Users\<user>`, `/home/<user>`); UNC paths become `\\<host>\<share>`; e-mail addresses become `<email>`.
 
 Each collection section is bounded, and an unavailable section or incomplete report is recorded with a sanitized warning before recent logs are collected. If redaction metadata cannot be collected, potentially sensitive sections are omitted rather than exported with incomplete redaction. The download's own completion is visible in live Logs, not the ZIP being generated. The settings database file itself is never included. Please read a bundle before sharing it: redaction is automatic, but you are the last check. The redaction is tested with fixtures that contain made-up secrets (`tests/test_support_bundle.py`).
