@@ -180,12 +180,16 @@ def run(script, *args, tmp_path, check=True, **env):
                           capture_output=True, text=True, check=check)
 
 
-def run_validate_block(tmp_path, marker, **env):
-    """Execute a checked-in validation block with isolated fixture inputs."""
-    block = next(block for block in run_blocks(jobs()["validate"]) if marker in block)
+def run_workflow_block(tmp_path, workflow, marker, **env):
+    """Execute a checked-in workflow block with isolated fixture inputs."""
+    block = next(block for block in run_blocks(workflow) if marker in block)
     script = textwrap.dedent(block.split("\n", 1)[1])
     return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=15,
                           env=env_for(tmp_path, **env))
+
+
+def run_validate_block(tmp_path, marker, **env):
+    return run_workflow_block(tmp_path, jobs()["validate"], marker, **env)
 
 
 def run_release_selection(tmp_path, **env):
@@ -838,6 +842,75 @@ esac
         assert message in done.stdout + done.stderr
     if not ok:
         assert "No docker.yml run found" not in done.stdout
+
+
+def test_android_preflight_keeps_release_scope_and_unsigned_permissions():
+    """Only a same-repository release rehearsal can reach the read-only build."""
+    workflow = (ROOT / ".github/workflows/android-release-preflight.yml").read_text(encoding="utf-8")
+    preflight = workflow.split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
+    condition = " ".join(preflight.split())
+    expected = ("github.event.pull_request.head.repo.full_name == github.repository && "
+                "github.event.pull_request.base.repo.full_name == github.repository && "
+                "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && "
+                "startsWith(github.head_ref, 'chore/prepare-romarr-') && "
+                "((github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && "
+                "github.event.pull_request.base.ref == 'main') || "
+                "(github.event.repository.fork && "
+                "(github.event.pull_request.base.ref == github.event.repository.default_branch || "
+                "startsWith(github.event.pull_request.base.ref, 'validation/'))))")
+    assert condition == expected
+    assert re.search(r"(?m)^on:\n  pull_request:\n", workflow)
+    assert re.search(r"(?m)^permissions:\n  contents: read\njobs:", workflow)
+    assert "pull_request_target" not in workflow
+    assert "secrets." not in workflow and "id-token: write" not in workflow
+    assert "ref: ${{ github.event.pull_request.head.sha }}" in workflow
+    assert "persist-credentials: false" in workflow
+    assert "unset ROMARR_ANDROID_SIGNING" in workflow
+    assert "bundleRelease assembleRelease" in workflow
+    assert '{"arm64-v8a", "x86_64"}' in workflow
+    assert "apksigner\" verify \"$apk\"" in workflow
+    assert "android-release-preflight' || format('android-fork-rehearsal-{0}', github.repository_id)" in workflow
+    assert "retention-days: 3" in workflow
+
+
+def test_android_preflight_pins_base_and_head_before_version_resolution():
+    """Repository identity must be verified before candidate code and release metadata run."""
+    workflow = (ROOT / ".github/workflows/android-release-preflight.yml").read_text(encoding="utf-8")
+    verify, resolve = workflow.split("- name: Verify repository and exact candidate source", 1)[1].split(
+        "- name: Validate release metadata from the exact PR head", 1)
+    assert "CI_EVIDENCE_PR: ${{ github.event.pull_request.number }}" in verify
+    assert "CI_EVIDENCE_HEAD: ${{ github.event.pull_request.head.sha }}" in verify
+    assert "CI_EVIDENCE_BASE: ${{ github.event.pull_request.base.sha }}" in verify
+    assert '[[ "$CI_EVIDENCE_BASE" =~ ^[0-9a-f]{40}$ ]]' in verify
+    assert 'git show "$CI_EVIDENCE_BASE:scripts/ci_evidence.py"' in verify
+    assert 'python -I "$RUNNER_TEMP/preflight-source-check.py" pin --root .' in verify
+    assert 'resolve --tag "v${CANDIDATE_BRANCH#chore/prepare-romarr-}" --root . --official-tags' in resolve
+    assert "github.token" not in resolve and "GH_TOKEN:" not in resolve
+
+
+@pytest.mark.parametrize(("branch", "ok"), [
+    ("chore/prepare-romarr-1.32.5", True),
+    ("feature/prepare-romarr-1.32.5", False),
+    ("chore/prepare-romarr-01.32.5", False),
+    ("chore/prepare-romarr-1.32.5-rc.1", False),
+    ("chore/prepare-romarr-1.32.5;echo unexpected", False),
+])
+@needs_bash
+def test_android_preflight_release_branch_and_official_version_lookup(tmp_path, branch, ok):
+    """The exact release branch must be checked before invoking the version resolver."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = bin_dir / "python"
+    python.write_text("""#!/usr/bin/env bash
+[[ "$*" == 'scripts/release/release_cli.py resolve --tag v1.32.5 --root . --official-tags' ]] || exit 71
+echo 'official release version checked'
+""", encoding="utf-8")
+    python.chmod(0o755)
+    workflow = (ROOT / ".github/workflows/android-release-preflight.yml").read_text(encoding="utf-8")
+    done = run_workflow_block(tmp_path, workflow, "release_cli.py resolve",
+                              PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", CANDIDATE_BRANCH=branch)
+    assert (done.returncode == 0) is ok, done.stderr
+    assert ("official release version checked" in done.stdout) is ok
 
 
 @pytest.mark.parametrize(("response", "listing", "ok", "no_release"), [
