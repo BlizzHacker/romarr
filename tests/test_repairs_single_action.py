@@ -270,3 +270,144 @@ def test_repair_refuses_unknown_cases_and_releases_over_http(library):
         assert post({"key": 5, "hash": md5(USA)}).status_code == 400
     finally:
         server.shutdown()
+
+
+# -- a clean base named by a loaded DAT ------------------------------------------
+#
+# RetroAchievements often supports only the patched release (a translation) and
+# links its patch without naming the clean ROM it applies to. A loaded No-Intro
+# DAT names the original: the patched name's leading tags.
+
+def _dat(name, data, dat_name="Nintendo - Super Nintendo Entertainment System (20261224-123524)"):
+    from xml.sax.saxutils import quoteattr
+    from romarr.dat import DatIndex, parse_dat
+    index = DatIndex()
+    index.add(parse_dat("<datafile><header><name>%s</name></header><game name=%s><rom name=%s size=%s md5=%s/>"
+                        "</game></datafile>" % (dat_name, quoteattr(name), quoteattr(name + ".sfc"),
+                                                quoteattr(str(len(data))), quoteattr(md5(data)))))
+    return index
+
+
+@pytest.fixture
+def patched_only(library, monkeypatch):
+    """Clock Tower's set lists only the English translation, with its patch and no base."""
+    svc, root, rev1, base, old_ct = library
+    monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: (
+        {"status": "available", "games": [{"game_id": 2374, "title": "Clock Tower"}]}
+        if name.startswith("Clock Tower") else {"status": "no_match"}))
+    monkeypatch.setattr(ra.Catalogue, "releases", lambda _s, p, k, gid: {
+        "status": "available", "game_id": gid, "title": "Clock Tower",
+        "releases": [{"name": ENGLISH, "hash": md5(SNES_TARGET), "labels": [], "patch_url": PATCH_URL,
+                      "english": "explicit"}]})
+    monkeypatch.setattr(ra.Catalogue, "patch_for", lambda _s, p, k, d: {
+        "status": "available", "game_id": 2374, "name": ENGLISH, "url": PATCH_URL})
+    monkeypatch.setattr(ra, "fetch_patches", lambda *a: [("English.ups", ups(SNES_BASE, SNES_TARGET))])
+    return svc, root, base, old_ct
+
+
+def _clock_tower(svc):
+    return next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+
+
+def test_without_a_dat_a_patched_only_release_has_no_base(patched_only):
+    svc, root, base, old_ct = patched_only
+    ct = _clock_tower(svc)
+    assert ct["candidates"][0]["bases"] == [] and "patch_base" not in ct["candidates"][0]
+    code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
+    assert code == 400 and out["error"].startswith("No clean base is known"), out
+    assert old_ct.exists()
+
+
+def test_a_dat_names_the_clean_base_to_download(patched_only, monkeypatch):
+    svc, root, base, old_ct = patched_only
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.local_path != str(base)], 0, "")
+    base.unlink()
+    svc.dats = _dat("Clock Tower (Japan)", SNES_BASE)
+    searched = []
+    monkeypatch.setattr(svc, "request", lambda game, slug: searched.append(game) or {
+        "ok": True, "release": "Clock Tower (Japan).zip"})
+    ct = _clock_tower(svc)
+    assert ct["candidates"][0]["bases"] == [{"name": "Clock Tower (Japan)", "hash": md5(SNES_BASE)}], \
+        "the longest run of the name's leading tags that is a DAT entry"
+    code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
+    assert code == 200 and out["action"] == "base-and-patch", out
+    game = out["game"]
+    assert svc.store.base_hashes(game, "snes") == [md5(SNES_BASE)]
+    assert svc.store.required_hashes(game, "snes") == [md5(SNES_TARGET)], "the output hash is still required"
+    assert svc.store.release_names(game, "snes")[0] == "Clock Tower (Japan)" and searched
+
+
+def test_a_dat_base_already_in_the_library_is_patched_in_place(patched_only):
+    svc, root, base, old_ct = patched_only
+    svc.dats = _dat("Clock Tower (Japan)", SNES_BASE)
+    ct = _clock_tower(svc)
+    assert ct["candidates"][0]["patch_base"], "the library's own clean original"
+    code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
+    assert code == 200 and out["action"] == "patch" and out["replaced"]["ok"] is True, out
+    assert not old_ct.exists() and base.read_bytes() == SNES_BASE
+    assert not svc.store.wants("Clock Tower", "snes"), "nothing is downloaded"
+
+
+def test_a_dat_for_another_platform_or_another_release_names_nothing(patched_only):
+    svc, *_ = patched_only
+    svc.dats = _dat("Clock Tower (Japan)", SNES_BASE, dat_name="Nintendo - Game Boy Advance (20261221-110137)")
+    assert _clock_tower(svc)["candidates"][0]["bases"] == []
+    svc.dats = _dat("Clock Tower (Japan) (Rev 1)", SNES_BASE)
+    assert _clock_tower(svc)["candidates"][0]["bases"] == [], "only the name's own leading tags"
+
+
+def _index(*dats):
+    """A DAT index from (dat name, [(game name, size, md5)]) pairs."""
+    from xml.sax.saxutils import quoteattr
+    from romarr.dat import DatIndex, parse_dat
+    index = DatIndex()
+    for dat_name, games in dats:
+        body = "".join("<game name=%s><rom name=%s size=%s md5=%s/></game>" % (
+            quoteattr(name), quoteattr(name + ".rom"), quoteattr(str(size)), quoteattr(digest))
+            for name, size, digest in games)
+        index.add(parse_dat(f"<datafile><header><name>{dat_name}</name></header>{body}</datafile>"))
+    return index
+
+
+SNES_DAT = "Nintendo - Super Nintendo Entertainment System (20261224-123524)"
+
+
+def test_a_dat_base_ignores_square_bracket_tags_after_the_region(patched_only):
+    svc, *_ = patched_only
+    svc.dats = _index((SNES_DAT, [("Example (Japan)", 8192, "a" * 32)]))
+    assert svc._dat_bases("snes", "Example (Japan) [T-En by Someone].sfc") == [
+        {"name": "Example (Japan)", "hash": "a" * 32}]
+    assert svc._dat_bases("snes", "Example (Japan).sfc") == [], "never the release's own name"
+
+
+def test_the_longest_dat_base_wins_whichever_dat_lists_it(patched_only):
+    svc, *_ = patched_only
+    for order in (1, -1):
+        svc.dats = _index(*[(SNES_DAT, [("Example (Japan)", 8192, "a" * 32)]),
+                            (SNES_DAT + " (Rev)", [("Example (Japan) (Rev 1)", 8192, "b" * 32)])][::order])
+        assert svc._dat_bases("snes", "Example (Japan) (Rev 1) (En) (Translator).sfc") == [
+            {"name": "Example (Japan) (Rev 1)", "hash": "b" * 32}], order
+
+
+def test_a_headered_nes_dat_entry_is_not_a_retroachievements_hash(patched_only):
+    svc, *_ = patched_only
+    svc.dats = _index(("Nintendo - Nintendo Entertainment System (Headered)",
+                       [("Example (Japan)", 16 + 262144, "c" * 32)]))
+    assert svc._dat_bases("nes", "Example (Japan) (En) (Translator).nes") == []
+    svc.dats = _index(("Nintendo - Nintendo Entertainment System (Headerless)",
+                       [("Example (Japan)", 262144, "d" * 32)]))
+    assert svc._dat_bases("nes", "Example (Japan) (En) (Translator).nes") == [
+        {"name": "Example (Japan)", "hash": "d" * 32}]
+
+
+def test_repairs_do_not_wait_for_dats_still_loading(patched_only):
+    import threading
+    svc, *_ = patched_only
+    svc.dats = _index((SNES_DAT, [("Example (Japan)", 8192, "a" * 32)]))
+    svc.__dict__["_dats_ready"] = threading.Event()  # a background load still running
+    answer = []
+    worker = threading.Thread(target=lambda: answer.append(
+        svc._dat_bases("snes", "Example (Japan) (En).sfc")), daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    assert answer, "the Repairs page waited for the DAT load"

@@ -215,9 +215,50 @@ def test_a_platform_change_drops_a_picked_hash_even_mid_lookup(managed_chromium)
       const picked = input.value;
       raChooseRelease(box, input, 'snes', () => new Promise(() => {}));  // a lookup still running
       raForget(box, input);
+      const cleared = input.value;
       const typed = document.createElement('input');
       typed.value = 'f'.repeat(32);
       raForget(document.createElement('div'), typed);
-      return [picked, input.value, typed.value];
+      // Picked, then edited by hand, even back to the same hash: the user's own now.
+      const edited = [];
+      for (const value of ['e'.repeat(32), '1'.repeat(32)]) {
+        await raChooseRelease(box, input, 'snes',
+          async () => ({status: 'available', games: [{game_id: 1, title: 'Game'}]}));
+        const again = box.querySelector('select');
+        again.value = '1'.repeat(32);
+        again.onchange();
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        raForget(box, input);
+        edited.push(input.value);
+      }
+      return [picked, cleared, typed.value, ...edited];
     }""")
-    assert left == ["1" * 32, "", "f" * 32], left
+    assert left[:3] == ["1" * 32, "", "f" * 32], left
+    assert left[3:] == ["e" * 32, "1" * 32], "a hash edited by hand survives a platform change"
+
+
+def test_show_releases_opens_interactive_search_for_the_case(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page)
+    page.route("**/api/platforms", lambda route: route.fulfill(json=[{"slug": "gba", "name": "Game Boy Advance"}]))
+    searched = []
+    page.on("request", lambda r: searched.append(r.url) if "/api/v1/release?" in r.url else None)
+    page.goto("http://romarr.test/#repairs")
+    page.locator(".repair-case").get_by_role("button", name="Show Releases", exact=True).click()
+    pw.expect(page.locator("#s-name")).to_have_value("Final Fantasy Tactics Advance")
+    pw.expect(page.locator("#s-plat")).to_have_value("gba")
+    page.wait_for_timeout(300)
+    assert any("game=Final+Fantasy+Tactics+Advance" in u or "game=Final%20Fantasy%20Tactics%20Advance" in u
+               for u in searched), searched
+
+
+def test_show_releases_is_offered_when_criteria_hide_every_release(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "candidates": [], "hidden": 3},))
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.get_by_role("button", name="Show Releases", exact=True)).to_be_visible()
+    pw.expect(card.get_by_role("button", name="Repair With This Release", exact=True)).to_have_count(0)
