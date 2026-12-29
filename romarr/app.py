@@ -10972,27 +10972,33 @@ class ROMarr:
         No-Intro names the original: `Tomato Adventure (Japan) (En) (v1.1.1)
         (Translator)` is patched from `Tomato Adventure (Japan)`. The longest
         run of the name's leading tags that is exactly a DAT entry for this
-        platform wins. For cartridges a No-Intro ROM's MD5 is its
-        RetroAchievements hash, and both the base and the patched output are
-        still checked by hash before anything is filed.
+        platform, in any loaded DAT, wins; the patched name itself never does.
+        For cartridges a No-Intro ROM's MD5 is its RetroAchievements hash, but
+        for NES only without the 16-byte iNES header, so a Headered DAT's entry
+        is not used. The base and the patched output are still checked by hash
+        before anything is filed. Never waits for DATs still loading.
         """
-        dats = getattr(getattr(self, "dats", None), "dats", None) or ()
-        stem = replacement.without_suffix(patched_name)
+        dats = getattr(self._dats_now(), "dats", None) or ()
+        stem = replacement.without_suffix(patched_name).strip()
         title = stem.split("(", 1)[0].strip()
         if not dats or not title or slug not in retroachievements.CARTRIDGES:
             return []
         ends = [m.end() for m in re.finditer(r"\s*\([^()]*\)", stem[len(title):])]
-        names = [stem[:len(title) + end].strip() for end in reversed(ends[:-1])]
+        names = [name for name in (stem[:len(title) + end].strip() for end in reversed(ends))
+                 if name != stem]
         wanted = self._retired_platform(slug)
-        for dat in dats:
-            if self._retired_platform(self._dat_platform(dat.name)) != wanted:
-                continue
-            for name in names:
+        mine = [dat for dat in dats if self._retired_platform(self._dat_platform(dat.name)) == wanted]
+        for name in names:
+            for dat in mine:
                 game = dat.games.get(name)
-                if game is not None and len(game.roms) == 1:
-                    digest = str(game.roms[0].md5 or "").lower()
-                    if retroachievements.HASH.fullmatch(digest):
-                        return [{"name": name, "hash": digest}]
+                if game is None or len(game.roms) != 1:
+                    continue
+                rom = game.roms[0]
+                if wanted == "nes" and int(rom.size or 0) % 1024:
+                    continue  # an iNES header in the DAT's file: not the RetroAchievements hash
+                digest = str(rom.md5 or "").lower()
+                if retroachievements.HASH.fullmatch(digest):
+                    return [{"name": name, "hash": digest}]
         return []
 
     def _dat_platform(self, dat_name: str) -> str:

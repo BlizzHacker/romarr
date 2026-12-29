@@ -354,3 +354,60 @@ def test_a_dat_for_another_platform_or_another_release_names_nothing(patched_onl
     assert _clock_tower(svc)["candidates"][0]["bases"] == []
     svc.dats = _dat("Clock Tower (Japan) (Rev 1)", SNES_BASE)
     assert _clock_tower(svc)["candidates"][0]["bases"] == [], "only the name's own leading tags"
+
+
+def _index(*dats):
+    """A DAT index from (dat name, [(game name, size, md5)]) pairs."""
+    from xml.sax.saxutils import quoteattr
+    from romarr.dat import DatIndex, parse_dat
+    index = DatIndex()
+    for dat_name, games in dats:
+        body = "".join("<game name=%s><rom name=%s size=%s md5=%s/></game>" % (
+            quoteattr(name), quoteattr(name + ".rom"), quoteattr(str(size)), quoteattr(digest))
+            for name, size, digest in games)
+        index.add(parse_dat(f"<datafile><header><name>{dat_name}</name></header>{body}</datafile>"))
+    return index
+
+
+SNES_DAT = "Nintendo - Super Nintendo Entertainment System (20261224-123524)"
+
+
+def test_a_dat_base_ignores_square_bracket_tags_after_the_region(patched_only):
+    svc, *_ = patched_only
+    svc.dats = _index((SNES_DAT, [("Example (Japan)", 8192, "a" * 32)]))
+    assert svc._dat_bases("snes", "Example (Japan) [T-En by Someone].sfc") == [
+        {"name": "Example (Japan)", "hash": "a" * 32}]
+    assert svc._dat_bases("snes", "Example (Japan).sfc") == [], "never the release's own name"
+
+
+def test_the_longest_dat_base_wins_whichever_dat_lists_it(patched_only):
+    svc, *_ = patched_only
+    for order in (1, -1):
+        svc.dats = _index(*[(SNES_DAT, [("Example (Japan)", 8192, "a" * 32)]),
+                            (SNES_DAT + " (Rev)", [("Example (Japan) (Rev 1)", 8192, "b" * 32)])][::order])
+        assert svc._dat_bases("snes", "Example (Japan) (Rev 1) (En) (Translator).sfc") == [
+            {"name": "Example (Japan) (Rev 1)", "hash": "b" * 32}], order
+
+
+def test_a_headered_nes_dat_entry_is_not_a_retroachievements_hash(patched_only):
+    svc, *_ = patched_only
+    svc.dats = _index(("Nintendo - Nintendo Entertainment System (Headered)",
+                       [("Example (Japan)", 16 + 262144, "c" * 32)]))
+    assert svc._dat_bases("nes", "Example (Japan) (En) (Translator).nes") == []
+    svc.dats = _index(("Nintendo - Nintendo Entertainment System (Headerless)",
+                       [("Example (Japan)", 262144, "d" * 32)]))
+    assert svc._dat_bases("nes", "Example (Japan) (En) (Translator).nes") == [
+        {"name": "Example (Japan)", "hash": "d" * 32}]
+
+
+def test_repairs_do_not_wait_for_dats_still_loading(patched_only):
+    import threading
+    svc, *_ = patched_only
+    svc.dats = _index((SNES_DAT, [("Example (Japan)", 8192, "a" * 32)]))
+    svc.__dict__["_dats_ready"] = threading.Event()  # a background load still running
+    answer = []
+    worker = threading.Thread(target=lambda: answer.append(
+        svc._dat_bases("snes", "Example (Japan) (En).sfc")), daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    assert answer, "the Repairs page waited for the DAT load"

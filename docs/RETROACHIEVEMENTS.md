@@ -193,9 +193,11 @@ case's `key` and the release's `hash`):
   as for a translation that is the set's only supported release, a loaded
   No-Intro DAT can: `Tomato Adventure (Japan) (En) (v1.1.1) (Translator)` is
   patched from `Tomato Adventure (Japan)`. The longest run of the name's
-  leading tags that is exactly an entry in a DAT for the platform is taken,
-  with its MD5 as the base's hash; for cartridges a No-Intro ROM's MD5 is its
-  RetroAchievements hash. The base and the patched output are both still
+  leading tags that is exactly an entry in any loaded DAT for the platform is
+  taken, with its MD5 as the base's hash; for cartridges a No-Intro ROM's MD5
+  is its RetroAchievements hash. For NES that holds only without the 16-byte
+  iNES header, so only a Headerless DAT's entries are used. DATs still
+  loading are not waited for: their bases appear once they are loaded. The base and the patched output are both still
   checked by hash, so a DAT entry that is not the patch's base only means no
   download fits.
 - **A patched release with no base known at all**, such as a fix patch made
