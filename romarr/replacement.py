@@ -76,10 +76,26 @@ def retire(old: Path, imported: Iterable[Path], roots: Iterable[Path]) -> Retire
         if _same_file(target, Path(kept)):
             return Retired(False, shown, 'not retired: it is the file that was just imported')
     try:
-        mode = os.lstat(target).st_mode
-        if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
-            return Retired(False, shown, 'not retired: it is no longer a regular file')
-        os.unlink(target)
+        if hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+            dfd = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                st = os.lstat(target.name, dir_fd=dfd)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    return Retired(False, shown, 'not retired: it is no longer a regular file')
+                for kept in imported:
+                    try:
+                        if os.path.samestat(st, os.lstat(kept)):
+                            return Retired(False, shown, 'not retired: it is the file that was just imported')
+                    except OSError:
+                        pass
+                os.unlink(target.name, dir_fd=dfd)
+            finally:
+                os.close(dfd)
+        else:
+            mode = os.lstat(target).st_mode
+            if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
+                return Retired(False, shown, 'not retired: it is no longer a regular file')
+            os.unlink(target)
     except OSError as exc:
         reason = exc.strerror or type(exc).__name__
         return Retired(False, shown, f'could not delete it: {reason}')

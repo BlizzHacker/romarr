@@ -2215,9 +2215,10 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     try:
         source = _source_for(download, platform, member_paths=member_paths)
         if isinstance(source, _PathSource):
-            # A request-gated import must copy into private staging; a hardlink
-            # would let another process mutate already-verified staged bytes.
-            source.prefer_hardlinks = prefer_hardlinks and requested_game is None
+            # A request-gated or staged-check import must copy into private staging;
+            # a hardlink would let another process mutate verified bytes or let a
+            # patching callback overwrite the download client's source file.
+            source.prefer_hardlinks = prefer_hardlinks and requested_game is None and staged_check is None
         candidates = source.names()
         chosen_sets = source.rom_sets(platform)
     except (MissingArchiveTool, OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:

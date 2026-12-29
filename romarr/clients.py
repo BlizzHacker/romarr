@@ -1671,21 +1671,21 @@ class Romm:
             return None
         attached = {}
         for name in self.ATTACHMENTS:
-            value = row.get(name)
-            if value is None:
-                continue
+            if name not in row:
+                return None          # absent attachment field (e.g. older RomM) keeps the entry
+            value = row[name]
             if not isinstance(value, list):
-                return None          # an answer this code does not understand keeps the entry
+                return None          # None or non-list keeps the entry
             if value:
                 attached[name.replace("all_user_", "").replace("user_", "")] = len(value)
         return {"missing": bool(row.get("missing_from_fs")), "attached": attached}
 
     def delete_rom_entry(self, rom_id: str) -> bool:
         """Delete one ROM entry from RomM's database, never its file. Needs `roms.write`."""
-        token = self.write_token()
-        if not token:
-            return False
         try:
+            token = self.write_token()
+            if not token:
+                return False
             response = self._session.post(
                 f"{self._config.base_url.rstrip('/')}/api/roms/delete",
                 json={"roms": [int(rom_id)], "delete_from_fs": []},
