@@ -9700,6 +9700,13 @@ class ROMarr:
         requeued = False
         returned_wanted = False
         imported = 0
+        if isinstance(entry, dict) and entry.get("refused_hash"):
+            # Refused for its RetroAchievements hash: a known wrong release for the
+            # request that fetched it. Recovering it could only file the copy the
+            # repair turned down, or search for the game with no hash required.
+            return {"deleted": True, "requeued": False, "imported": 0, "wanted": False,
+                    "message": "Removed from blocklist. It was refused for its RetroAchievements "
+                               "hash, so it is not imported or searched for again."}
         if isinstance(entry, dict):
             title = str(entry.get("title") or "").strip()
             game = str(entry.get("game") or title).strip()
