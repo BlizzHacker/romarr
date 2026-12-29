@@ -29,14 +29,17 @@ def test_clamav_skip_oversized_allows_data_files_but_blocks_executables(tmp_path
     assert findings == []
     assert skipped == [str(data_blob)]
 
-    # Oversized executable is STILL refused even when clamav_skip_oversized is True.
-    monkeypatch.setattr(scanners.clamav, "scan", lambda *a: ([], [str(exe_file)]))
-    with pytest.raises(scanners.ScanUnavailable, match="executable"):
-        scanners.scan(
-            {"clamav_enabled": True, "clamav_address": "tcp://clamav:3310", "clamav_skip_oversized": True},
-            {},
-            exe_file,
-        )
+    # Oversized executable, script, or extensionless launcher is STILL refused.
+    for blocked_name in ("setup.exe", "launch.py", "launcher"):
+        blocked_file = tmp_path / blocked_name
+        blocked_file.write_bytes(b"MZ")
+        monkeypatch.setattr(scanners.clamav, "scan", lambda *a, f=blocked_file: ([], [str(f)]))
+        with pytest.raises(scanners.ScanUnavailable, match="cannot be skipped"):
+            scanners.scan(
+                {"clamav_enabled": True, "clamav_address": "tcp://clamav:3310", "clamav_skip_oversized": True},
+                {},
+                blocked_file,
+            )
 
 
 def test_clamav_skips_streaming_files_above_hard_4gib_limit(tmp_path, monkeypatch):

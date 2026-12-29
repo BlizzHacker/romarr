@@ -674,18 +674,16 @@ class SABnzbd(_UsenetJobs):
         done: list[dict] = []
         seen_ids: set[str] = set()
         seen_pages: set[tuple[str, ...]] = set()
-        deadline = None if timeout is None else time.monotonic() + max(0.01, float(timeout))
+        budget = float(timeout) if timeout is not None else float(getattr(self._config, "timeout", 30) or 30)
+        deadline = time.monotonic() + max(0.01, budget)
         while True:
-            if deadline is not None:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    # A partial history walk must not look authoritative to
-                    # stall detection: mark an error so liveness stays unknown.
-                    self._last_api_error = True
-                    break
-                call_timeout: float | None = max(0.01, rem)
-            else:
-                call_timeout = None
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                # A partial history walk must not look authoritative to
+                # stall detection: mark an error so liveness stays unknown.
+                self._last_api_error = True
+                break
+            call_timeout = max(0.01, rem)
             out = self._call("history", _timeout=call_timeout, start=start,
                              limit=page_size, category=self._config.category)
             history = (out or {}).get("history") if isinstance(out, dict) else None
@@ -800,7 +798,13 @@ class SABnzbd(_UsenetJobs):
         while True:
             if start > 0 and (deadline - time.monotonic()) <= 0.05:
                 break
-            page_body = read("history", start=start, limit=page_size)
+            try:
+                page_body = read("history", start=start, limit=page_size)
+            except Exception:
+                if start > 0:
+                    # Preserve already-collected queue and recent history slots.
+                    break
+                raise
             slots = page_body.get("slots") or []
             if not slots:
                 break
