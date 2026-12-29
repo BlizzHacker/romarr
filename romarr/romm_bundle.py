@@ -6,7 +6,7 @@ import re
 from .game_packages import real_name
 from .library import platform_dir
 
-PACKAGE_SUFFIXES = {".nsp", ".xci"}
+PACKAGE_SUFFIXES = {".nsp", ".nsz", ".xci", ".xcz"}
 
 
 def _folder(name):
@@ -64,7 +64,7 @@ def route_selection(preview, intent):
         primary = choice["primary"]
         name = real_name(Path(primary).name)
         if Path(name).suffix.lower() not in PACKAGE_SUFFIXES:
-            raise ValueError("Reviewed RomM Switch routing supports NSP/XCI packages; other payloads need review")
+            raise ValueError("Reviewed RomM Switch routing supports NSP/NSZ/XCI/XCZ packages; other payloads need review")
         game = attachment if choice["role"] in {"update", "dlc"} else _folder(Path(real_name(primary)).stem)
         relative = PurePosixPath(game) / ("update" if choice["role"] == "update" else "dlc") / name if choice["role"] in {"update", "dlc"} else PurePosixPath(game) / name
         destination = root / str(relative)

@@ -45,6 +45,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
+import math
 from typing import Iterator, NamedTuple
 import os
 import platform as host_platform
@@ -829,6 +830,7 @@ class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
     QUEUE_PROBE_TIMEOUT = 5.0
+    QUEUE_PREVIEW_PROBE_TIMEOUT = 25.0
 
 
     SOUNDTRACK_CATEGORY = "romarr-soundtracks"
@@ -6087,7 +6089,7 @@ class ROMarr:
         except (TypeError, ValueError):
             return False
 
-    def _call_with_timeout(self, client, fn, timeout: float):
+    def _call_with_timeout(self, client, fn, timeout: float, *, scope=None):
         """Run a completion probe within a wall-clock wait, capping to one in-flight probe per client."""
         lock = getattr(self, "_probe_lock", None)
         inflight = getattr(self, "_inflight_probes", None)
@@ -6097,36 +6099,65 @@ class ROMarr:
             self._probe_lock = lock
             self._inflight_probes = inflight
         key = id(client)
-        with lock:
-            existing = inflight.get(key)
-            if existing is not None and existing[0] is client:
-                entry = existing
-                spawn = False
-            else:
-                entry = (client, threading.Event(), {})
-                inflight[key] = entry
-                spawn = True
-        if spawn:
-            def _runner():
-                """Execute the client probe and publish its outcome to its single-flight entry."""
-                _, done_ev, box = entry
-                try:
-                    box["value"] = fn()
-                except BaseException as exc:
-                    box["exc"] = exc
-                finally:
-                    with lock:
-                        done_ev.set()
-                        if inflight.get(key) is entry:
-                            inflight.pop(key, None)
+        want = float(timeout)
+        if not math.isfinite(want) or want < 0.01:
+            want = float(self.QUEUE_PROBE_TIMEOUT)
+        want = min(want, 600.0)
+        want_scope = frozenset(scope) if scope is not None else None
+        deadline = time.monotonic() + want
+        while True:
+            remaining = max(0.01, deadline - time.monotonic())
+            with lock:
+                existing = inflight.get(key)
+                if existing is not None and existing[0] is client:
+                    entry = existing
+                    spawn = False
+                else:
+                    entry = (client, threading.Event(), {}, remaining, want_scope)
+                    inflight[key] = entry
+                    spawn = True
+            if spawn:
+                def _runner(e=entry):
+                    """Execute the client probe and publish its outcome to its single-flight entry."""
+                    _, done_ev, box, _, _ = e
+                    try:
+                        box["value"] = fn()
+                    except BaseException as exc:
+                        box["exc"] = exc
+                    finally:
+                        with lock:
+                            done_ev.set()
+                            if inflight.get(key) is e:
+                                inflight.pop(key, None)
 
-            threading.Thread(target=_runner, daemon=True).start()
-        _, done_ev, box = entry
-        if not done_ev.wait(timeout=max(0.01, float(timeout))):
-            raise TimeoutError("client completed() probe timed out")
-        if "exc" in box:
-            raise box["exc"]  # type: ignore[misc]
-        return box["value"]
+                threading.Thread(target=_runner, daemon=True).start()
+            _, done_ev, box, orig_timeout, orig_scope = entry
+            if not done_ev.wait(timeout=max(0.01, deadline - time.monotonic())):
+                raise TimeoutError("client completed() probe timed out")
+            # If we waited on an in-flight probe that did not cover our requested
+            # rows (e.g. a background poll excluding a failed row), run our own
+            # probe once the slot clears.
+            scope_missed = (
+                not spawn
+                and want_scope is not None
+                and (orig_scope is None or not (want_scope <= orig_scope))
+            )
+            if scope_missed and (deadline - time.monotonic()) > 0.05:
+                continue
+            if "exc" in box:
+                # If we joined an earlier, shorter probe (e.g. a 5s background
+                # poll) that failed/timed out, retry once with our remaining
+                # preview budget instead of inheriting the short probe's timeout.
+                if not spawn and orig_timeout < want and (deadline - time.monotonic()) > 0.05:
+                    continue
+                raise box["exc"]  # type: ignore[misc]
+            value = box["value"]
+            # Some clients (qBittorrent/SABnzbd) catch timeouts and return [];
+            # if a shorter shared probe returned empty, run a fresh probe with
+            # our remaining preview budget.
+            if not spawn and orig_timeout < want and not value and (deadline - time.monotonic()) > 0.05:
+                continue
+            return value
 
     def _completed_queue_downloads(self, items, *, ownership=None, timeout: float | None = None):
         """Yield `(client, completed_rows)` for queue preview checks without fetch or repair writes."""
@@ -6144,7 +6175,8 @@ class ROMarr:
                     if budget_exhausted:
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6174,7 +6206,10 @@ class ROMarr:
                             return selective
 
                     candidates = (
-                        self._call_with_timeout(client, _probe_selective, bounded)
+                        self._call_with_timeout(
+                            client, _probe_selective, bounded,
+                            scope=[id(it) for it in items],
+                        )
                         if deadline is not None else _probe_selective()
                     )
                 elif isinstance(client, DebridClient):
@@ -6182,7 +6217,8 @@ class ROMarr:
                         candidates = client.completed(fetch=False, timeout=0.0)
                     else:
                         raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                        probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                        cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                        probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                         if remaining is not None:
                             probe_timeout = min(probe_timeout, remaining)
                         bounded = max(0.01, probe_timeout)
@@ -6214,7 +6250,8 @@ class ROMarr:
                     if not callable(completed_fn):
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6261,6 +6298,18 @@ class ROMarr:
         from .queue_progress import annotate
         return annotate(self, rows)
 
+    def _queue_preview_probe_timeout(self) -> float:
+        """Timeout for interactive import-plan probes; large torrents need more than 5s."""
+        raw = str(self._env.get("ROMARR_QUEUE_PROBE_TIMEOUT", "") or "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if math.isfinite(val) and 1.0 <= val <= 600.0:
+                    return val
+            except ValueError:
+                pass
+        return float(self.QUEUE_PREVIEW_PROBE_TIMEOUT)
+
     def queue_import_plan(self, index: int, body: dict, row_id: str = "") -> dict:
         """Build or confirm an interactive import plan for one queued release.
 
@@ -6287,7 +6336,7 @@ class ROMarr:
         torrent = None
         source_client = None
         for client, candidates in self._completed_queue_downloads(
-                [item], ownership=ownership, timeout=self.QUEUE_PROBE_TIMEOUT):
+                [item], ownership=ownership, timeout=self._queue_preview_probe_timeout()):
             client_id = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "") or "")
             client_protocol = str(getattr(client, "protocol", "") or "")
             for candidate in candidates:

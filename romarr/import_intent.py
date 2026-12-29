@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from . import nup
 from . import game_packages, package_facts
-from .library import _source_for, platform_dir, multi_file_set_name, package_routes, package_title
+from .library import _source_for, is_multipart_game_names, platform_dir, multi_file_set_name, package_routes, package_title
 from .switch_attach import ATTACH_PLATFORMS, attach_dir as switch_attach_dir
 
 
@@ -110,15 +110,24 @@ def _preview_import_from_source(source, download, platform, library_root, *,
                                                               switch_extras, folder_routes, routed, scans)),
                       "selected": (len(sets) == 1 or folder_routes is not None) and not unknown})
     _review_mixed_title_ids(items, source, platform)
+    multipart_game = (
+        len(items) > 1
+        and all(i["role"] == "base" for i in items)
+        and is_multipart_game_names([i["primary"] for i in items])
+    )
+    if multipart_game:
+        for item in items:
+            item["selected"] = True
     homeless = any(i["role"] in (game_packages.UPDATE, game_packages.DLC) and i["confidence"] == "title-id"
                    and Path(i["destination"]).parent == target
                    and not game_packages.identify(Path(i["primary"].replace("\\", "/")).name, platform.slug)[0]
                    for i in items)
     # Several packages need a person to say how they relate, unless every one
-    # is identified by its header or title ID and they file into one game folder.
+    # is identified by its header or title ID and they file into one game folder,
+    # or they are distinct sides/disks/tapes of one multi-part game.
     return {"token": token, "items": items,
             "extras": [n for n in names if n not in used],
-            "requires_review": ((len(sets) > 1 and folder_routes is None)
+            "requires_review": ((len(sets) > 1 and folder_routes is None and not multipart_game)
                                 # Loose under a name that says nothing, nobody
                                 # would find it again, this program included.
                                 or homeless
