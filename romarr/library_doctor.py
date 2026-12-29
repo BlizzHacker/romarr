@@ -546,7 +546,7 @@ def _consistent_observations(budget: _InventoryBudget) -> bool:
     return not budget.ownership_incomplete
 
 
-def _disc_ownership(budget: _InventoryBudget) -> tuple[set[_Member], dict, list[dict], bool]:
+def _disc_ownership(budget: _InventoryBudget) -> tuple[set[_Member], dict, list[dict], list[dict], bool]:
     """Resolve ownership after all roots, and count each unambiguous disc only once."""
     owned: set[_Member] = set()
     disc_tracks: set[_Member] = set()
@@ -578,8 +578,9 @@ def _disc_ownership(budget: _InventoryBudget) -> tuple[set[_Member], dict, list[
         if is_disc:
             views.setdefault(claim.member, []).append((claim.path, frozenset(members), usable))
     counts = {"compressible_disc_count": 0, "compressible_bytes": 0,
-              "estimated_compression_savings_bytes": 0}
+              "estimated_compression_savings_bytes": 0, "compression_review_file_count": 0}
     examples: list[dict] = []
+    review_files: list[dict] = []
 
     def add(path: Path, size: int, fmt: str, ratio: float) -> None:
         """Record a bounded example and the full estimated totals."""
@@ -611,26 +612,35 @@ def _disc_ownership(budget: _InventoryBudget) -> tuple[set[_Member], dict, list[
     for path, observed in sorted(budget.observed_files.items(), key=lambda row: _path_rank(row[0])):
         member = observed.member
         ext = path.suffix.lower()
-        if member in seen or member in disc_tracks or ext != ".iso" or observed.info.st_nlink > 1:
+        if ext not in {".iso", ".bin", ".img", ".mdf", ".nrg"} or member in seen or member in disc_tracks:
             continue
+        size = int(observed.info.st_size)
         seen.add(member)
-        add(path, int(observed.info.st_size), "CHD / RVZ", 0.45)
-    return owned, counts, examples, complete
+        if ext == ".iso":
+            if observed.info.st_nlink <= 1 and not path.name.lower().endswith(".nkit.iso"):
+                add(path, size, "CHD / RVZ", 0.45)
+        elif size >= _MIN_COMPRESSIBLE_BYTES:
+            # A filename is not evidence of disc geometry or conversion
+            # compatibility. Show these files separately from savings estimates.
+            counts["compression_review_file_count"] += 1
+            if len(review_files) < 200:
+                review_files.append({"path": str(path), "size_bytes": size})
+    return owned, counts, examples, review_files, complete
 
 
 def _complete_estimates(
     budget: _InventoryBudget, units_by_library: dict[Path, _DuplicateUnits],
     complete: bool, *, relative_to: Path | None = None,
-) -> tuple[dict, list[dict], list[dict], bool]:
-    """Publish savings only after the entire descriptor inventory is accounted for."""
+) -> tuple[dict, list[dict], list[dict], list[dict], bool]:
+    """Publish savings and format review only after complete descriptor inventory."""
     unknown = dict.fromkeys(("duplicate_groups", "duplicate_reclaimable_bytes",
                              "compressible_disc_count", "compressible_bytes",
-                             "estimated_compression_savings_bytes"))
+                             "estimated_compression_savings_bytes", "compression_review_file_count"))
     if not complete or not _consistent_observations(budget):
-        return unknown, [], [], False
-    owned, summary, discs, ownership_complete = _disc_ownership(budget)
+        return unknown, [], [], [], False
+    owned, summary, discs, review_files, ownership_complete = _disc_ownership(budget)
     if not ownership_complete:
-        return unknown, [], [], False
+        return unknown, [], [], [], False
     summary.update(duplicate_groups=0, duplicate_reclaimable_bytes=0)
     duplicates: list[dict] = []
     _collect_classified_entries(budget, units_by_library, owned, absolute=relative_to is None)
@@ -641,9 +651,9 @@ def _complete_estimates(
         summary["duplicate_reclaimable_bytes"] += reclaim
         duplicates.extend(groups[:200 - len(duplicates)])
     if relative_to is not None:
-        for disc in discs:
-            disc["path"] = str(Path(disc["path"]).relative_to(relative_to))
-    return summary, duplicates, discs, True
+        for row in discs + review_files:
+            row["path"] = str(Path(row["path"]).relative_to(relative_to))
+    return summary, duplicates, discs, review_files, True
 
 
 def scan_library_health(
@@ -893,11 +903,12 @@ def scan_library_health(
     complete = not (truncated or partial)
     estimates = {"duplicate_groups": 0, "duplicate_reclaimable_bytes": 0,
                  "compressible_disc_count": 0, "compressible_bytes": 0,
-                 "estimated_compression_savings_bytes": 0}
+                 "estimated_compression_savings_bytes": 0, "compression_review_file_count": 0}
     duplicate_groups: list[dict] = []
     compressible_files: list[dict] = []
+    review_files: list[dict] = []
     if duplicate_units is None:
-        estimates, duplicate_groups, compressible_files, complete = _complete_estimates(
+        estimates, duplicate_groups, compressible_files, review_files, complete = _complete_estimates(
             budget, {classification_base: by_platform_title}, complete, relative_to=base)
 
     score = _health_score(len(broken_cues) + len(broken_descriptors), len(empty_files), estimates["duplicate_groups"] or 0,
@@ -923,6 +934,7 @@ def scan_library_health(
         "empty_files": empty_files[:200],
         "duplicate_groups": duplicate_groups,
         "compressible_discs": compressible_files,
+        "compression_review_files": review_files,
     }
 
 def scan_configured_libraries(
@@ -1000,7 +1012,7 @@ def scan_configured_libraries(
                       for row in report["broken_cues"][:200 - len(broken)])
         other_broken.extend({**row, "descriptor": str(root / row["descriptor"])}
                             for row in report["broken_descriptors"][:200 - len(other_broken)])
-    estimates, duplicates, discs, complete = _complete_estimates(budget, units_by_library, complete)
+    estimates, duplicates, discs, review_files, complete = _complete_estimates(budget, units_by_library, complete)
     summary.update(estimates)
     incomplete_roots = {next((root for root in path.parents if root in selected), None)
                         for path in budget.ownership_incomplete}
@@ -1016,4 +1028,5 @@ def scan_configured_libraries(
         "truncated": truncated, "coverage_complete": complete,
         "summary": summary, "empty_files": empty, "broken_cues": broken,
         "broken_descriptors": other_broken, "duplicate_groups": duplicates, "compressible_discs": discs,
+        "compression_review_files": review_files,
     }

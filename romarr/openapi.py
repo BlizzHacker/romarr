@@ -1210,7 +1210,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         },
     }}}
     _guide_contracts(paths)
-    paths["/api/v1/doctor/scan"]["get"]["responses"]["200"]["description"] = "Scan results across distinct enabled library folders (the default folder when no libraries are configured or an enabled library has an empty path), with a shared scan limit. When roots is present, each entry records path, coverage_complete, ok, files_checked (null if unavailable), and any error. The legacy broken_cues count/list covers CUE sheets; broken_descriptors covers GDI and M3U missing references. If coverage_complete is false, the scan did not cover every source; duplicate and compression estimates are null and their examples are empty until disc ownership can be established."
+    paths["/api/v1/doctor/scan"]["get"]["responses"]["200"]["description"] = "Scan results across distinct enabled library folders (the default folder when no libraries are configured or an enabled library has an empty path), with a shared scan limit. When roots is present, each entry records path, coverage_complete, ok, files_checked (null if unavailable), and any error. The legacy broken_cues count/list covers CUE sheets; broken_descriptors covers GDI and M3U missing references. If coverage_complete is false, the scan did not cover every source; duplicate and compression estimates and compression_review_file_count are null, and their examples are empty until disc ownership can be established. compression_review_files lists up to 200 large BIN, IMG, MDF and NRG files not accounted for by a CUE or GDI disc set. Their extensions do not establish compatibility, and their sizes are excluded from savings estimates."
 
     return {
         "openapi": VERSION,

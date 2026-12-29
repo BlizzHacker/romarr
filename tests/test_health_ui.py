@@ -297,3 +297,25 @@ def test_doctor_displays_gdi_and_playlist_issues_with_cue_findings():
     })["doctor"]
     assert ">3</b><span>Disc Set Issues</span>" in html
     assert all(name in html for name in ("broken.cue", "broken.gdi", "broken.m3u", "track.raw", "Disc 2.chd"))
+
+
+
+def test_doctor_keeps_unverified_disc_formats_separate_from_savings(tmp_path):
+    """The actual scan renders uncertain image formats without a false savings claim."""
+    from romarr.library_doctor import scan_library_health
+
+    for suffix in ("bin", "img", "mdf", "nrg"):
+        with (tmp_path / f"Game.{suffix}").open("wb") as stream:
+            stream.truncate(20 * 1024 * 1024)
+    result = scan_library_health(tmp_path)
+    html = run_health(REPORT, "doctor", doctor=result)["doctor"]
+    assert "Files Requiring Format Review" in html
+    assert "Savings are not estimated." in html
+    assert "Discs That Can Be Compressed" not in html
+    assert all(f"Game.{suffix}" in html for suffix in ("bin", "img", "mdf", "nrg"))
+    with (tmp_path / "Game.iso").open("wb") as stream:
+        stream.truncate(20 * 1024 * 1024)
+    result = scan_library_health(tmp_path)
+    html = run_health(REPORT, "doctor", doctor=result)["doctor"]
+    assert "Discs That Can Be Compressed" in html and "Files Requiring Format Review" in html
+    assert "Game.iso" in html

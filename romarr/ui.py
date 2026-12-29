@@ -17219,6 +17219,11 @@ RENDER.health=async()=>{
     const compressionPanel=unavailableSavings?'<p class="help health-result">'+esc(t('Estimated compression savings'))+': '+esc(t('Unavailable'))+'.</p>':candidateCount>0?'<details class="doctor-compression"><summary class="doctor-compression-row">'+savingsValue+'<span class="btn ghost"><span class="doctor-compression-show">'+esc(t('Review Compression'))+'</span><span class="doctor-compression-hide">'+esc(t('Hide Compression'))+'</span></span></summary>'
       +'<div class="doctor-eligible"><div class="doctor-eligible-title">'+esc(t('Discs That Can Be Compressed'))+' ('+esc(candidateLabel)+')</div><p class="help">'+esc(t('Check eligibility in the Conversion preview.'))+'</p>'
       +(candidateRows?'<ul class="health-detail-list">'+candidateRows+'</ul>':'<p class="help">'+esc(t('No disc details were returned. Scan again.'))+'</p>')+'<a class="doctor-open-conversion" href="#conversion">'+esc(t('Go to Conversion'))+'</a></div></details>':'';
+    // A possible image extension is not proof that a file is a convertible disc.
+    const reviewFiles=!isPartial&&Array.isArray(d.compression_review_files)?d.compression_review_files.filter(r=>r&&typeof r.path==='string'&&Number.isInteger(r.size_bytes)&&r.size_bytes>0).slice(0,200):[];
+    const reviewCount=Math.max(reviewFiles.length,Number.isInteger(s.compression_review_file_count)?s.compression_review_file_count:0);
+    const formatReview=reviewFiles.length?'<details class="doctor-detail"><summary>'+esc(t('Files Requiring Format Review'))+' ('+esc(fmt(reviewFiles.length))+(reviewCount>reviewFiles.length?' '+esc(t('of'))+' '+esc(fmt(reviewCount)):'')+')</summary>'
+      +'<p class="help">'+esc(t('These files require format or disc-set verification before compression. Savings are not estimated.'))+'</p><ul class="health-detail-list">'+reviewFiles.map(r=>detailRow(String(r.path||''),'',fmtBytes(r.size_bytes||0))).join('')+'</ul></details>':'';
     const hasDiscSets=Number.isInteger(s.broken_descriptors)&&s.broken_descriptors>=0;
     const discIssues=[...d.broken_cues,...(Array.isArray(d.broken_descriptors)?d.broken_descriptors:[])];
     const broken=detailList('Disc Set Issues',discIssues,r=>'<code>'+esc(r.cue||r.descriptor)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')));
@@ -17228,7 +17233,7 @@ RENDER.health=async()=>{
       +'<div class="status-metrics doctor-summary">'+score+metric('Files Checked',fmt(checked))+'</div><div class="status-metrics doctor-issues">'
       +issue(hasDiscSets?'Disc Set Issues':'Broken Cue Sheets',hasDiscSets&&Number.isInteger(s.broken_cues)?s.broken_cues+s.broken_descriptors:s.broken_cues)+issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
       +(s.duplicate_reclaimable_bytes?'<p class="help health-result">Possible duplicate savings: ~'+esc(fmtBytes(s.duplicate_reclaimable_bytes))+'.</p>':'')
-      +scannedMeta()+compressionPanel+broken+duplicates+empty+root;
+      +scannedMeta()+compressionPanel+formatReview+broken+duplicates+empty+root;
   });
   bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions?retroachievements=1','Revision Scan Failed',(out,u)=>{
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0

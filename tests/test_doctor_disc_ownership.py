@@ -156,12 +156,48 @@ def test_valid_cue_with_nested_tracks_is_one_conversion_candidate(tmp_path):
 
 def test_loose_unsupported_images_are_not_reported_as_eligible(tmp_path):
     """Match the existing Conversion source contract, not an extension-only guess."""
-    for suffix in ("bin", "img", "mdf", "nrg", "iso"):
+    for suffix in ("bin", "img", "mdf", "nrg", "iso", "nkit.iso"):
         _disc_file(tmp_path / f"Game.{suffix}", 20 * MIB)
     result = scan_library_health(tmp_path)
     assert result["coverage_complete"]
     assert result["summary"]["compressible_disc_count"] == 1
     assert result["compressible_discs"][0]["path"] == "Game.iso"
+    assert result["summary"]["compression_review_file_count"] == 4
+    assert result["summary"]["estimated_compression_savings_bytes"] == int(20 * MIB * 0.45)
+    assert {row["path"]: row["size_bytes"] for row in result["compression_review_files"]} == {
+        f"Game.{suffix}": 20 * MIB for suffix in ("bin", "img", "mdf", "nrg")
+    }
+
+
+def test_format_review_excludes_owned_tracks_and_withholds_partial_results(tmp_path):
+    """A track never appears as another disc or a review file across configured roots."""
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    _disc_file(first / "track.BIN", 20 * MIB)
+    second.mkdir()
+    (second / "Game.cue").write_text('FILE "../first/track.BIN" BINARY\n')
+    image = _disc_file(first / "raw.IMG", 20 * MIB)
+    for roots in ([first, second], [second, first]):
+        result = scan_configured_libraries(roots)
+        assert result["coverage_complete"]
+        assert result["summary"]["compression_review_file_count"] == 1
+        assert result["summary"]["compressible_disc_count"] == 0
+        assert result["compression_review_files"] == [{"path": str(image), "size_bytes": 20 * MIB}]
+    result = scan_configured_libraries([first, tmp_path / "missing"])
+    assert not result["coverage_complete"]
+    assert result["summary"]["compression_review_file_count"] is None
+    assert result["compression_review_files"] == []
+
+
+def test_format_review_is_bounded_without_losing_total(tmp_path):
+    """The review examples are capped, while the actual number is preserved."""
+    for index in range(201):
+        _disc_file(tmp_path / f"Image {index:03}.nrg", 20 * MIB)
+    result = scan_library_health(tmp_path)
+    assert result["coverage_complete"]
+    assert result["summary"]["compression_review_file_count"] == 201
+    assert len(result["compression_review_files"]) == 200
+    assert result["summary"]["estimated_compression_savings_bytes"] == 0
 
 
 def test_missing_gdi_and_playlist_references_are_reported_separately(tmp_path):
