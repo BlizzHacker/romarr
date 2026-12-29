@@ -248,6 +248,19 @@ def test_configured_doctor_resolves_missing_entry_ids_in_enumerated_view(tmp_pat
     parent, alias = _configured_doctor_alias_view(tmp_path, monkeypatch)
     raw_scandir = os.scandir
 
+    class MissingIdentityStat:
+        """Omit the identity fields while preserving all other native metadata."""
+
+        st_ino = st_dev = st_nlink = 0
+
+        def __init__(self, info):
+            """Wrap the original stat result without rebuilding its platform fields."""
+            self._info = info
+
+        def __getattr__(self, name):
+            """Forward native stat fields, including Windows file attributes."""
+            return getattr(self._info, name)
+
     class MissingIdentity:
         """Model stat metadata lacking the file identity on Windows."""
 
@@ -258,9 +271,7 @@ def test_configured_doctor_resolves_missing_entry_ids_in_enumerated_view(tmp_pat
 
         def stat(self, *, follow_symlinks):
             """Return normal metadata except for the missing identity fields."""
-            values = list(self.entry.stat(follow_symlinks=follow_symlinks))
-            values[1:4] = (0, 0, 0)
-            return os.stat_result(values)
+            return MissingIdentityStat(self.entry.stat(follow_symlinks=follow_symlinks))
 
     @contextmanager
     def scandir_without_ids(path):
