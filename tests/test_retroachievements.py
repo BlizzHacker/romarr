@@ -638,6 +638,53 @@ def test_a_real_response_that_closes_its_connection_downloads(monkeypatch, conne
         thread.join(timeout=2)
 
 
+@pytest.mark.parametrize("slow", ["headers", "chunk trailer"])
+def test_a_server_that_drips_bytes_is_cut_off_at_the_deadline(monkeypatch, slow):
+    """Each byte arrives inside the socket timeout, so only the overall deadline can stop it."""
+    import http.server
+    import threading
+    import time as clock
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            fast, drip = ((b"", b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 40) if slow == "headers" else
+                          (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nBPS1\r\n0\r\n",
+                           b"X-Trailer: " + b"a" * 40))
+            try:
+                self.wfile.write(fast)
+                self.wfile.flush()
+                for byte in drip:
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                    clock.sleep(0.2)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    plain = ra.http.client.HTTPConnection
+    monkeypatch.setattr(ra.http.client, "HTTPSConnection",
+                        lambda host, timeout: plain("127.0.0.1", server.server_port, timeout=timeout))
+    monkeypatch.setattr(ra, "PATCH_DEADLINE", 1)
+    started = clock.monotonic()
+    try:
+        with pytest.raises(ValueError, match="time budget"):
+            ra.fetch_patches("https://raw.githubusercontent.com/RetroAchievements/RAPatches/main/SNES/Game.bps",
+                             {".bps"}, 1024)
+        assert clock.monotonic() - started < 3, "stopped at the deadline, not when the server finished"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_a_direct_patch_link_is_one_patch(monkeypatch):
     path = "/RetroAchievements/RAPatches/main/SNES/Game.bps"
     _patch_server(monkeypatch, {("raw.githubusercontent.com", path): (200, {}, b"BPS1data")}, [])

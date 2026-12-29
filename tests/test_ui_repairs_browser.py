@@ -184,3 +184,40 @@ def test_a_late_release_lookup_does_not_replace_a_newer_one(managed_chromium):
       return [...box.querySelectorAll('option')].map(o => o.textContent);
     }""")
     assert any("New Platform Game" in n for n in names) and not any("Old Platform" in n for n in names), names
+
+
+def test_a_platform_change_drops_a_picked_hash_even_mid_lookup(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+
+    def fixture(route):
+        path = urlsplit(route.request.url).path
+        if path == "/":
+            return route.fulfill(content_type="text/html", body=ui.page(retroachievements=True))
+        if path == "/api/v1/retroachievements/releases":
+            return route.fulfill(json={"status": "available", "game_id": 1, "title": "Game",
+                                       "releases": [{"name": "Game (USA)", "hash": "1" * 32,
+                                                     "english": "explicit", "patch_url": ""}]})
+        if path.startswith("/api/"):
+            return route.fulfill(json={})
+        return route.abort()
+
+    page.route("**/*", fixture)
+    page.goto("http://romarr.test/#calendar")
+    left = page.evaluate("""async () => {
+      const box = document.createElement('div'), input = document.createElement('input');
+      document.body.append(box, input);
+      await raChooseRelease(box, input, 'snes',
+        async () => ({status: 'available', games: [{game_id: 1, title: 'Game'}]}));
+      const pick = box.querySelector('select');
+      pick.value = '1'.repeat(32);
+      pick.onchange();
+      const picked = input.value;
+      raChooseRelease(box, input, 'snes', () => new Promise(() => {}));  // a lookup still running
+      raForget(box, input);
+      const typed = document.createElement('input');
+      typed.value = 'f'.repeat(32);
+      raForget(document.createElement('div'), typed);
+      return [picked, input.value, typed.value];
+    }""")
+    assert left == ["1" * 32, "", "f" * 32], left

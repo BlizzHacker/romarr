@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import socket
 import threading
 import time
 import zlib
@@ -729,13 +730,27 @@ def fetch_patches(url, suffixes, limit):
     return []
 
 
+def _cut(sock):
+    """End a patch download's socket at its deadline, interrupting a read in progress."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+#: Seconds one patch download may take, redirects included.
+PATCH_DEADLINE = 30
+
+
 def _download_patch(url):
     """GET a patch link, following at most two redirects inside the patch repository.
 
-    The whole download, redirects included, gets 30 seconds: every connect and
-    read waits at most what is left of that, and a body finished late is refused.
+    The whole download, redirects included, gets PATCH_DEADLINE seconds. Every
+    connect and read waits at most what is left, a body finished late is
+    refused, and a timer shuts the socket at the deadline, so a server that
+    drips headers or chunk framing cannot hold a single read open past it.
     """
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + PATCH_DEADLINE
 
     def remaining():
         left = deadline - time.monotonic()
@@ -748,11 +763,18 @@ def _download_patch(url):
             raise ValueError("Patch link is outside RetroAchievements' patch repository")
         parts = urlsplit(url)
         connection = http.client.HTTPSConnection(parts.hostname, timeout=remaining())
+        watchdog = None
         try:
-            connection.request("GET", parts.path + (f"?{parts.query}" if parts.query else ""),
-                               headers={"User-Agent": "ROMarr (RetroAchievements patch)"})
+            if callable(getattr(connection, "connect", None)):
+                connection.connect()
             # Kept here: http.client lets go of the socket once the response owns it.
             sock = getattr(connection, "sock", None)
+            if sock is not None:
+                watchdog = threading.Timer(max(0.0, deadline - time.monotonic()), _cut, (sock,))
+                watchdog.daemon = True
+                watchdog.start()
+            connection.request("GET", parts.path + (f"?{parts.query}" if parts.query else ""),
+                               headers={"User-Agent": "ROMarr (RetroAchievements patch)"})
             with connection.getresponse() as response:
                 if response.status in (301, 302, 303, 307, 308):
                     url = urljoin(url, response.getheader("Location") or "")
@@ -773,6 +795,12 @@ def _download_patch(url):
                     if len(data) + len(chunk) > PATCH_DOWNLOAD_LIMIT:
                         raise ValueError("Patch download exceeds size budget")
                     data.extend(chunk)
+        except (OSError, http.client.HTTPException):
+            if time.monotonic() >= deadline:
+                raise ValueError("Patch download exceeds time budget") from None
+            raise
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
             connection.close()
     raise ValueError("Too many patch redirects")
