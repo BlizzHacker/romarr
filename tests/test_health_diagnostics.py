@@ -141,6 +141,39 @@ def test_bundle_partial_outcome_and_authentication(server, monkeypatch, caplog):
     assert "bundle-private-credential" not in caplog.text
 
 
+def test_bundle_denial_after_success_is_recorded(server, monkeypatch, caplog):
+    """Only consecutive identical denials coalesce; manual downloads still log."""
+    monkeypatch.setattr(app.support_bundle, "build_bundle", lambda *_a, **_k: b"PK")
+    with caplog.at_level(logging.INFO, logger="romarr.app"):
+        for authorised, expected in ((False, 401), (False, 401), (True, 200),
+                                     (True, 200), (False, 401), (False, 401)):
+            assert request(server, "/api/v1/health/support-bundle", auth=authorised)[0] == expected
+    assert [record.getMessage().split()[3] for record in outcomes(caplog, "support bundle")] == [
+        "unauthorised", "completed", "completed", "unauthorised",
+    ]
+
+
+def test_health_summary_emitted_under_coalescing_lock(server, monkeypatch):
+    """The log ring sees outcome changes in the same order as cache updates."""
+    service, _port = server
+    emitted = []
+    original_log = app.log.log
+
+    def log(level, message, *args, **kwargs):
+        if message.startswith("Health %s"):
+            emitted.append((service._lock.locked(), args[1]))
+        original_log(level, message, *args, **kwargs)
+
+    monkeypatch.setattr(app.log, "log", log)
+    payload = {"status": "ok"}
+    monkeypatch.setattr(app.health, "build_report", lambda _service: payload)
+    assert request(server, "/api/v1/health/report")[0] == 200
+    payload["status"] = "error"
+    assert request(server, "/api/v1/health/report")[0] == 200
+    assert request(server, "/api/v1/health/report")[0] == 200
+    assert emitted == [(True, "completed"), (True, "error")]
+
+
 def test_bundle_incomplete_report_is_partial(server, monkeypatch, caplog):
     """A collected report is still partial if actual checks could not run."""
     monkeypatch.setattr(app.health, "build_report", lambda _service: {

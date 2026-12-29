@@ -297,6 +297,20 @@ def test_url_credentials_with_multiple_at_signs_are_removed():
         "https://<redacted>@host.example/path")
 
 
+@pytest.mark.parametrize("suffix", ["?contact=alice@example.org", "#contact=alice@example.org"])
+def test_url_credentials_preserve_host_at_query_or_fragment(suffix):
+    """An at-sign beyond the authority is not part of URL userinfo."""
+    assert sb.scrub_text("https://user:fixture@host.example" + suffix) == (
+        "https://<redacted>@host.example" + suffix.replace("alice@example.org", "<email>"))
+
+
+@pytest.mark.parametrize("encoded", ["aa%2Bbb%2fcc", "aa%2bbb%2Fcc", "aa%2Bbb%2Fcc"])
+def test_mixed_case_percent_escaped_credentials(encoded):
+    """Percent-escape hex digits are case-insensitive, unlike the secret itself."""
+    assert sb.scrub_text(encoded, literals=["aa+bb/cc"]) == sb.REDACTED
+    assert sb.scrub_text("AA%2Bbb%2fcc", literals=["aa+bb/cc"]) == "AA%2Bbb%2fcc"
+
+
 def test_quoted_credential_escaped_backslashes():
     """Quoted field scrubbing accepts escaped characters without leaking suffixes."""
     raw = r'password="very\\private \"quoted\" value"'

@@ -20720,18 +20720,19 @@ def make_handler(service: ROMarr):
             level = logging.INFO if outcome in ("completed", "cancelled") else logging.WARNING
             if self._health_delivery_failed or outcome == "error" or (status is not None and status >= 500 and not operation.endswith("scan")):
                 level = logging.ERROR
-            now = time.monotonic()
-            # Only fixed-cardinality, periodic results are deduplicated.
-            if operation == "report" or status in (401, 403, 429):
-                with service._lock:
-                    recent = service.__dict__.setdefault("_health_log_recent", {})
-                    key = operation if operation == "report" else (operation, outcome)
-                    previous = recent.get(key)
-                    if previous is not None and previous[0] == outcome and now - previous[1] < 300:
-                        return
-                    recent[key] = (outcome, now)
-            log.log(level, "Health %s %s (%d ms)", operation, outcome,
-                    int((now - self._health_started) * 1000))
+            # Remember the last emitted outcome for each fixed operation,
+            # including manual results, so a returning denial is not hidden.
+            with service._lock:
+                now = time.monotonic()
+                recent = service.__dict__.setdefault("_health_log_recent", {})
+                previous = recent.get(operation)
+                if (operation == "report" or status in (401, 403, 429)) and (
+                    previous is not None and previous[0] == outcome and now - previous[1] < 300
+                ):
+                    return
+                recent[operation] = (outcome, now)
+                log.log(level, "Health %s %s (%d ms)", operation, outcome,
+                        int((now - self._health_started) * 1000))
 
         def send_response(self, code, message=None):
             """Capture the status; log only when the response attempt finishes."""

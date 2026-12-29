@@ -84,7 +84,7 @@ def is_secret_key(name: object) -> bool:
 # --- shapes inside strings --------------------------------------------------
 
 _URL_CREDENTIALS = re.compile(
-    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s\"'<>]*@")
+    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s\"'<>]*@")
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _LABELLED = re.compile(
     r"(?<![A-Za-z0-9])"
@@ -130,12 +130,16 @@ def scrub_text(text: str, *, roots: dict | None = None,
 
 def _mask_known(text: str, roots: dict, literals: list | tuple) -> str:
     """Mask the union of original sensitive ranges, retaining whole-root labels."""
-    values = set()
+    values = {}
     for value in literals:
         if value is not None and value != "":
             plain = str(value)
-            values.update((plain, quote(plain, safe=""), quote_plus(plain, safe="")))
-    values |= {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), v) for v in values}
+            values[re.escape(plain)] = len(plain)
+            for encoded in {quote(plain, safe=""), quote_plus(plain, safe="")}:
+                # Only percent-escape hex digits are case-insensitive.
+                pattern = re.sub(r"%[0-9A-F]{2}", lambda m: f"(?i:{m.group()})",
+                                 re.escape(encoded))
+                values[pattern] = len(encoded)
     # All shape and literal matches must use the original text. Redacting
     # a short known secret inside a label first can conceal another secret.
     ranges = []
@@ -156,7 +160,7 @@ def _mask_known(text: str, roots: dict, literals: list | tuple) -> str:
     if values:
         # Lookahead enumerates overlaps, and longest-first covers all matches
         # beginning at the same index without producing shorter fragments.
-        pattern = re.compile("(?=(" + "|".join(map(re.escape, sorted(values, key=lambda v: (-len(v), v)))) + "))")
+        pattern = re.compile("(?=(" + "|".join(sorted(values, key=lambda v: (-values[v], v))) + "))")
         ranges.extend((m.start(1), m.end(1), REDACTED) for m in pattern.finditer(text))
     for real, label in roots.items():
         for variant in {real, real.replace("\\", "/"), real.replace("/", "\\")} - {"", "/", "\\"}:
