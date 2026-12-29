@@ -252,3 +252,13 @@ def test_show_releases_opens_interactive_search_for_the_case(managed_chromium):
     page.wait_for_timeout(300)
     assert any("game=Final+Fantasy+Tactics+Advance" in u or "game=Final%20Fantasy%20Tactics%20Advance" in u
                for u in searched), searched
+
+
+def test_show_releases_is_offered_when_criteria_hide_every_release(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "candidates": [], "hidden": 3},))
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.get_by_role("button", name="Show Releases", exact=True)).to_be_visible()
+    pw.expect(card.get_by_role("button", name="Repair With This Release", exact=True)).to_have_count(0)

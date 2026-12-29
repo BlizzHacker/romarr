@@ -5917,6 +5917,8 @@ RENDER.repairs=async()=>{
   const card=(c,i)=>{
     // Any state with the old file still present can be acted on.
     const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
+    // On every case, including one whose releases your criteria all hide.
+    const releases='<button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>';
     const picks=c.candidates.map((x,k)=>`<label class="repair-candidate" style="display:block;margin:3px 0">
         <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
         ${esc(x.name)} <span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
@@ -5936,10 +5938,10 @@ RENDER.repairs=async()=>{
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
       ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
         <button class="btn" data-repair-act="repair">Repair With This Release</button>
-        <button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>
+        ${releases}
         <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
         <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
-        <p class="help repair-result" role="status"></p>`:''}
+        <p class="help repair-result" role="status"></p>`:`<div class="row" style="margin-top:6px">${releases}</div>`}
       ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
   };
   $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
