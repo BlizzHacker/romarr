@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import subprocess
@@ -15,6 +16,7 @@ from . import clamav
 
 ScanUnavailable = clamav.ScanUnavailable
 Finding = clamav.Finding
+log = logging.getLogger(__name__)
 
 
 def defender_path() -> str:
@@ -66,6 +68,17 @@ def mwm_call(settings: dict, env: dict, command: str, arguments: dict, session=N
         raise ScanUnavailable("MWM did not return a usable response") from err
 
 
+#: Executables and scripts must never bypass ClamAV even when oversized
+#: non-executable data files (e.g. >4 GiB disc images or repack .bin blobs)
+#: are allowed past ClamAV's StreamMaxLength / 4 GiB hard ceiling.
+_EXECUTABLE_SUFFIXES = frozenset({
+    ".exe", ".dll", ".msi", ".msp", ".com", ".scr", ".bat", ".cmd",
+    ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
+    ".pif", ".cpl", ".reg", ".sh", ".appimage", ".dmg", ".pkg",
+    ".deb", ".rpm", ".apk",
+})
+
+
 def scan(settings: dict, env: dict, target: Path, session=None) -> tuple[list[Finding], list[str]]:
     """Require a verdict from each enabled scanner before an import continues."""
     enabled = any(settings.get(key) for key in
@@ -82,9 +95,28 @@ def scan(settings: dict, env: dict, target: Path, session=None) -> tuple[list[Fi
             raise ScanUnavailable("ClamAV is enabled but has no address")
         found, large = clamav.scan(address, target)
         findings.extend(found)
-        # An enabled scanner must not silently pass an unscanned large package.
         if large:
-            raise ScanUnavailable("ClamAV size limit exceeded. Increase StreamMaxLength before importing")
+            skip_oversized = bool(settings.get("clamav_skip_oversized"))
+            oversized_execs = [
+                p for p in large if Path(p).suffix.lower() in _EXECUTABLE_SUFFIXES
+            ]
+            if not skip_oversized or oversized_execs:
+                if oversized_execs and skip_oversized:
+                    names = ", ".join(Path(p).name for p in oversized_execs[:3])
+                    raise ScanUnavailable(
+                        f"ClamAV size limit exceeded on executable file(s) ({names}). "
+                        "Executables cannot be skipped; increase StreamMaxLength before importing"
+                    )
+                raise ScanUnavailable(
+                    "ClamAV size limit exceeded (ClamAV also has a hard 4 GiB INSTREAM ceiling). "
+                    "Increase StreamMaxLength for smaller files, or enable 'Skip oversized non-executable "
+                    "data files' in Settings → Media Management for >4 GiB disc images and repacks"
+                )
+            log.warning(
+                "ClamAV skipped %d oversized non-executable data file(s) exceeding StreamMaxLength / 4 GiB limit: %s",
+                len(large), ", ".join(Path(p).name for p in large[:5]),
+            )
+            skipped.extend(large)
     if settings.get("scanner_defender_enabled"):
         executable = defender_path()
         if not executable:

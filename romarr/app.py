@@ -9318,6 +9318,17 @@ class ROMarr:
                             return True
                     if getattr(client, "_last_api_error", False):
                         errored = True
+                # Direct per-job lookup (e.g. SABnzbd history?nzo_ids=...) so
+                # a finished job past a truncated history page is never retired
+                # as stalled.
+                job_lookup = getattr(client, "job_completed", None)
+                if callable(job_lookup) and getattr(row, "download_id", ""):
+                    if not row.download_client or client_id == row.download_client:
+                        direct = job_lookup(row.download_id)
+                        if direct is True:
+                            return True
+                        if direct is None:
+                            errored = True
             except Exception:
                 errored = True
             try:
