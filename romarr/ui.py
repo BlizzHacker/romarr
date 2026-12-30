@@ -5993,7 +5993,7 @@ RENDER.repairs=async()=>{
     $('#s-go').click();
   });
   // A supported copy is already beside this file: delete only this one, after asking.
-  $('#page').querySelectorAll('[data-repair-remove]').forEach(btn=>btn.onclick=async()=>{
+  const wireRemove=btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
     if(!confirm('Delete '+c.current_name+'?\n\nA release RetroAchievements supports is already in this library and stays.'))return;
     const out=box.querySelector('.repair-result');
@@ -6009,7 +6009,8 @@ RENDER.repairs=async()=>{
       box.querySelectorAll('button,input').forEach(el=>el.disabled=true);
       setTimeout(()=>box.remove(),8000);
     }
-  });
+  };
+  $('#page').querySelectorAll('[data-repair-remove]').forEach(wireRemove);
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
     const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
@@ -6071,6 +6072,23 @@ RENDER.repairs=async()=>{
         if(status)status.innerHTML=repairStatus(c);
         const pill=card.querySelector('.repair-state');
         if(pill)pill.textContent=STATE[c.state]||c.state;
+        // A supported copy arrived while the page was open: offer to remove this one.
+        const shows=card.querySelector('[data-repair-releases]');
+        if(c.state==='both-present'&&shows&&!card.querySelector('[data-repair-remove]')){
+          const btn=document.createElement('button');
+          btn.className='btn ghost';
+          btn.dataset.repairRemove='';
+          btn.title='A release RetroAchievements supports is already in this library';
+          btn.textContent='Remove the Unsupported Copy';
+          shows.before(btn);
+          if(!card.querySelector('.repair-result')){
+            const out=document.createElement('p');
+            out.className='help repair-result';
+            out.setAttribute('role','status');
+            shows.parentElement.after(out);
+          }
+          wireRemove(btn);
+        }
         if(c.state==='requested')busy=true;
       });
       if(!busy)stop();

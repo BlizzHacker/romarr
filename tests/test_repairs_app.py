@@ -343,3 +343,15 @@ def test_the_copy_to_keep_may_be_one_the_criteria_hide(both_present, monkeypatch
     assert case["candidates"] == [] and case["state"] == "both-present"
     code, out = svc.remove_unsupported_copy(case["key"])
     assert code == 200 and not rev1.exists() and usa.exists(), out
+
+
+def test_one_action_at_a_time_on_a_case(both_present):
+    svc, root, rev1, usa, case = both_present
+    with svc._case_action(case["key"]) as free:
+        assert free
+        code, out = svc.remove_unsupported_copy(case["key"])
+        assert code == 409 and "already running" in out["error"] and rev1.exists()
+        code, out = svc.repair_case(case["key"], md5(USA))
+        assert code == 409 and "already running" in out["error"]
+    code, out = svc.remove_unsupported_copy(case["key"])
+    assert code == 200 and not rev1.exists(), "free again afterwards"

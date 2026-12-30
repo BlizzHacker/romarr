@@ -348,3 +348,16 @@ def test_remove_is_offered_when_the_criteria_hide_every_release(managed_chromium
     card = page.locator(".repair-case")
     card.get_by_role("button", name="Remove the Unsupported Copy", exact=True).click()
     pw.expect(card.locator(".repair-result")).to_have_text("Removed.")
+
+
+def test_a_case_that_becomes_both_present_gains_the_remove_button(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page, cases=({**CASE, "state": "requested"},))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.get_by_role("button", name="Remove the Unsupported Copy", exact=True)).to_have_count(0)
+    state["cases"] = [{**CASE, "state": "both-present"}]
+    page.clock.run_for(8_500)
+    pw.expect(card.get_by_role("button", name="Remove the Unsupported Copy", exact=True)).to_have_count(1)
