@@ -31,6 +31,7 @@ import threading
 import tempfile
 import time
 import zipfile
+import zlib
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -378,6 +379,41 @@ class ImportResult:
     #: The download was read and holds files, none of them for this platform.
     #: That is the release's doing, unlike a missing path or a full disc.
     no_rom: bool = False
+    #: The archive itself turned out damaged while a member was copied: cut
+    #: off, or failing its checks (see `archive_damaged`). Set from the failure
+    #: itself, not from `reason`, which says nothing reliable about it.
+    damaged: bool = False
+
+
+#: What an archive tool says when the archive is cut off or fails its checks.
+_DAMAGE_SIGNS = (
+    "end-of-central-directory", "end of central directory", "truncated", "unexpected end",
+    "unexpected eof", "bad crc", "crc error", "crc failed", "crc mismatch", "data error",
+    "damaged archive", "corrupt archive", "corrupted archive", "archive is corrupt",
+    "bad magic number", "damaged header")
+
+
+def archive_damaged(failure) -> bool:
+    """Whether an archive failure (an exception, or a failure's text) says the archive is damaged.
+
+    Only a zip, 7z or RAR that is cut off or fails its checks: never an
+    archive ROMarr cannot open by design (a missing tool, an unsupported
+    format or nesting, a password). A zip error is damage by its type. A
+    file name never decides it, so quoted names are dropped before text is
+    read, and a tool's own diagnostics are read instead of its command line.
+    """
+    if isinstance(failure, (MissingArchiveTool, UnsupportedNestedArchive)):
+        return False
+    if isinstance(failure, (zipfile.BadZipFile, EOFError, zlib.error, ShortMember)):
+        return True
+    text = str(failure)
+    if isinstance(failure, subprocess.CalledProcessError):
+        said = failure.stderr or failure.output or ""
+        text = said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text).casefold()
+    if "password" in text or "passphrase" in text or "encrypted" in text:
+        return False
+    return any(sign in text for sign in _DAMAGE_SIGNS)
 
 
 def is_safe_name(name: str, root: Path) -> bool:
@@ -665,11 +701,32 @@ class _BsdtarSource(_Source):
     def member_size(self, name: str) -> int | None:
         return None
 
+    #: How much of a tool's diagnostics a failed copy keeps.
+    _DIAGNOSTICS = 4096
+
+    def _failed(self, proc_args, returncode: int, errors) -> subprocess.CalledProcessError:
+        """The failure of a copy, carrying what the tool said, so damage can be told apart."""
+        said = b""
+        with contextlib.suppress(OSError):
+            errors.seek(0)
+            said = errors.read(self._DIAGNOSTICS)
+        return subprocess.CalledProcessError(returncode, proc_args, stderr=said)
+
     def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
+        # The tool's diagnostics go to a temporary file, never a pipe, so a
+        # chatty tool cannot fill a pipe and stall the copy.
+        with tempfile.TemporaryFile() as errors:
+            return self._copy(name, destination, max_bytes, errors)
+
+    def _copy(self, name, destination, max_bytes, errors) -> int:
         if max_bytes is None:
             with open(destination, "wb") as dst:
-                subprocess.run(self._extract_command(name), stdout=dst, check=True,
-                               timeout=600, stdin=subprocess.DEVNULL)
+                done = subprocess.run(self._extract_command(name), stdout=dst, stderr=errors,
+                                      check=False, timeout=600, stdin=subprocess.DEVNULL)
+            if done.returncode:
+                with contextlib.suppress(OSError):
+                    Path(destination).unlink(missing_ok=True)
+                raise self._failed(done.args, done.returncode, errors)
             written = Path(destination).stat().st_size
             self._check_size(name, written)
             return written
@@ -685,7 +742,7 @@ class _BsdtarSource(_Source):
         proc = subprocess.Popen(
             self._extract_command(name),
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=errors,
             stdin=subprocess.DEVNULL,
         )
 
@@ -738,7 +795,7 @@ class _BsdtarSource(_Source):
         if proc.returncode:
             with contextlib.suppress(OSError):
                 Path(destination).unlink(missing_ok=True)
-            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+            raise self._failed(proc.args, proc.returncode, errors)
         self._check_size(name, written)
         return written
 
@@ -968,7 +1025,7 @@ class _RarToolSource(_BsdtarSource):
         """Raise when the bytes written differ from the size the listing gave."""
         expected = self._sizes.get(name)
         if expected is not None and written != expected:
-            raise RuntimeError(
+            raise ShortMember(
                 f"{self.path.name}: {name} came out as {written} bytes, but the "
                 f"archive lists {expected}; a volume of the set may be missing "
                 "or damaged")
@@ -1488,6 +1545,11 @@ class _DirectorySource(_PathSource):
         self.last_transfer = ("extracted", "archive members require extraction")
         self.transfers[name] = self.last_transfer
         return written
+
+
+class ShortMember(RuntimeError):
+    """A member came out a different size from the one its archive lists: the
+    archive, or a volume of its set, is cut off or damaged."""
 
 
 class MissingArchiveTool(Exception):
@@ -2586,8 +2648,10 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     publish_staged(staged, destination, overwrite)
                     if not existed_before:
                         newly_published_files.append(destination)
-            except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
-                results.append(ImportResult(False, destination, f"copy/extraction or publication failed: {exc}"))
+            except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError,
+                    EOFError, zlib.error) as exc:
+                results.append(ImportResult(False, destination, f"copy/extraction or publication failed: {exc}",
+                                            damaged=archive_damaged(exc)))
                 continue
             if imported_sha1:
                 from .hashes import Entry
@@ -2691,8 +2755,10 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     publish_staged(staged_dir / name, final, overwrite)
                     if not final_existed:
                         newly_published_files.append(final)
-        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
-            results.append(ImportResult(False, destination, f"set copy/extraction or publication failed: {exc}; reconcile any completed members before retrying"))
+        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError,
+                EOFError, zlib.error) as exc:
+            results.append(ImportResult(False, destination, f"set copy/extraction or publication failed: {exc}; reconcile any completed members before retrying",
+                                        damaged=archive_damaged(exc)))
             continue
         log.info("imported %d files -> %s", len(written), destination)
         results.append(ImportResult(True, destination, verification=verdict, **_transfer_summary(source)))

@@ -6457,9 +6457,7 @@ class _LedgerClient:
                 # the row rather than letting it drop out of reporting (#225).
                 log.warning("%s: staged file for %r disappeared before import",
                             getattr(self, "name", "download"), row.get("name") or path.name)
-                vanished[_ledger_key(row)] = {
-                    "state": "failed",
-                    "detail": "the downloaded file disappeared before it was imported"}
+                vanished[_ledger_key(row)] = row["file"]
                 continue
             out.append({
                 "name": row.get("name") or path.name,
@@ -6470,8 +6468,32 @@ class _LedgerClient:
         if vanished and fetch:
             # Only the import sweep persists this; a queue preview
             # (fetch=False) never writes the ledger.
-            self._merge(vanished)
+            self._mark_vanished(vanished)
         return out
+
+    def _mark_vanished(self, vanished: dict[tuple, str]) -> None:
+        """Fail each row whose finished file disappeared before import.
+
+        Checked again under the ledger lock, in the same section as the write:
+        a row is failed only while it is still done, still names the same file,
+        and that file is still missing. A row `fetch_again` has just put back
+        to pending (it removed the damaged copy itself) is left alone.
+        """
+        with self._ledger_lock():
+            try:
+                rows = self._read()
+            except LedgerUnreadable:
+                return
+            changed = False
+            for row in rows:
+                file = vanished.get(_ledger_key(row))
+                if (file is None or row.get("state") != "done" or row.get("file") != file
+                        or Path(file).exists()):
+                    continue
+                row.update(state="failed", detail="the downloaded file disappeared before it was imported")
+                changed = True
+            if changed:
+                self._write(rows)
 
 
 class SiteDownloader(_LedgerClient):
