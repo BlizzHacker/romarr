@@ -131,7 +131,8 @@ def test_app_profiles_return_setup_steps_not_filesystem_commands():
     assert plan["kind"] == "app"
     assert plan["igir_command"] == ""
     assert plan["network_sync_command"] == ""
-    assert any("https://romm.example.lan" in step for step in plan["setup"])
+    assert any(step == "Add a server and enter your RomM address: https://romm.example.lan."
+               for step in plan["setup"])
 
     bad = hub.build_fleet_sync_plan({"device_id": "nonexistent-device"})
     assert bad["ok"] is False
