@@ -338,14 +338,17 @@ STATUSES = ("pending", "active", "done", "failed", "warn", "skipped")
 # group with a matching phrase wins; the step after the last finished one
 # takes anything unrecognised.
 _FAILURE_STEPS = (
-    ("replace", ("was not retired", "old file was kept", "could not be retired")),
+    ("replace", ("was not retired", "old file was kept", "could not be retired", "could not delete")),
     ("verify", ("retroachievements", "patch", "already in the library", "clean base",
                 "crc32", "criteria", "hash")),
     ("find", ("no usable release", "nothing matched", "search")),
     ("download", ("download", "could not preview import", "zip", "archive", "http",
                   "stalled", "timed out")),
 )
-_RETRYING = ("fetching it again", "kept for a retry")
+#: Failures ROMarr recovers from by itself: the download is fetched again.
+_RETRYING = ("fetching it again",)
+#: Failures that keep the download, for Queue's Retry once the cause is fixed.
+_KEPT = ("kept for a retry",)
 #: What to do next when a step stops, or needs a look.
 _ON_WANTED = "While the request is on Wanted, ROMarr searches again on its schedule."
 _HINTS = {
@@ -357,6 +360,8 @@ _HINTS = {
                "Activity → History has the details.",
 }
 _RETRY_HINT = "Nothing to do: ROMarr tries again by itself."
+_KEPT_HINT = ("The download is kept, but not imported again by itself: once the cause is fixed, "
+              "Activity → Queue → Retry imports it.")
 _FILE = re.compile(r"(/[^\n]+?\.[A-Za-z0-9]{2,4})(?=\s|;|$)")
 # History's wording, and the page's, for what happened at each step.
 _PLAIN = (
@@ -440,7 +445,14 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
     """
     rows = [e for e in events if isinstance(e, Mapping)][::-1]
     starts = [i for i, e in enumerate(rows) if e.get("kind") == "wanted"]
-    rows = rows[starts[-1]:] if starts else rows
+    if starts:
+        rows = rows[starts[-1]:]
+    elif not any(e.get("kind") in ("patched", "replaced") for e in rows):
+        # No request and no repair: an ordinary download or import of this
+        # game (before compatibility was on, say) proves nothing about a repair.
+        rows = []
+    # Patch mode is the attempt's own; `patched` only labels a case nothing has been asked of.
+    patched = patched and not rows
     steps = {s: {"id": s, "label": _LABELS[s], "status": "pending", "summary": "",
                  "detail": _PURPOSE[s], "raw": "", "at": ""} for s in STAGES}
     outcome: dict | None = None
@@ -470,7 +482,7 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             steps[later].update(status="pending", summary="", detail=_PURPOSE[later], raw="", at="")
 
     def reached() -> str:
-        return next((s for s in STAGES if steps[s]["status"] != "done"), STAGES[-1])
+        return next((s for s in STAGES if steps[s]["status"] not in ("done", "skipped")), STAGES[-1])
 
     def skip_search() -> None:
         for step in ("find", "download"):
@@ -484,7 +496,7 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
         release = str(e.get("release") or "")
         at = e.get("at") or ""
         if kind == "wanted":
-            patched = patched or "patched from" in detail
+            patched = "patched from" in detail
             outcome, blocked = None, []
             restart("request")
             mark("request", "done", "On Wanted", _plain(kind, detail) or "The replacement is on Wanted.",
@@ -499,13 +511,15 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             steps["download"].update(status="active", summary="Downloading")
         elif kind == "failed":
             step = _failure_step(detail, reached())
-            status = "warn" if any(p in detail.lower() for p in _RETRYING) else "failed"
+            low = detail.lower()
+            status = "warn" if any(p in low for p in _RETRYING) else "failed"
             text = _plain(kind, detail) or "This step failed, and History gives no reason."
             restart(step)
             mark(step, status, "Retrying" if status == "warn" else "Failed", text, detail, at)
             blocked = []
-            outcome = {"stage": step, "status": status, "message": text,
-                       "hint": _RETRY_HINT if status == "warn" else _HINTS.get(step, "")}
+            hint = (_RETRY_HINT if status == "warn" else
+                    _KEPT_HINT if any(p in low for p in _KEPT) else _HINTS.get(step, ""))
+            outcome = {"stage": step, "status": status, "message": text, "hint": hint}
         elif kind == "ignored":
             if "blocklist" in detail.lower() and outcome is not None:
                 note = (f"{release} was blocklisted, so later searches skip it."
@@ -553,8 +567,9 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             steps["replace"]["summary"] = "Repaired"
         outcome = None
     elif state == "both-present":
+        # Whatever an earlier attempt left, the supported copy settles it.
         for step in STAGES[:-1]:
-            if steps[step]["status"] in ("pending", "active"):
+            if steps[step]["status"] != "done":
                 steps[step].update(status="skipped", summary="Not needed",
                                    detail="Not needed: the supported release is already in the library.")
         text = ("A release RetroAchievements supports is already in this library, beside this file. "
@@ -577,5 +592,7 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
         if outcome is not None and outcome["status"] == "failed":
             outcome["hint"] = " ".join((_HINTS.get(outcome["stage"], "").replace(_ON_WANTED, "")
                                         + " Select Repair With This Release to try again.").split())
-    current = next((s for s in STAGES if steps[s]["status"] in ("failed", "warn", "active")), "")
+    # What needs a look now comes first; otherwise the first step stopped or running.
+    current = (outcome["stage"] if outcome is not None else
+               next((s for s in STAGES if steps[s]["status"] in ("failed", "warn", "active")), ""))
     return {"stages": [steps[s] for s in STAGES], "current": current, "outcome": outcome}

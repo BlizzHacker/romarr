@@ -5990,7 +5990,7 @@ RENDER.repairs=async()=>{
     const remove=c.state==='both-present'?'<button class="btn ghost" data-repair-remove title="A release RetroAchievements supports is already in this library">Remove the Unsupported Copy</button>':'';
     const releases='<button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>';
     const picks=c.candidates.map((x,k)=>`<label class="repair-candidate">
-        <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
+        <input type="radio" name="repair-pick-${i}" value="${esc(x.hash)}"${k===0?' checked':''}${live?'':' disabled'}>
         <span class="repair-candidate-body"><span class="repair-candidate-name">${esc(x.name)}</span>
         <span class="repair-candidate-tags"><span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
         ${x.patch_url?`<span class="pill" title="${esc(x.patch_url)}">Patch</span>`:''}
@@ -6075,6 +6075,23 @@ RENDER.repairs=async()=>{
       empty.textContent=REPAIR_VIEW==='all'?'Nothing to repair.':`No cases are ${REPAIR_VIEW==='Repaired'?'repaired':'"'+REPAIR_VIEW+'"'} right now.`;
     }
   };
+  // A refusal the server never recorded, kept over each poll until the user
+  // acts again or the server's own steps move on: key -> {seen, stage, message, hint}.
+  const refusals=new Map();
+  const served=new Map(d.cases.map(c=>[c.key,c]));
+  const stepsSeen=c=>JSON.stringify([c&&c.state,((c&&c.progress)||{stages:[]}).stages.map(x=>[x.id,x.status,x.at])]);
+  const refuse=(box,stage,message,hint)=>{
+    const c=served.get(box.dataset.key)||caseOf(box);
+    refusals.set(c.key,{seen:stepsSeen(c),stage,message,hint});
+    redraw(box,repairRefused(c,stage,message,hint));
+  };
+  const fromServer=(box,c)=>{
+    served.set(c.key,c);
+    const kept=refusals.get(c.key);
+    if(kept&&kept.seen===stepsSeen(c))return redraw(box,repairRefused(c,kept.stage,kept.message,kept.hint));
+    refusals.delete(c.key);
+    redraw(box,c);
+  };
   const redraw=(box,c)=>{
     // When the repair moves on, follow it, unless a step was picked since it last moved.
     const now=(c.progress||{}).current||'';
@@ -6138,12 +6155,14 @@ RENDER.repairs=async()=>{
     btn.disabled=false;
     delete box.dataset.step;delete box.dataset.picked;
     if(r.ok)finish(box,c,r.message||'Removed. The supported copy stays in the library.');
-    else redraw(box,repairRefused(c,'replace',r.message||'Refused.'));
+    else refuse(box,'replace',r.message||'Refused.');
   };
   $('#page').querySelectorAll('[data-repair-remove]').forEach(wireRemove);
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=caseOf(box);
-    const pick=c.candidates[Number((box.querySelector('.repair-candidates input[type=radio]:checked')||{}).value||0)];
+    // The release is the one whose hash is checked, wherever a later ranking put it.
+    const checked=(box.querySelector('.repair-candidates input[type=radio]:checked')||{}).value;
+    const pick=c.candidates.find(x=>x.hash===checked)||c.candidates[0];
     const staged=btn.dataset.repairAct!=='repair';
     let r;
     btn.disabled=true;
@@ -6162,10 +6181,11 @@ RENDER.repairs=async()=>{
     if(!here())return;
     delete box.dataset.step;delete box.dataset.picked;
     if(!r.ok){
-      redraw(box,repairRefused(c,staged?'verify':'request',r.message||'Refused.',
-        staged?'Check the path, and that the file is the selected release.':''));
+      refuse(box,staged?'verify':'request',r.message||'Refused.',
+        staged?'Check the path, and that the file is the selected release.':'');
       return;
     }
+    refusals.delete(c.key);
     // The answer is the Request step's detail until History catches up.
     const p=JSON.parse(JSON.stringify(c.progress||{stages:[]}));
     (p.stages||[]).forEach((s,n)=>{
@@ -6208,7 +6228,7 @@ RENDER.repairs=async()=>{
           finish(box,c||caseOf(box),'Repaired. The supported release is in the library and the old file is gone.');
           return;
         }
-        redraw(box,c);
+        fromServer(box,c);
         // A supported copy arrived while the page was open: offer to remove this one.
         const shows=box.querySelector('[data-repair-releases]');
         if(c.state==='both-present'&&shows&&!box.querySelector('[data-repair-remove]')){

@@ -373,3 +373,24 @@ def test_one_action_at_a_time_on_a_case(both_present):
         assert code == 409 and "already running" in out["error"]
     code, out = svc.remove_unsupported_copy(case["key"])
     assert code == 200 and not rev1.exists(), "free again afterwards"
+
+
+
+def test_a_malformed_key_is_refused_before_any_action_is_claimed(library):
+    svc, *_ = library
+    for key in (["snes:x"], {"a": 1}, 7):
+        assert svc.repair_case(key, "0" * 32)[0] == 400
+        assert svc.remove_unsupported_copy(key)[0] == 400
+
+
+def test_the_steps_read_the_whole_attempt_not_only_the_log(library):
+    svc, root, rev1, base, old_ct = library
+    from romarr.store import Event
+    code, _ = svc.request_replacement("Alien 3", "snes", str(rev1), [md5(USA)])
+    assert code == 200
+    for _ in range(25):
+        svc.store.record(Event(kind="failed", game="Alien 3", platform="snes",
+                               detail="no usable release among 0 result(s)"))
+    [alien] = svc.repair_cases()["cases"]
+    assert len(alien["history"]) == 5, "the log stays short"
+    assert alien["progress"]["stages"][0]["summary"] == "On Wanted", "the request is still found"

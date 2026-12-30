@@ -185,3 +185,49 @@ def test_a_repair_older_than_history_claims_no_route():
     out = repairs.progress([], state="confirmed")
     assert [s["summary"] for s in out["stages"]] == ["Done"] * 4 + ["Repaired"]
     assert "no longer has" in steps(out)["download"]["detail"]
+
+
+# -- #907 review ------------------------------------------------------------------
+
+def test_the_attempt_start_is_found_after_many_retries():
+    failures = [ev("failed", "no usable release among 2 result(s)") for _ in range(25)]
+    out = repairs.progress(newest_first(WANTED, *failures), state="open")
+    assert steps(out)["request"]["summary"] == "No longer on Wanted"
+    assert out["outcome"]["hint"].endswith("Select Repair With This Release to try again.")
+
+
+def test_patch_mode_is_the_requests_not_the_top_releases():
+    unpatched = ev("wanted", f"replacement for {OLD}; required RetroAchievements hashes: {H}")
+    out = repairs.progress(newest_first(unpatched), state="requested", patched=True)
+    assert steps(out)["verify"]["label"] == "Verify"
+    assert steps(repairs.progress([], state="open", patched=True))["verify"]["label"] == "Patch and Verify"
+
+
+def test_a_failed_deletion_after_patching_in_place_stops_at_replace():
+    out = repairs.progress(newest_first(
+        ev("patched", "Your file Game (USA).zip patched with Fix.bps from https://example/x"),
+        ev("failed", "/roms/gg/Game (USA).zip could not delete it: Permission denied")), state="open")
+    assert statuses(out) == ["done", "skipped", "skipped", "done", "failed"]
+
+
+def test_a_download_kept_for_a_retry_says_how_to_retry_it():
+    out = repairs.progress(newest_first(
+        WANTED, ev("grabbed", release="Base (Japan)"),
+        ev("failed", "RetroAchievements could not be reached for the patch; the download is kept for a retry.")),
+        state="requested")
+    assert out["outcome"]["status"] == "failed" and steps(out)["verify"]["status"] == "failed"
+    assert "Queue → Retry" in out["outcome"]["hint"] and "by itself" in out["outcome"]["hint"]
+    assert "Nothing to do" not in out["outcome"]["hint"]
+
+
+def test_an_ordinary_import_is_not_a_repair():
+    out = repairs.progress(newest_first(ev("imported", "/roms/snes/Game (USA) (Rev 1).sfc (copy)")), state="open")
+    assert statuses(out) == ["pending"] * 5 and out["current"] == ""
+    assert steps(out)["request"]["summary"] == "Choose a release"
+
+
+def test_a_supported_copy_after_a_failed_search_opens_on_replace():
+    out = repairs.progress(newest_first(WANTED, ev("failed", "no usable release among 1 result(s)")),
+                           state="both-present")
+    assert out["current"] == "replace" and out["outcome"]["stage"] == "replace"
+    assert steps(out)["find"]["status"] == "skipped", "the old search no longer matters"

@@ -500,3 +500,47 @@ def test_a_filter_follows_a_repair_that_moves_on(managed_chromium):
     state["cases"] = []
     page.clock.run_for(8_500)
     pw.expect(page.locator('[data-rview="Repaired"]')).to_have_text("Repaired1")
+
+
+# -- #907 review ------------------------------------------------------------------
+
+def test_the_checked_release_is_the_one_repaired_after_a_reorder(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    a = {"name": "Game (USA)", "hash": "a" * 32, "english": "explicit", "patch_url": "", "bases": []}
+    b = {"name": "Game (Europe)", "hash": "b" * 32, "english": "region", "patch_url": "", "bases": []}
+    posts = []
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": FAILED_SEARCH[1:], "candidates": [a, b]},),
+                   posts=posts)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_text("Game (Europe)", exact=True).click()
+    # The criteria change while the page is open: the next poll ranks Europe first.
+    state["cases"] = [{**state["cases"][0], "candidates": [b, a]}]
+    page.clock.run_for(8_500)
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(card.locator(".repair-step.is-active")).to_contain_text("Find")
+    assert posts[-1]["hash"] == "b" * 32, posts
+
+
+def test_a_refusal_stays_through_polls_until_the_repair_moves_on(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    wanted = FAILED_SEARCH[1]
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": [wanted]},))
+    page.route("**/api/v1/repairs/repair", lambda route: route.fulfill(status=409, json={
+        "ok": False, "error": "Another action on this case is already running."}))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+    page.clock.run_for(8_500)  # the server's steps are unchanged
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+    pw.expect(card.locator(".repair-status")).to_contain_text("already running")
+    grabbed = {"kind": "grabbed", "at": "2026-12-29T16:43:00Z", "release": "FFTA (E)", "detail": ""}
+    state["cases"] = [{**state["cases"][0], "history": [grabbed, wanted]}]
+    page.clock.run_for(8_500)  # now they have moved on
+    pw.expect(card.locator(".repair-state")).to_have_text("In Progress")
+    pw.expect(card.locator('[data-step="download"]')).to_have_attribute("aria-pressed", "true")

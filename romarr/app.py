@@ -8593,9 +8593,12 @@ class ROMarr:
                        cover=next(filter(None, (self._repair_cover(bases.get((case.platform, h)))
                                                 for h in (case.current_hash, *(c.hash for c in case.candidates)))),
                                   ""))
-            # The steps read further back than the log shows, to find the attempt's start.
+            # The steps read as far back as History goes, so the attempt's own
+            # Wanted request is found however many retries followed it. Patch
+            # mode comes from that request; the top release only labels a case
+            # nothing has been asked of yet.
             row["progress"] = repairs.progress(
-                self._repair_history(recent, case, title, limit=20), state=row["state"],
+                self._repair_history(recent, case, title, limit=None), state=row["state"],
                 patched=bool(ranked and ranked[0].get("patch_url")))
             out.append(row)
         return {"retroachievements": "available" if key else "disabled", "summary": summary,
@@ -8649,6 +8652,8 @@ class ROMarr:
 
     def repair_case(self, key, digest) -> tuple[int, dict]:
         """`_repair_case`, never at the same time as another action on the same case."""
+        if not isinstance(key, str) or len(key) > 200:
+            return 400, {"ok": False, "error": "key and hash are required"}
         with self._case_action(key) as free:
             if not free:
                 return 409, {"ok": False, "error": "Another action on this case is already running."}
@@ -8820,6 +8825,8 @@ class ROMarr:
 
     def remove_unsupported_copy(self, key) -> tuple[int, dict]:
         """`_remove_unsupported_copy`, never at the same time as another action on the same case."""
+        if not isinstance(key, str) or len(key) > 200:
+            return 400, {"ok": False, "error": "key is required"}
         with self._case_action(key) as free:
             if not free:
                 return 409, {"ok": False, "error": "Another action on this case is already running."}
@@ -8970,7 +8977,7 @@ class ROMarr:
 
     @staticmethod
     def _repair_history(events: list[dict], case: "repairs.Case", title: str, *,
-                        limit: int = 5) -> list[dict]:
+                        limit: int | None = 5) -> list[dict]:
         """A case's log: recent History naming its file, or its game by either title, newest first."""
         titles = {title_key(name) for name in (title, case.title, Path(case.current_name).stem) if name}
 
