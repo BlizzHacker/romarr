@@ -2464,8 +2464,10 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                         and Path(chosen.primary).suffix.lower() in DOLPHIN_CONTAINERS):
                     disc_path = source.path if source.path.is_file() else source.path / chosen.primary
                     verdict = verify_dolphin_image(disc_path, dats, disc_client) or verdict
-        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
-            results.append(ImportResult(False, None, f"verification failed: {exc}"))
+        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError,
+                EOFError, zlib.error) as exc:
+            results.append(ImportResult(False, None, f"verification failed: {exc}",
+                                        damaged=archive_damaged(exc)))
             continue
         if require_verified and verdict.status != VERIFIED:
             results.append(ImportResult(
@@ -2480,8 +2482,10 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 reason = duplicate_reason(hash_index, (hashes or {}).get("sha1", ""),
                                           duplicate_roots or (library_root,),
                                           suffix=Path(chosen.primary).suffix, published=published_hashes)
-            except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
-                results.append(ImportResult(False, None, f"duplicate check failed: {exc}", verification=verdict))
+            except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError,
+                    EOFError, zlib.error) as exc:
+                results.append(ImportResult(False, None, f"duplicate check failed: {exc}", verification=verdict,
+                                            damaged=archive_damaged(exc)))
                 continue
             if reason:
                 results.append(ImportResult(False, None, reason, verification=verdict))
