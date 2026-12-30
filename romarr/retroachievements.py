@@ -40,8 +40,9 @@ for _alias, _slug in ALIASES.items():
     CARTRIDGES.add(_alias)
 #: Disc platforms. Their hash is read from an image on disk (a CHD, an ISO, or
 #: a CUE with its tracks), never from bytes in memory, so patching stays
-#: cartridge-only.
-DISCS = {"psx"}
+#: cartridge-only. A Dreamcast disc is read from a CHD only: a downloaded
+#: cue/bin or GDI set cannot be checked yet, so it is refused, never filed.
+DISCS = {"psx", "dc"}
 #: Every platform ROMarr's RetroAchievements check covers.
 CHECKED = CARTRIDGES | DISCS
 #: The images of a disc set folder, in the order one is chosen to hash.

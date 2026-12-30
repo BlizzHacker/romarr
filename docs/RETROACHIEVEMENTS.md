@@ -10,7 +10,7 @@ or LXC install, set it in the service's environment.
 
 One switch in **Settings → Media Management**, **RetroAchievements
 compatibility** (`retroachievements_compatibility`, off by default), keeps
-your cartridge and PlayStation games on releases RetroAchievements supports:
+your cartridge, PlayStation and Dreamcast games on releases RetroAchievements supports:
 
 - **Downloads.** A finished download on a platform ROMarr can hash
   is imported only if it is a supported release your preferences allow. See
@@ -28,7 +28,7 @@ it on starts with the switch on, and setting either through the API sets both.
 The game page's **Check RetroAchievements** and an expected hash on Manual
 Import or a patch work without the switch, as below.
 
-Open a local cartridge game on a platform listed below, or a PlayStation game, and select **Check RetroAchievements**.
+Open a local cartridge game on a platform listed below, or a PlayStation or Dreamcast game, and select **Check RetroAchievements**.
 ROMarr reads the exact local game once per check, compares its platform-specific
 hash with the official game catalogue, and shows a link to the supported
 achievement set when that exact dump matches. Similar names and artwork do not
@@ -52,6 +52,10 @@ RetroAchievements' rcheevos does:
 
 And PlayStation discs: `.chd`, ISO9660 `.iso`, ordinary track-one `.bin`, and
 `.cue`/BIN, hashed by the boot executable's name and bytes, as rcheevos does.
+Dreamcast discs are hashed from a `.chd` only (chdman's GD-ROM CHDs), by
+IP.BIN's first 256 bytes and the boot file it names, as rcheevos does. A
+Dreamcast cue/bin or GDI download cannot be checked yet, so a repair refuses
+it rather than file it unchecked.
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
 `cdlz`, `cdzl` and `cdfl` codecs) and checks each hunk's CRC. A CHD with a
@@ -140,7 +144,8 @@ handling can replace it while the game stays on Wanted. If ROMarr cannot reach
 the catalogue, or the key is missing, the import is refused without blaming the
 release, so the download is kept for a retry. A file ROMarr cannot hash, such
 as a multi-disc set, cannot meet a requirement and is refused. A single
-PlayStation disc is checked as a CHD or ISO, or as a cue with its tracks.
+PlayStation disc is checked as a CHD or ISO, or as a cue with its tracks, and
+a Dreamcast disc as a CHD only.
 
 A matching RetroAchievements hash satisfies DAT verification. A download for
 a request with required hashes is not held to **Refuse cartridge downloads
@@ -158,7 +163,7 @@ does not support, each with the supported releases that would replace it,
 ranked by your criteria. Cases come from two places:
 
 - **ROMarr's own check.** Each file ROMarr can hash, a cartridge loose or zipped or a
-  single PlayStation disc, is
+  single PlayStation or Dreamcast disc, is
   looked up. An unsupported file whose set the title names becomes a case. One
   visit fetches up to 50 release lists; the rest follow on later visits.
   File hashes are cached by path, size, and modification time, in memory and in
@@ -336,7 +341,7 @@ and also reads `replaced` events in History.
 **Health → Revision Upgrades** normally recommends a newer revision by its
 name, so it prefers `Rev 1` over the original. With **RetroAchievements
 compatibility** on and the server's key, the scan also checks each cartridge
-file and PlayStation disc ROMarr can hash. A file RetroAchievements supports
+file and PlayStation or Dreamcast disc ROMarr can hash. A file RetroAchievements supports
 is not listed, because changing it would lose its achievements. An unsupported
 file whose set ROMarr can find by title is listed with a target: the supported
 release your criteria rank first, even when that is an older revision. Among

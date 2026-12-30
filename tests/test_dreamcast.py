@@ -181,3 +181,88 @@ def test_only_a_chd_is_hashed_for_dreamcast(tmp_path):
     image = tmp_path / "game.gdi"
     image.write_text("3\n1 0 4 2352 track01.bin 0\n")
     assert ra.rom_hash(image, "dc", tmp_path) is None
+
+
+# -- the pipeline -------------------------------------------------------------------
+
+def test_dreamcast_is_a_checked_disc_platform():
+    assert "dc" in ra.DISCS and "dc" in ra.CHECKED and "dc" not in ra.CARTRIDGES
+    assert ra.SYSTEMS["dc"] == 40
+    assert ra.hashes_loose("dc", "Shenmue (USA) (Disc 1).chd")
+    for name in ("Game.cue", "Game.gdi", "Game.cdi", "Game.bin", "Game.m3u"):
+        assert not ra.hashes_loose("dc", name), name
+
+
+def _repair(tmp_path):
+    from romarr.app import ROMarr
+    lib = tmp_path / "roms"
+    (lib / "dc").mkdir(parents=True)
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(lib),
+                      "ROMARR_API_KEY": "k"}, defer_dats=True)
+    svc.store.put_item("libraries", {"type": "folder", "name": "Local", "path": str(lib),
+                                     "is_default": True, "enable": True})
+    svc.reload_libraries()
+    svc.store.update_settings({"rename_on_import": False, "reconcile_after_import": False})
+    svc._rescan_library = lambda *a, **k: None
+    old = lib / "dc" / "Ikaruga (USA).chd"
+    old.write_bytes(b"MComprHD" + b"\0" * 4096)  # any other disc
+    return svc, lib, old
+
+
+class _Client:
+    name = romarr_name = display_name = "fake"
+    protocol = "torrent"
+    romarr_id = config_id = "fake-1"
+    enabled = configured = True
+
+    def __init__(self, path):
+        self._rows = [{"hash": "abc", "name": "Ikaruga", "content_path": str(path)}]
+
+    def completed(self):
+        return list(self._rows)
+
+
+def _sweep(svc, drop):
+    from romarr.app import QueueItem
+    item = QueueItem(game="Ikaruga", platform="dc", release="Ikaruga", indexer="x",
+                     seeders=1, state="grabbed", download_id="abc", download_client="fake-1")
+    svc.queue = [item]
+    svc.clients = [_Client(drop)]
+    return item, svc._import_finished()
+
+
+def test_a_verified_dreamcast_chd_replaces_the_old_one(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    download = tmp_path / "dl"
+    download.mkdir()
+    drop, digest = _disc(download, name="Ikaruga (Japan).chd")
+    code, out = svc.request_replacement("Ikaruga", "dc", str(old), [digest])
+    assert code == 200, out
+    item, results = _sweep(svc, drop)
+    assert item.state == "imported", results
+    assert not old.exists() and (lib / "dc" / "Ikaruga (Japan).chd").is_file()
+
+
+def test_a_dreamcast_chd_of_another_disc_is_refused(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    download = tmp_path / "dl"
+    download.mkdir()
+    drop, digest = _disc(download, name="Ikaruga (Japan).chd", exe=b"another game" * 500)
+    assert svc.request_replacement("Ikaruga", "dc", str(old), ["f" * 32])[0] == 200
+    item, results = _sweep(svc, drop)
+    assert (item.state, item.release_fault) == ("import-failed", True), results
+    assert digest in results[0]["reason"] and old.exists()
+
+
+def test_a_dreamcast_cue_bin_set_cannot_be_checked_so_it_is_refused(tmp_path):
+    """Until ROMarr reads a GD-ROM's cue sheet or GDI, such a download is never filed unchecked."""
+    svc, lib, old = _repair(tmp_path)
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Ikaruga (Japan).gdi").write_text('3\n1 0 4 2352 "Ikaruga (Japan) (Track 1).bin" 0\n')
+    (download / "Ikaruga (Japan) (Track 1).bin").write_bytes(bytes(2352 * 4))
+    assert svc.request_replacement("Ikaruga", "dc", str(old), ["f" * 32])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "import-failed", results
+    assert "cannot compute a hash" in results[0]["reason"] and old.exists()
+    assert not [p for p in (lib / "dc").rglob("*") if p.is_file() and p != old]
