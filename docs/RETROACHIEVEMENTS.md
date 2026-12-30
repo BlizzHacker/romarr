@@ -170,7 +170,9 @@ language), **Confirmed** (the old file is gone and a supported copy is in), or
 **Not in this library**. Every state with the old file present offers the
 actions. The page shows a case's state as **Open**, **In Progress**, **Needs
 Attention**, **Retrying**, **Supported Copy Present**, or **Repaired**, beside
-the cover the library has for the file. Repairs act only on the library each platform's
+the cover the library has for the file. Chips above the list filter it by
+those statuses, with a count on each that follows the repairs as they move;
+the choice is kept while ROMarr stays open. Repairs act only on the library each platform's
 imports go to, and a case's state is judged there. When the same file is also
 in another library, that copy is listed on the case but never repaired, even
 after the target library's copy is gone.

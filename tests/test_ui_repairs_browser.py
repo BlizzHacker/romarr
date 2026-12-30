@@ -453,3 +453,50 @@ def test_the_selected_step_follows_a_running_repair_until_one_is_picked(managed_
     page.clock.run_for(8_500)
     pw.expect(card.locator('[data-step="replace"]')).to_contain_text("Replacing")
     pw.expect(card.locator('[data-step="find"]')).to_have_attribute("aria-pressed", "true")
+
+
+# -- filtering by status -------------------------------------------------------------
+
+def test_the_list_filters_by_status_and_keeps_the_choice(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    stopped = {**CASE, "key": "gba:stopped", "title": "Stopped", "state": "requested", "history": FAILED_SEARCH}
+    both = {**CASE, "key": "gba:both", "title": "Both", "state": "both-present"}
+    _serve(page, cases=(CASE, stopped, both))
+    page.goto("http://romarr.test/#repairs")
+    chips = page.locator("#repair-filters [data-rview]")
+    pw.expect(chips).to_have_text(["All3", "Needs Attention1", "Supported Copy Present1", "Open1"])
+    cards = page.locator(".repair-case")
+    page.locator('[data-rview="Needs Attention"]').click()
+    pw.expect(page.locator('[data-rview="Needs Attention"]')).to_have_attribute("aria-pressed", "true")
+    pw.expect(cards.filter(visible=True)).to_have_count(1)
+    pw.expect(cards.filter(visible=True)).to_contain_text("Stopped")
+    assert page.evaluate("document.activeElement.dataset.rview") == "Needs Attention", "focus stays on the chip"
+    # Another page and back: the filter stays.
+    page.evaluate("location.hash='#calendar'")
+    page.evaluate("location.hash='#repairs'")
+    pw.expect(page.locator('[data-rview="Needs Attention"]')).to_have_attribute("aria-pressed", "true")
+    pw.expect(cards.filter(visible=True)).to_have_count(1)
+    page.locator('[data-rview="all"]').click()
+    pw.expect(cards.filter(visible=True)).to_have_count(3)
+
+
+def test_a_filter_follows_a_repair_that_moves_on(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    posts = []
+    state = _serve(page, posts=posts)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    page.locator('[data-rview="Open"]').click()
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    # The case is In Progress now, so the Open filter hides it and says why.
+    pw.expect(card).to_be_hidden()
+    pw.expect(page.locator('[data-rview="Open"]')).to_have_text("Open0")
+    pw.expect(page.locator("#repair-filter-empty")).to_have_text('No cases are "Open" right now.')
+    page.locator('[data-rview="In Progress"]').click()
+    pw.expect(card).to_be_visible()
+    state["cases"] = []
+    page.clock.run_for(8_500)
+    pw.expect(page.locator('[data-rview="Repaired"]')).to_have_text("Repaired1")

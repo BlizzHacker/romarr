@@ -5959,6 +5959,11 @@ function repairDone(c,detail){
   return {...c,state:'confirmed',progress:{...p,outcome:null,current:last?last.id:''}};
 }
 let REPAIR_WATCH=null;
+// The status the list is filtered to, kept across visits; 'all' shows every case.
+let REPAIR_VIEW='all';
+// Every status a case can show, in the order the filter lists them.
+const REPAIR_VIEWS=[['Needs Attention','failed'],['Retrying','queued'],['In Progress','grabbed'],['Supported Copy Present','queued'],
+  ['Open',''],['Repaired','imported'],['Not in This Library','']];
 RENDER.repairs=async()=>{
   const version=pageVersion;
   $('#page').innerHTML='<div class="empty">Checking the library for repairs&hellip;</div>';
@@ -5978,11 +5983,6 @@ RENDER.repairs=async()=>{
   const ra=d.retroachievements==='available'
     ?`${esc(fmt(s.files||0))} file(s) checked${s.deferred?`; ${esc(fmt(s.deferred))} more on the next visit`:''}.`
     :'RetroAchievements is not configured on the server, so only a saved handoff gives cases.';
-  // The case's state wins over a step: a case can be open again after an old attempt.
-  const count=(want)=>d.cases.filter(c=>repairPill(c)[0]===want).length;
-  const tally=[['Needs Attention','failed'],['Retrying','queued'],['In Progress','grabbed'],['Supported Copy Present','queued'],['Open','']]
-    .map(([name,tone])=>[name,tone,count(name)]).filter(x=>x[2])
-    .map(([name,tone,n])=>`<span class="pill${tone?' '+tone:''}">${esc(fmt(n))} ${esc(name)}</span>`).join('');
   const card=(c,i)=>{
     // Any state with the old file still present can be acted on.
     const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
@@ -6026,14 +6026,15 @@ RENDER.repairs=async()=>{
       ${log?`<details class="repair-log"><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
   };
   $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash. The steps at the bottom of each case show how far a repair got; select one for the details.</p>
-    <div class="row repair-summary"><span class="help" style="margin:0">${ra} ${handoff}</span>${tally}</div>
+    <div class="row repair-summary"><span class="help" style="margin:0">${ra} ${handoff}</span></div>
+    ${d.cases.length?'<div class="row repair-filters" id="repair-filters" role="group" aria-label="Show cases by status"></div>':''}
     ${d.library_reading?'<p class="panel-note">ROMarr is still reading the library, so some cases may be missing. Reopen Repairs in a minute.</p>':''}
     <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add Cases from a RAChecker Report (Optional)</summary>
       <p class="help">ROMarr finds cases by itself. A RAChecker handoff JSON can add files it reports, matched to the library by RetroAchievements hash.</p>
       <div class="row" style="gap:8px;flex-wrap:wrap">
       <label class="btn ghost" style="cursor:pointer">Import a RAChecker Handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
       ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the Handoff</button>':''}</div></details>
-    ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
+    ${d.cases.length?d.cases.map(card).join('')+'<div class="empty" id="repair-filter-empty" hidden></div>':'<div class="empty">Nothing to repair.</div>'}`;
   // Each card's case as last drawn: the poller and the actions update it.
   const shown=new Map(d.cases.map(c=>[c.key,c]));
   document.querySelectorAll('.repair-case[data-key]').forEach(el=>{
@@ -6042,13 +6043,47 @@ RENDER.repairs=async()=>{
     drawRepairSteps(el,c);
   });
   const caseOf=box=>shown.get(box.dataset.key);
+  // The status chips, counted from the cards on the page, and the cards they show.
+  // Drawn again whenever a case changes, so a count and the list follow a repair.
+  const drawFilters=()=>{
+    const bar=$('#repair-filters');
+    // Only this visit's page: an older visit's cards are gone.
+    if(!bar||version!==pageVersion||activePage!=='repairs')return;
+    const boxes=[...document.querySelectorAll('.repair-case[data-key]')];
+    const counts=new Map();
+    boxes.forEach(el=>{const c=shown.get(el.dataset.key);if(c){const k=repairPill(c)[0];counts.set(k,(counts.get(k)||0)+1);}});
+    if(REPAIR_VIEW!=='all'&&!REPAIR_VIEWS.some(([k])=>k===REPAIR_VIEW))REPAIR_VIEW='all';
+    const focused=bar.contains(document.activeElement)?document.activeElement.dataset.rview:null;
+    const chip=(key,tone,n)=>`<button type="button" class="chip${REPAIR_VIEW===key?' on':''}" data-rview="${esc(key)}" aria-pressed="${REPAIR_VIEW===key}">`
+      +(key==='all'?'':`<span class="repair-dot${tone?' '+tone:''}" aria-hidden="true"></span>`)
+      +`${esc(key==='all'?'All':key)}<span class="n">${esc(fmt(n))}</span></button>`;
+    // Only statuses some case has, and the chosen one even when it empties.
+    bar.innerHTML=chip('all','',boxes.length)+REPAIR_VIEWS.filter(([k])=>counts.has(k)||k===REPAIR_VIEW)
+      .map(([k,tone])=>chip(k,tone,counts.get(k)||0)).join('');
+    bar.querySelectorAll('[data-rview]').forEach(b=>b.onclick=()=>{REPAIR_VIEW=b.dataset.rview;drawFilters();});
+    if(focused){const again=bar.querySelector(`[data-rview="${CSS.escape(focused)}"]`);if(again)again.focus();}
+    let showing=0;
+    boxes.forEach(el=>{
+      const c=shown.get(el.dataset.key);
+      const on=REPAIR_VIEW==='all'||(c&&repairPill(c)[0]===REPAIR_VIEW);
+      el.hidden=!on;
+      if(on)showing++;
+    });
+    const empty=$('#repair-filter-empty');
+    if(empty){
+      empty.hidden=showing>0;
+      empty.textContent=REPAIR_VIEW==='all'?'Nothing to repair.':`No cases are ${REPAIR_VIEW==='Repaired'?'repaired':'"'+REPAIR_VIEW+'"'} right now.`;
+    }
+  };
   const redraw=(box,c)=>{
     // When the repair moves on, follow it, unless a step was picked since it last moved.
     const now=(c.progress||{}).current||'';
     if(box.dataset.current!==undefined&&box.dataset.current!==now&&!box.dataset.picked)delete box.dataset.step;
     box.dataset.current=now;
     shown.set(c.key,c);setRepairPill(box,c);drawRepairSteps(box,c);
+    drawFilters();
   };
+  drawFilters();
   // Whether the user is still on this visit to Repairs, after an await.
   const here=()=>activePage==='repairs'&&version===pageVersion;
   const send=async(url,body)=>{
@@ -6089,7 +6124,7 @@ RENDER.repairs=async()=>{
     delete box.dataset.step;
     redraw(box,repairDone(c,detail));
     box.querySelectorAll('.repair-actions button,.repair-candidates input,.repair-staged-box button,.repair-staged-box input').forEach(el=>el.disabled=true);
-    setTimeout(()=>box.remove(),8000);
+    setTimeout(()=>{box.remove();drawFilters();},8000);
   };
   // A supported copy is already beside this file: delete only this one, after asking.
   const wireRemove=btn=>btn.onclick=async()=>{
@@ -21405,7 +21440,24 @@ CSS += """
 .repair-log>summary::before,.repair-raw>summary::before{content:"▸";font-size:11px;
   color:var(--accent-text);transition:transform var(--t)}
 .repair-log[open]>summary::before,.repair-raw[open]>summary::before{transform:rotate(90deg)}
-.repair-summary{margin-bottom:12px}
+.repair-summary{margin-bottom:10px}
+.repair-filters{gap:6px;margin-bottom:14px}
+.repair-filters .chip{display:inline-flex;align-items:center}
+.repair-dot{flex:none;width:8px;height:8px;border-radius:50%;margin-right:7px;
+  background:var(--dim)}
+.repair-dot.failed{background:var(--bad)}
+.repair-dot.queued{background:var(--warn)}
+.repair-dot.grabbed{background:var(--info)}
+.repair-dot.imported{background:var(--ok)}
+.repair-case[hidden],#repair-filter-empty[hidden]{display:none}
+/* A phone keeps the chips on one line, scrolled sideways inside the bar,
+   at the 44px touch height phones use. */
+@media(max-width:700px){
+  .repair-filters{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+    overscroll-behavior-x:contain;padding-bottom:2px}
+  .repair-filters::-webkit-scrollbar{display:none}
+  .repair-filters .chip{flex:none}
+}
 /* A narrow card: the steps become a list, each line its label and summary. */
 @container (max-width:620px){
   .repair-steps{grid-template-columns:1fr;gap:6px}
