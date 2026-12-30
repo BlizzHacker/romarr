@@ -6279,6 +6279,44 @@ class _LedgerClient:
             return False
         return True
 
+    def fetch_again(self, content_path: str, why: str) -> bool:
+        """Fetch a finished job's file again, from scratch; True if that will happen.
+
+        For a file that arrived damaged: a short or cut-off transfer, which
+        nothing on this lane can tell from a complete one. The damaged copy is
+        removed, under the ledger lock and before the job is pending again, so
+        the download starts over instead of resuming it and nothing fetched
+        meanwhile is touched. Only one file in this lane's own folder is ever
+        removed; a job that delivered a folder, or a copy that cannot be
+        removed, is not fetched again (False).
+        """
+        try:
+            target = Path(content_path).resolve()
+            folder = Path(self._config.save_path).resolve()
+        except (OSError, RuntimeError):
+            return False
+        if not target.is_relative_to(folder) or target == folder:
+            return False
+        with self._ledger_lock():
+            try:
+                rows = self._read()
+            except LedgerUnreadable:
+                return False
+            found = [r for r in rows if r.get("state") == "done" and r.get("file")
+                     and Path(r["file"]).resolve() == target]
+            if not found:
+                return False
+            try:
+                if target.is_symlink() or not target.is_file():
+                    return False
+                target.unlink()
+            except OSError as err:
+                log.warning("could not remove the damaged download %s: %s", target.name, err)
+                return False
+            for row in found:
+                row.update(state="pending", detail=why, file="")
+            return self._write(rows)
+
     def _append_job(self, url: str, row: dict) -> bool:
         """Record a job unless the same URL is already queued or done.
 

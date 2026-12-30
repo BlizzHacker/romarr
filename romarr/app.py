@@ -18407,6 +18407,52 @@ class ROMarr:
                digest)
         raise AssertionError("unreachable")
 
+    #: Times one row's direct download is fetched again after arriving damaged.
+    MAX_DAMAGED_FETCHES = 2
+
+    def _settle_damaged_import(self, queue_item, client, path, outcomes) -> None:
+        """Damage the preview could not see (a member failing its CRC while it is
+        copied) is handled as a damaged download, when nothing of it imported."""
+        if any(o.ok for o in outcomes):
+            return
+        damage = next((o.reason for o in outcomes if _damaged_archive(o.reason)), None)
+        if damage is None:
+            return
+        queue_item.detail = f"could not import: {damage}"
+        self._settle_damaged_download(queue_item, client, path, damage)
+
+    def _settle_damaged_download(self, queue_item, client, path, exc) -> None:
+        """Decide what a download that arrived as a damaged archive means.
+
+        A torrent or Usenet client checks every piece it downloads, so a
+        damaged archive from one is the upload itself: the release's fault,
+        which the dead-download sweep blocklists and replaces. A direct
+        download (ROM Hub, a ROM site) is checked by nothing; a short or
+        cut-off transfer looks complete. Its client fetches the same file
+        again, a few times, before the release is blamed. Any other client
+        keeps the row as a failed import, as before.
+        """
+        protocol = str(getattr(client, "protocol", "") or "")
+        if protocol in ("torrent", "usenet"):
+            queue_item.release_fault = True
+            queue_item.detail += (f". The {protocol} client checked every piece it downloaded, "
+                                  "so the upload itself is damaged")
+            return
+        fetch_again = getattr(client, "fetch_again", None)
+        if not callable(fetch_again):
+            return
+        tries = int(getattr(queue_item, "damaged_fetches", 0) or 0)
+        if tries >= self.MAX_DAMAGED_FETCHES:
+            queue_item.release_fault = True
+            queue_item.detail += f". The archive was damaged again after {tries} fresh download(s)"
+            return
+        why = f"the download arrived damaged ({exc}); fetching it again"
+        if fetch_again(str(path), why):
+            queue_item.damaged_fetches = tries + 1
+            queue_item.state = "grabbed"
+            queue_item.download_complete = False
+            queue_item.detail = f"{why} (attempt {tries + 1} of {self.MAX_DAMAGED_FETCHES})"
+
     def _retire_replaced(self, queue_item, platform, outcomes, target_cfg, label: str) -> None:
         """After a verified import for a replacement request, delete the file it replaces.
 
@@ -19369,6 +19415,8 @@ class ROMarr:
                     queue_item.state = "import-failed"
                     queue_item.release_fault = False
                     queue_item.detail = f"could not preview import: {exc}"
+                    if _damaged_archive(exc):
+                        self._settle_damaged_download(queue_item, source_client, path, exc)
                     self.store.record(Event(kind="failed", game=queue_item.game,
                                             platform=platform.slug, detail=queue_item.detail))
                     results.append({"name": name, "ok": False, "reason": queue_item.detail})
@@ -19556,6 +19604,7 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                self._settle_damaged_import(queue_item, source_client, path, outcomes)
                 if all_ok:
                     queue_item.imported_at = now_iso()
                     self._note_import_success(queue_item.game, queue_item.platform)
@@ -19727,6 +19776,34 @@ class ROMarr:
 
 
 # -- HTTP ------------------------------------------------------------------
+
+def _damaged_archive(failure) -> bool:
+    """Whether an import failure (an exception, or an outcome's reason) says the archive is damaged.
+
+    Only a zip, 7z or RAR that is cut off or fails its checks: never an
+    archive ROMarr cannot open by design (a missing tool, an unsupported
+    format or nesting). A file name never decides it, so quoted names are
+    dropped before the text is read, and a tool's own diagnostics are read
+    instead of its command line.
+    """
+    import subprocess
+    import zipfile
+    import zlib
+    from .library import MissingArchiveTool, UnsupportedNestedArchive
+    if isinstance(failure, (MissingArchiveTool, UnsupportedNestedArchive)):
+        return False
+    if isinstance(failure, (zipfile.BadZipFile, EOFError, zlib.error)):
+        return True
+    text = str(failure)
+    if isinstance(failure, subprocess.CalledProcessError):
+        said = failure.stderr or failure.output or ""
+        text = said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text).casefold()
+    return any(sign in text for sign in (
+        "end-of-central-directory", "end of central directory", "truncated", "unexpected end",
+        "unexpected eof", "bad crc", "crc error", "crc failed", "crc mismatch", "data error",
+        "damaged archive", "corrupt archive", "corrupted archive", "archive is corrupt"))
+
 
 def _patched_release_name(listed: str, staged: Path) -> str:
     """A file name for a patched base: RetroAchievements' release name with the staged suffix."""
