@@ -35,6 +35,14 @@ ALIASES = {"genesis": "genesis-slash-megadrive"}
 for _alias, _slug in ALIASES.items():
     SYSTEMS[_alias], FORMATS[_alias] = SYSTEMS[_slug], FORMATS[_slug]
     CARTRIDGES.add(_alias)
+#: Disc platforms. Their hash is read from an image on disk (a CHD, an ISO, or
+#: a CUE with its tracks), never from bytes in memory, so patching stays
+#: cartridge-only.
+DISCS = {"psx"}
+#: Every platform ROMarr's RetroAchievements check covers.
+CHECKED = CARTRIDGES | DISCS
+#: The images of a disc set folder, in the order one is chosen to hash.
+_SET_IMAGES = (".cue", ".chd", ".iso")
 _INES = b"NES\x1a"
 
 def _inside(path, root):
@@ -233,6 +241,8 @@ def rom_bytes(path, platform, limit):
     The file itself, or the only ROM in a zip, by the rules `rom_hash` uses.
     Nothing over `limit` bytes is read.
     """
+    if platform not in CARTRIDGES:
+        return None
     try:
         path = Path(path)
         if path.suffix.lower() == ".zip":
@@ -253,8 +263,8 @@ def rom_bytes(path, platform, limit):
         return None
 
 def hashes_loose(platform, name):
-    """Whether ROMarr can compute the official hash of this loose cartridge file."""
-    return platform in CARTRIDGES and Path(name).suffix.lower() in FORMATS[platform]
+    """Whether ROMarr can compute the official hash of this loose cartridge file or disc image."""
+    return platform in CHECKED and Path(name).suffix.lower() in FORMATS[platform]
 
 def hashes_file(platform, name):
     """Whether ROMarr can compute the official hash of this library file, zipped or loose."""
@@ -262,13 +272,56 @@ def hashes_file(platform, name):
 
 def content_hash(data, platform, name):
     """Return the official hash of cartridge bytes in memory, or None when unsupported."""
-    if not hashes_loose(platform, name):
+    if platform not in CARTRIDGES or not hashes_loose(platform, name):
         return None
     skip = _header(platform, len(data), bytes(data[:16]))
     if len(data) <= skip:
         return None
     return hashlib.md5(memoryview(data)[skip:skip + LIMIT],  # nosec B324: public content identifier
                        usedforsecurity=False).hexdigest()
+
+def cache_stamp(path):
+    """A file's (size, modification time) for a hash cache; a cue sheet's count its tracks too.
+
+    A cue is hashed through the bins it names, so a bin that changes must
+    change the cue's stamp. Raises OSError when the file itself is missing.
+    """
+    path = Path(path)
+    found = path.stat()
+    size, mtime = found.st_size, found.st_mtime_ns
+    if path.suffix.lower() != ".cue" or size > 256 << 10:
+        return size, mtime
+    for line in path.read_bytes().decode("utf-8-sig", "replace").splitlines():
+        match = re.fullmatch(r'\s*FILE\s+(?:"([^"]+)"|(\S+))\s+BINARY\s*', line, re.I)
+        if not match:
+            continue
+        relative = Path((match[1] or match[2]).replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        try:
+            track = (path.parent / relative).stat()
+        except OSError:
+            continue
+        size, mtime = size + track.st_size, max(mtime, track.st_mtime_ns)
+    return size, mtime
+
+
+def set_image(folder, platform):
+    """The one disc image a staged set folder holds, to hash; or None.
+
+    A cue/bin set is hashed through its sheet, which names its tracks. A
+    folder with several discs, or with no image ROMarr reads, has no single
+    image, so None.
+    """
+    if platform not in DISCS:
+        return None
+    try:
+        files = [path for path in Path(folder).rglob("*") if path.is_file()]
+    except OSError:
+        return None
+    # A cue's bins are its tracks, not images; any second image is another disc.
+    images = [path for path in files if path.suffix.lower() in _SET_IMAGES]
+    return images[0] if len(images) == 1 else None
 
 def rom_hash(path, platform, root):
     """Return the official local content hash, or None for unsupported media."""

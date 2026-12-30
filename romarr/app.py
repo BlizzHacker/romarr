@@ -8376,7 +8376,7 @@ class ROMarr:
         lookups = 0
         for g in games:
             slug = self._slug_of(g)
-            if slug not in retroachievements.CARTRIDGES:
+            if slug not in retroachievements.CHECKED:
                 continue
             found = self.retroachievements_check(slug, str(getattr(g, "id", "")),
                                                  getattr(g, "source", ""), getattr(g, "library_id", ""))
@@ -8432,17 +8432,16 @@ class ROMarr:
         out = []
         for row in list((self._library_cache or (None,))[0] or ()):
             slug = self._slug_of(row)
-            if slug not in retroachievements.CARTRIDGES or not self._is_local(row):
+            if slug not in retroachievements.CHECKED or not self._is_local(row):
                 continue
             owned = self._owned_media(row, slug)
             if isinstance(owned, str) or str(owned[0]) in seen:
                 continue
             path, root = owned
             try:
-                stat = path.stat()
+                key = (str(path), *retroachievements.cache_stamp(path))
             except OSError:
                 continue
-            key = (str(path), stat.st_size, stat.st_mtime_ns)
             digest = cache.get(key)
             if digest is None:
                 if not self._ra_catalogue.hash_slots.acquire(timeout=30):
@@ -9088,7 +9087,7 @@ class ROMarr:
         """
         if not getattr(self, "_ra_key", ""):
             return {"status": "disabled"}
-        if slug not in retroachievements.CARTRIDGES:
+        if slug not in retroachievements.CHECKED:
             return {"status": "unsupported"}
         if game:
             game_id = retroachievements.game_reference(game)
@@ -10267,7 +10266,8 @@ class ROMarr:
             return ra_refusal("The expected RetroAchievements hash must be 32 hexadecimal characters.")
         if expected_ra and not (source.is_file() and retroachievements.hashes_file(platform.slug, source.name)):
             return ra_refusal("ROMarr cannot compute a RetroAchievements hash for this platform or "
-                              "file type. Choose a loose ROM, or a zip holding one.")
+                              "file type. Choose a loose ROM, a zip holding one, or a PlayStation disc image "
+                              "(CHD, ISO, or CUE).")
         # A file this import replaces once it passes; see docs/RETROACHIEVEMENTS.md.
         replaced_target = None
         if str(replaces or "").strip():
@@ -10344,8 +10344,11 @@ class ROMarr:
                             f"{expected_ra}. Nothing was imported.", ra_hash)
 
                 def ra_staged(path: Path) -> None:
-                    # The bytes about to be published, not the source read above.
-                    if retroachievements.rom_hash(path, platform.slug, path.parent) != expected_ra:
+                    # The bytes about to be published, not the source read above;
+                    # a disc set (a cue with its tracks) through its one image.
+                    image = retroachievements.set_image(path, platform.slug) if path.is_dir() else path
+                    root = path if path.is_dir() else path.parent
+                    if image is None or retroachievements.rom_hash(image, platform.slug, root) != expected_ra:
                         raise ValueError("RetroAchievements: the copy to be imported does not have the "
                                          f"expected hash {expected_ra}; nothing was imported.")
 
@@ -18483,7 +18486,7 @@ class ROMarr:
         request = (self.store.replaces(game, platform.slug) if required and game else "",
                    tuple(sorted(required)))
         rule = (self.retroachievements_compatibility()
-                and platform.slug in retroachievements.CARTRIDGES)
+                and platform.slug in retroachievements.CHECKED)
         if not required and not rule:
             return None
 
@@ -18495,10 +18498,13 @@ class ROMarr:
             raise ValueError(detail)
 
         def check(path: Path) -> str | None:
-            if not path.is_file() or not retroachievements.hashes_loose(platform.slug, path.name):
+            # A disc set (a cue with its tracks) is checked through its one image.
+            image = retroachievements.set_image(path, platform.slug) if path.is_dir() else path
+            if (image is None or not image.is_file()
+                    or not retroachievements.hashes_loose(platform.slug, image.name)):
                 refuse("RetroAchievements: ROMarr cannot compute a hash for this file, "
                        "so it cannot confirm a supported release.", True)
-            digest = retroachievements.rom_hash(path, platform.slug, path.parent)
+            digest = retroachievements.rom_hash(image, platform.slug, path if path.is_dir() else path.parent)
             if digest is None:
                 refuse("RetroAchievements: ROMarr could not compute this file's hash.", True)
             if required:
@@ -22354,7 +22360,7 @@ def make_handler(service: ROMarr):
                 chosen = resolve((query.get("platform") or [""])[0])
                 slug = chosen.slug if chosen is not None else ""
                 game_id = retroachievements.game_reference(game)
-                if slug not in retroachievements.CARTRIDGES or game_id is None:
+                if slug not in retroachievements.CHECKED or game_id is None:
                     return self._json(400, {"ok": False, "error": "game needs a platform ROMarr can hash "
                                                                   "and a RetroAchievements game ID or link"})
                 if not getattr(service, "_ra_key", ""):

@@ -10,9 +10,9 @@ or LXC install, set it in the service's environment.
 
 One switch in **Settings → Media Management**, **RetroAchievements
 compatibility** (`retroachievements_compatibility`, off by default), keeps
-your cartridge games on releases RetroAchievements supports:
+your cartridge and PlayStation games on releases RetroAchievements supports:
 
-- **Downloads.** A finished download on a cartridge platform ROMarr can hash
+- **Downloads.** A finished download on a platform ROMarr can hash
   is imported only if it is a supported release your preferences allow. See
   [Require a supported release for downloads](#require-a-supported-release-for-downloads).
 - **Repairs.** **Wanted → Repairs** appears, listing the library files
@@ -50,11 +50,17 @@ RetroAchievements' rcheevos does:
 | Game Gear | `.gg` | the whole file |
 | Genesis / Mega Drive | `.md`, `.gen`, `.bin` (not interleaved `.smd`) | the whole file |
 
-And PS1 ISO9660 `.iso`, ordinary track-one `.bin` and `.cue`/BIN. Famicom Disk
+And PlayStation discs: `.chd`, ISO9660 `.iso`, ordinary track-one `.bin`, and
+`.cue`/BIN, hashed by the boot executable's name and bytes, as rcheevos does.
+A CHD is read without chdman: ROMarr decodes only the hunks holding the
+sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
+`cdlz`, `cdzl` and `cdfl` codecs) and checks each hunk's CRC. A CHD with a
+parent, another codec, or a damaged hunk has no hash. Famicom Disk
 System `.fds` files are not hashed. RomM's platform name `genesis` is read as Genesis / Mega Drive. A zip is read in memory, never extracted, and has no hash when
 it holds no ROM or several, or its ROM is encrypted, damaged, or larger than
-64 MiB. Remote-only games, CHD, other archives, unusual discs, and other
-systems are not checked. This does
+64 MiB. Remote-only games, zipped discs, multi-disc sets, other disc
+platforms, other archives, and other systems are not checked. Patches apply
+to cartridges only. This does
 not yet scan the whole library, filter Games, or affect collection selection.
 
 Synthetic SNES, ISO, and raw CUE/BIN fixtures were compared with
@@ -133,8 +139,8 @@ A wrong file is refused and counted as the release's fault, so failed download
 handling can replace it while the game stays on Wanted. If ROMarr cannot reach
 the catalogue, or the key is missing, the import is refused without blaming the
 release, so the download is kept for a retry. A file ROMarr cannot hash, such
-as a disc set while only the cartridge platforms below are supported, cannot meet
-a requirement and is refused.
+as a multi-disc set, cannot meet a requirement and is refused. A single
+PlayStation disc is checked as a CHD or ISO, or as a cue with its tracks.
 
 A matching RetroAchievements hash satisfies DAT verification. A download for
 a request with required hashes is not held to **Refuse cartridge downloads
@@ -151,7 +157,8 @@ With **RetroAchievements compatibility** on, **Wanted → Repairs** lists, case 
 does not support, each with the supported releases that would replace it,
 ranked by your criteria. Cases come from two places:
 
-- **ROMarr's own check.** Each cartridge file ROMarr can hash, loose or zipped, is
+- **ROMarr's own check.** Each file ROMarr can hash, a cartridge loose or zipped or a
+  single PlayStation disc, is
   looked up. An unsupported file whose set the title names becomes a case. One
   visit fetches up to 50 release lists; the rest follow on later visits.
   File hashes are cached by path, size, and modification time, in memory and in
@@ -310,7 +317,7 @@ and also reads `replaced` events in History.
 **Health → Revision Upgrades** normally recommends a newer revision by its
 name, so it prefers `Rev 1` over the original. With **RetroAchievements
 compatibility** on and the server's key, the scan also checks each cartridge
-file ROMarr can hash. A file RetroAchievements supports
+file and PlayStation disc ROMarr can hash. A file RetroAchievements supports
 is not listed, because changing it would lose its achievements. An unsupported
 file whose set ROMarr can find by title is listed with a target: the supported
 release your criteria rank first, even when that is an older revision. Among
