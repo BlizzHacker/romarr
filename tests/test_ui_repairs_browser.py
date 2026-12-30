@@ -337,3 +337,14 @@ def test_an_open_case_has_no_remove_button(managed_chromium):
     card = page.locator(".repair-case")
     pw.expect(card).to_have_count(1)
     pw.expect(card.get_by_role("button", name="Remove the Unsupported Copy", exact=True)).to_have_count(0)
+
+
+def test_remove_is_offered_when_the_criteria_hide_every_release(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "state": "both-present", "candidates": [], "hidden": 2},))
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Remove the Unsupported Copy", exact=True).click()
+    pw.expect(card.locator(".repair-result")).to_have_text("Removed.")

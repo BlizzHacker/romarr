@@ -467,3 +467,37 @@ def test_the_case_file_the_patch_is_made_for_is_patched_directly(patched_only, m
     monkeypatch.setattr(ra.Catalogue, "check", lambda _s, p, k, d: {"status": "no_match"})
     code, out = svc.repair_case(_clock_tower(svc)["key"], md5(SNES_TARGET))
     assert code == 200 and out["action"] == "patch-current", out
+
+
+def test_an_ips_member_beside_a_recorded_one_still_gets_its_try(patched_only, monkeypatch):
+    """A UPS member made for some other ROM must not refuse the repair before an IPS member is tried."""
+    svc, *_ = patched_only
+    other = ups(bytes(reversed(SNES_BASE)), SNES_TARGET)
+    monkeypatch.setattr(ra, "fetch_patches", lambda *a: [("Other.ups", other), ("Fix.ips", b"PATCH" + b"EOF")])
+    ct = _clock_tower(svc)
+    pick = ct["candidates"][0]
+    checked = svc._bases_by_patch(ct, pick)
+    assert not isinstance(checked, tuple), checked
+    assert checked == pick, "the exact output hash decides, as before"
+
+
+def test_a_base_retroachievements_lists_is_patched_in_place_without_a_dat(library, monkeypatch):
+    """The set lists the clean Japanese release: owned, it is patched where it is, DAT or not."""
+    svc, root, rev1, base, old_ct = library
+    monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: (
+        {"status": "available", "games": [{"game_id": 2374, "title": "Clock Tower"}]}
+        if name.startswith("Clock Tower") else {"status": "no_match"}))
+    monkeypatch.setattr(ra.Catalogue, "releases", lambda _s, p, k, gid: {
+        "status": "available", "game_id": gid, "title": "Clock Tower",
+        "releases": [{"name": ENGLISH, "hash": md5(SNES_TARGET), "labels": [], "patch_url": PATCH_URL,
+                      "english": "explicit"},
+                     {"name": "Clock Tower (Japan)", "hash": md5(SNES_BASE), "labels": [], "patch_url": "",
+                      "english": ""}]})
+    monkeypatch.setattr(ra.Catalogue, "patch_for", lambda _s, p, k, d: {
+        "status": "available", "game_id": 2374, "name": ENGLISH, "url": PATCH_URL})
+    monkeypatch.setattr(ra, "fetch_patches", lambda *a: [("English.ups", ups(SNES_BASE, SNES_TARGET))])
+    ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+    english = next(c for c in ct["candidates"] if c["hash"] == md5(SNES_TARGET))
+    assert english["bases_from"] == "listed" and english["patch_base"], english
+    code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
+    assert code == 200 and out["action"] == "patch", out

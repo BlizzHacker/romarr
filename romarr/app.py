@@ -8577,6 +8577,8 @@ class ROMarr:
             row = case.to_dict()
             known = resolve(case.platform)
             row.update(title=title, hidden=hidden,
+                       # Every supported release, including any your criteria hide.
+                       supported_hashes=[c.hash for c in case.candidates],
                        # The platform as ROMarr names it, for searching: a handoff
                        # may say `sfc` where ROMarr says `snes`. "" when unknown.
                        search_platform=known.slug if known is not None else "",
@@ -8593,9 +8595,11 @@ class ROMarr:
         """One release of a repair case for the page: its clean bases, and the one in the library."""
         row = {k: c[k] for k in ("name", "hash", "english", "patch_url", "patch_base_hash")}
         row["bases"] = [{"name": b.name, "hash": b.hash} for b in repairs.bases_for(case, c["hash"])]
+        row["bases_from"] = "listed" if row["bases"] else ""
         if c["patch_url"] and not row["bases"]:
             # RetroAchievements named no base: a loaded DAT may name the original.
             row["bases"] = self._dat_bases(case.platform, c["name"])
+            row["bases_from"] = "dat" if row["bases"] else ""
         base_hash = c["patch_base_hash"] or (row["bases"][0]["hash"] if len(row["bases"]) == 1 else "")
         base = owned.get((case.platform, base_hash)) if base_hash else None
         if base is not None:
@@ -8641,8 +8645,9 @@ class ROMarr:
             code, out = self.request_replacement(game, case["platform"], case["current_file"],
                                                  [pick["hash"]], names=[pick["name"]], search=True)
             return self._repair_outcome(code, out, "search", f"the release {pick['name']}")
-        if not pick.get("patch_base_hash"):
-            # No base named by RetroAchievements or a handoff: the patch itself says.
+        if not pick.get("patch_base_hash") and pick.get("bases_from") != "listed":
+            # No base named by RetroAchievements or a handoff, only the DAT name's
+            # guess or none at all: the patch itself says.
             checked = self._bases_by_patch(case, pick)
             if isinstance(checked, tuple):
                 return checked
@@ -8692,8 +8697,9 @@ class ROMarr:
             fetched, _ = self._fetch_retroachievements_patches(slug, pick["hash"])
         except (rom_patches.PatchError, BlockingIOError):
             return pick
-        sources = {found for name, blob in fetched
-                   if (found := rom_patches.source_of(blob, Path(str(name)).suffix))}
+        records = [rom_patches.source_of(blob, Path(str(name)).suffix) for name, blob in fetched]
+        sources = {found for found in records if found}
+        unrecorded = any(found is None for found in records)  # an IPS member, say
         if not sources:
             return pick
         try:
@@ -8704,17 +8710,27 @@ class ROMarr:
         if held is not None and (len(held[1]), zlib.crc32(held[1]) & 0xffffffff) in sources:
             return dict(pick, bases=[], patch_base=None)  # the case's own file is the base
         bases = self._dat_bases_by_crc(slug, sources)
-        if not bases and self._unchecked_dat_bases(slug, pick.get("bases") or []):
-            return pick  # the DAT records no CRC for the base it names: nothing to check against
         if bases:
-            keep = pick.get("patch_base") if [b["hash"] for b in pick.get("bases") or []] == [
-                b["hash"] for b in bases] else None
-            return dict(pick, bases=bases, patch_base=keep)
+            return dict(pick, bases=bases, patch_base=self._owned_base(slug, bases))
+        if unrecorded or self._unchecked_dat_bases(slug, pick.get("bases") or []):
+            # A member that records no base (IPS), or a DAT entry with no CRC32 to
+            # check against: the exact output hash still decides, as before.
+            return pick
         wanted = " or ".join(f"CRC32 {crc:08x} ({size:,} bytes)" for size, crc in sorted(sources))
         return 409, {"ok": False, "error": (
             f"RetroAchievements' patch for {pick['name']} is made for a ROM with {wanted}, which is "
             "neither your file nor a release in your loaded DATs, so ROMarr cannot build it. "
             "Nothing was downloaded. Another release of this case may be buildable.")}
+
+    def _owned_base(self, slug: str, bases: list[dict]) -> dict | None:
+        """The library file holding one of these bases, as a repair's `patch_base`, or None."""
+        wanted = {b["hash"] for b in bases}
+        for found in self._library_ra_files():
+            if found["platform"] == slug and found["hash"] in wanted:
+                row = found["row"]
+                return {"id": str(row.id), "library_id": str(row.library_id or ""),
+                        "source": str(row.source or "")}
+        return None
 
     def _unchecked_dat_bases(self, slug: str, bases: list[dict]) -> bool:
         """Whether a loaded DAT lists one of these bases without a CRC32 to check it by."""
@@ -8774,7 +8790,7 @@ class ROMarr:
         if not roots:
             return 409, {"ok": False, "error": "The file is not inside a library."}
         root = roots[0]
-        hashes = {c["hash"] for c in case["candidates"]}
+        hashes = set(case.get("supported_hashes") or ()) | {c["hash"] for c in case["candidates"]}
         kept = [Path(f["path"]) for f in self._library_ra_files()
                 if f["platform"] == case["platform"] and f["hash"] in hashes
                 and Path(f["path"]).resolve().is_relative_to(root)

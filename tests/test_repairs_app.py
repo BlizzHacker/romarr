@@ -334,3 +334,12 @@ def test_remove_copy_needs_the_switch_over_http(both_present):
         assert on.status_code == 200 and not rev1.exists(), on.text
     finally:
         server.shutdown()
+
+
+def test_the_copy_to_keep_may_be_one_the_criteria_hide(both_present, monkeypatch):
+    svc, root, rev1, usa, case = both_present
+    monkeypatch.setattr(ROMarr, "_repair_candidates", lambda self, case: ([], len(case.candidates)))
+    case = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    assert case["candidates"] == [] and case["state"] == "both-present"
+    code, out = svc.remove_unsupported_copy(case["key"])
+    assert code == 200 and not rev1.exists() and usa.exists(), out
