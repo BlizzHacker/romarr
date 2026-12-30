@@ -8589,7 +8589,10 @@ class ROMarr:
                                                 requested=requested),
                        candidates=[self._repair_candidate(case, c, bases) for c in ranked],
                        history=self._repair_history(recent, case, title),
-                       cover=self._repair_cover(bases.get((case.platform, case.current_hash))))
+                       # A repaired case's own file is gone: its supported copy's cover stands in.
+                       cover=next(filter(None, (self._repair_cover(bases.get((case.platform, h)))
+                                                for h in (case.current_hash, *(c.hash for c in case.candidates)))),
+                                  ""))
             # The steps read further back than the log shows, to find the attempt's start.
             row["progress"] = repairs.progress(
                 self._repair_history(recent, case, title, limit=20), state=row["state"],

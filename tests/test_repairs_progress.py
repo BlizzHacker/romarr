@@ -160,3 +160,28 @@ def test_a_confirmed_case_has_every_step_done():
 def test_malformed_events_are_ignored():
     out = repairs.progress([None, "x", {"kind": 3}], state="open")
     assert statuses(out) == ["pending"] * 5
+
+
+def test_no_results_are_said_plainly():
+    out = repairs.progress(newest_first(WANTED, ev("failed", "no usable release among 0 result(s)")),
+                           state="requested")
+    assert out["outcome"]["message"] == "The search returned no results."
+
+
+def test_an_ended_attempt_says_the_request_is_gone_and_how_to_try_again():
+    out = repairs.progress(newest_first(WANTED, ev("failed", "no usable release among 4 result(s)")),
+                           state="open")
+    request = steps(out)["request"]
+    assert request["summary"] == "No longer on Wanted"
+    assert request["detail"].endswith("The request is no longer on Wanted.")
+    assert "searches again on its schedule" not in out["outcome"]["hint"]
+    assert out["outcome"]["hint"] == ("Show Releases lists what your sources return for this game. "
+                                      "Select Repair With This Release to try again.")
+    waiting = repairs.progress(newest_first(WANTED), state="open")
+    assert statuses(waiting) == ["done"] + ["pending"] * 4, "nothing runs once the request is gone"
+
+
+def test_a_repair_older_than_history_claims_no_route():
+    out = repairs.progress([], state="confirmed")
+    assert [s["summary"] for s in out["stages"]] == ["Done"] * 4 + ["Repaired"]
+    assert "no longer has" in steps(out)["download"]["detail"]

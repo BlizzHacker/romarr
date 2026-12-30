@@ -137,6 +137,7 @@ def test_a_case_shows_the_cover_its_file_has_in_the_library(library):
     assert alien["progress"]["current"] == "" and alien["state"] == "open"
 
 
+
 def test_without_a_key_only_the_handoff_gives_cases(library):
     svc, root, rev1, base, old_ct = library
     svc._ra_key = ""
@@ -195,6 +196,11 @@ def test_a_confirmed_case_keeps_its_log(library):
     ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
     assert ct["state"] == "confirmed" and ct["current_file"] == ""
     assert [e["kind"] for e in ct["history"]][:1] == ["replaced"], "History recorded under the base's name still shows"
+    assert [s["status"] for s in ct["progress"]["stages"]] == ["done", "skipped", "skipped", "done", "done"]
+    # The old file is gone, so the supported copy's cover stands in.
+    svc.folder_cover_url = lambda game: "/cover/" + game.file_name if "[English]" in game.file_name else ""
+    ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+    assert ct["cover"] == "/cover/Clock Tower (Japan) [English].sfc"
 
 
 def test_the_page_offers_actions_whenever_the_old_file_is_present():

@@ -347,9 +347,9 @@ _FAILURE_STEPS = (
 )
 _RETRYING = ("fetching it again", "kept for a retry")
 #: What to do next when a step stops, or needs a look.
+_ON_WANTED = "While the request is on Wanted, ROMarr searches again on its schedule."
 _HINTS = {
-    "find": "Show Releases lists what your sources return for this game. "
-            "While the request is on Wanted, ROMarr searches again on its schedule.",
+    "find": "Show Releases lists what your sources return for this game. " + _ON_WANTED,
     "download": "Activity → Queue shows the download and its client's error.",
     "verify": "Only a file with the release's exact hash is filed. Another release, "
               "or Show Releases, may find one that fits.",
@@ -364,7 +364,8 @@ _PLAIN = (
      lambda m: (f"Requested a replacement for {_basename(m[1])}. Only a file with the "
                 f"RetroAchievements hash {m[2].strip(' ,')} is accepted.")),
     (re.compile(r"^no usable release among (\d+) result\(s\)(?:; (\d+) (?:is|are) on the blocklist)?", re.I),
-     lambda m: (f"The search returned {m[1]} result(s), but none is a release this repair can use"
+     lambda m: ("The search returned no results." if m[1] == "0" else
+                f"The search returned {m[1]} result(s), but none is a release this repair can use"
                 + (f"; {m[2]} of them on the blocklist." if m[2] else "."))),
     (re.compile(r"already in the library \((.+)\)", re.I),
      lambda m: ("The download is a copy of a file the library already has "
@@ -542,8 +543,14 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             steps["verify"]["detail"] = _PATCH_PURPOSE
     if state == "confirmed":
         for step in STAGES:
-            if steps[step]["status"] not in ("done", "skipped"):
+            if not rows:
+                # Repaired before History's window: nothing is known of the route.
+                steps[step].update(status="done", summary="Done",
+                                   detail="Done. History no longer has this repair's details.")
+            elif steps[step]["status"] not in ("done", "skipped"):
                 passed(step)
+        if not rows:
+            steps["replace"]["summary"] = "Repaired"
         outcome = None
     elif state == "both-present":
         for step in STAGES[:-1]:
@@ -560,5 +567,15 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
         steps["find"].update(status="active", summary="Waiting for a search")
     elif state == "open" and not rows:
         steps["request"]["summary"] = "Choose a release"
+    elif state == "open" and starts and steps["replace"]["status"] != "done":
+        # The attempt ended without a replacement and its request is gone from Wanted.
+        steps["request"].update(summary="No longer on Wanted",
+                                detail=steps["request"]["detail"] + " The request is no longer on Wanted.")
+        for row in steps.values():
+            if row["status"] == "active":
+                row.update(status="pending", summary="")
+        if outcome is not None and outcome["status"] == "failed":
+            outcome["hint"] = " ".join((_HINTS.get(outcome["stage"], "").replace(_ON_WANTED, "")
+                                        + " Select Repair With This Release to try again.").split())
     current = next((s for s in STAGES if steps[s]["status"] in ("failed", "warn", "active")), "")
     return {"stages": [steps[s] for s in STAGES], "current": current, "outcome": outcome}
