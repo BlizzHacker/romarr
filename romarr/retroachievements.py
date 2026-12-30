@@ -14,10 +14,12 @@ from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit
 import zipfile
 
+from . import chd_reader
+
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
            "genesis-slash-megadrive": 1}
-FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue"}, "gba": {".gba"}, "nes": {".nes"},
+FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "gba": {".gba"}, "nes": {".nes"},
            "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
            # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
            "genesis-slash-megadrive": {".md", ".gen", ".bin"}}
@@ -140,6 +142,40 @@ class _Disc:
             start, size = found
         return (start, size) if start else None
 
+def _chd_disc(stream):
+    """The first track of a CD CHD, as an ISO9660 disc."""
+    chd = chd_reader.ChdCd(stream)
+    track = chd.tracks[0]
+    offset = chd_reader.DATA_OFFSET.get(track["type"].upper())
+    if offset is None:
+        raise ValueError("Unsupported first track")
+    return _Disc(chd_reader.TrackStream(chd, track), 0, ((chd_reader.SECTOR, offset),))
+
+def _boot_hash(disc):
+    """RetroAchievements' PlayStation hash: the boot executable's name, then its bytes."""
+    digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
+    cnf = disc.find(b"SYSTEM.CNF")
+    boot = (re.search(rb"^BOOT[ \t]*=[ \t]*(?:cdrom:)?\\*([^;\s]+)",
+                      disc.sector(cnf[0])[:2047].split(b"\0", 1)[0], re.M) if cnf else None)
+    name = boot[1][:63] if boot else b"PSX.EXE"
+    file = disc.find(name)
+    if file is None and name != b"PSX.EXE":
+        name = b"PSX.EXE"
+        file = disc.find(name)
+    if file is None:
+        return None
+    sector, size = file
+    first = disc.sector(sector)
+    if first.startswith(b"PS-X EXE"):
+        size = 2048 + int.from_bytes(first[28:32], "little")
+    if not size:
+        return None
+    size = min(size, LIMIT)
+    digest.update(name)
+    for i in range((size + 2047) // 2048):
+        digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
+    return digest.hexdigest()
+
 def _copier_header(size):
     """SNES copier headers are 512 bytes beyond a multiple of 8 KiB."""
     return 512 if size % 0x2000 == 512 else 0
@@ -261,30 +297,12 @@ def rom_hash(path, platform, root):
                     left -= len(data)
             return digest.hexdigest()
 
+        if path.suffix.lower() == ".chd":
+            with path.open("rb") as stream:
+                return _boot_hash(_chd_disc(stream))
         image, track, layouts = _track(path, root)
         with image.open("rb") as stream:
-            disc = _Disc(stream, track, layouts)
-            cnf = disc.find(b"SYSTEM.CNF")
-            boot = (re.search(rb"^BOOT[ \t]*=[ \t]*(?:cdrom:)?\\*([^;\s]+)",
-                              disc.sector(cnf[0])[:2047].split(b"\0", 1)[0], re.M) if cnf else None)
-            name = boot[1][:63] if boot else b"PSX.EXE"
-            file = disc.find(name)
-            if file is None and name != b"PSX.EXE":
-                name = b"PSX.EXE"
-                file = disc.find(name)
-            if file is None:
-                return None
-            sector, size = file
-            first = disc.sector(sector)
-            if first.startswith(b"PS-X EXE"):
-                size = 2048 + int.from_bytes(first[28:32], "little")
-            if not size:
-                return None
-            size = min(size, LIMIT)
-            digest.update(name)
-            for i in range((size + 2047) // 2048):
-                digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
-            return digest.hexdigest()
+            return _boot_hash(_Disc(stream, track, layouts))
     except (OSError, ValueError, RuntimeError):
         return None
 
