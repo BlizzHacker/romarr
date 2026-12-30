@@ -70,6 +70,18 @@ def test_bundletool_downloads_allow_only_https(name):
     assert "--proto '=https' --proto-redir '=https'" in commands[0]
 
 
+def test_android_bundle_uses_the_validated_version_for_build_and_manifest():
+    """The validated version includes prerelease suffixes that Gradle defaults may omit."""
+    steps = re.split(r"^      - ", jobs()["android-build"], flags=re.M)
+    build = next(step for step in steps if "./scripts/build-android.sh bundleRelease" in step)
+    verify = next(step for step in steps if "bundle versionName is not" in step)
+    version = "${{ needs.validate.outputs.version }}"
+    assert f"env:\n          ROMARR_ANDROID_VERSION: {version}" in build
+    assert f"VERSION: {version}" in verify
+    assert '[ "$(dump /manifest/@android:versionName)" = "$VERSION" ]' in verify
+    assert "ROMARR_ANDROID_SIGNING" not in build
+
+
 def test_the_workflow_is_read_only_by_default():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert re.search(r"^permissions:\n  contents: read\n", text, flags=re.M)
@@ -80,6 +92,7 @@ def test_the_workflow_is_read_only_by_default():
 def test_publishing_jobs_wait_for_the_release_environment_and_never_run_for_pull_requests(name):
     job = jobs()[name]
     assert re.search(r"^    environment: release$", job, flags=re.M)
+    assert "github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'" in job
     assert "github.event_name != 'pull_request'" in job
     assert "require_secrets.sh" in job and "steps.cfg.outputs.configured == 'true'" in job
 
@@ -87,7 +100,8 @@ def test_publishing_jobs_wait_for_the_release_environment_and_never_run_for_pull
 @pytest.mark.parametrize("name", ["packaging-pr", "render-packaging"])
 def test_rehearsal_uses_matching_packaging_checkout(name):
     job = jobs()[name]
-    match = ("ref: ${{ needs.validate.outputs.dry_run == 'true' && github.sha || "
+    match = ("ref: ${{ needs.validate.outputs.source_rehearsal == 'true' && github.event.pull_request.head.sha || "
+             "needs.validate.outputs.dry_run == 'true' && github.sha || "
              "github.event.repository.default_branch }}\n          path: main")
     assert match in job
     if name == "packaging-pr":
@@ -166,6 +180,18 @@ def run(script, *args, tmp_path, check=True, **env):
                           capture_output=True, text=True, check=check)
 
 
+def run_validate_block(tmp_path, marker, **env):
+    """Execute a checked-in validation block with isolated fixture inputs."""
+    block = next(block for block in run_blocks(jobs()["validate"]) if marker in block)
+    script = textwrap.dedent(block.split("\n", 1)[1])
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=15,
+                          env=env_for(tmp_path, **env))
+
+
+def run_release_selection(tmp_path, **env):
+    return run_validate_block(tmp_path, 'case "$EVENT_NAME"', **env)
+
+
 @pytest.mark.parametrize(
     ("latest", "listing", "outputs", "message"),
     [
@@ -209,13 +235,8 @@ def test_pr_release_lookup_skips_only_when_no_stable_release_is_confirmed(tmp_pa
         encoding="utf-8",
     )
     gh.chmod(0o755)
-    block = next(block for block in run_blocks(jobs()["validate"]) if 'case "$EVENT_NAME"' in block)
-    script = textwrap.dedent(block.split("\n", 1)[1])
-    done = subprocess.run(
-        [BASH, "-c", script], capture_output=True, text=True,
-        env=env_for(tmp_path, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                    EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/romarr", LATEST=latest, LISTING=listing),
-    )
+    done = run_release_selection(tmp_path, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/romarr", LATEST=latest, LISTING=listing)
     out = tmp_path / "out"
     if outputs is None:
         assert done.returncode != 0
@@ -236,13 +257,8 @@ def test_pr_release_lookup_skips_only_when_no_stable_release_is_confirmed(tmp_pa
 )
 @needs_bash
 def test_explicit_release_runs_do_not_use_the_pr_skip(tmp_path, event, release_tag, input_tag, input_dry_run, expected):
-    block = next(block for block in run_blocks(jobs()["validate"]) if 'case "$EVENT_NAME"' in block)
-    script = textwrap.dedent(block.split("\n", 1)[1])
-    done = subprocess.run(
-        [BASH, "-c", script], capture_output=True, text=True,
-        env=env_for(tmp_path, PATH="", EVENT_NAME=event, RELEASE_TAG=release_tag,
-                    INPUT_TAG=input_tag, INPUT_DRY_RUN=input_dry_run),
-    )
+    done = run_release_selection(tmp_path, PATH="", EVENT_NAME=event, RELEASE_TAG=release_tag,
+                    INPUT_TAG=input_tag, INPUT_DRY_RUN=input_dry_run)
     if expected is None:
         assert done.returncode != 0
         assert not (tmp_path / "out").exists()
@@ -732,3 +748,140 @@ def test_a_failed_draft_lookup_is_not_healthy(tmp_path, fake_msstore):
     done = run("store_health.sh", tmp_path=tmp_path, check=False, MSSTORE_SUBMISSION=COMMITTED, **fake_msstore)
     assert done.returncode != 0 and "open drafts were not checked" in done.stderr
     assert "Error while retrieving submission." in done.stderr
+
+
+def test_fork_source_path_cannot_publish():
+    """Fork source rehearsals use candidate source, official release facts and no secrets."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    validate = jobs()["validate"]
+    assert "CI_EVIDENCE_BASE:" in validate
+    assert "CI_EVIDENCE_HEAD:" in validate
+    assert "release_cli.py source-tag --root pipeline" in validate
+    assert 'repos/BlizzHacker/romarr/releases/tags/$tag' in validate
+    assert "repository: ${{ steps.source.outcome == 'success' && 'BlizzHacker/romarr' || github.repository }}" in validate
+    assert "needs.validate.outputs.source_rehearsal == 'true' && github.event.pull_request.head.sha" in jobs()["android-build"]
+    assert "Rehearse unpublished source packaging" in validate
+    assert "github.repository_id == '1314859463'" in jobs()["alert"]
+    assert "github.repository_id == '1314859463'" in jobs()["packaging-pr"]
+    assert "pull_request_target" not in workflow
+
+
+def test_docker_production_steps_are_official_only():
+    """Both builds remain unconditional after the test job; every publish step is gated."""
+    workflow = (ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+    guard = "github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'"
+    publish_guard = guard + " && github.event_name != 'pull_request'"
+    digest_guard = ("always() && steps.push.outcome == 'success' && github.event_name == 'push' && "
+                    "github.ref == 'refs/heads/main' && " + guard)
+    for name, condition in (
+        ("Log in to GHCR", publish_guard),
+        ("Install cosign", publish_guard),
+        ("Sign the image and check the signature", publish_guard),
+        ("Attest build provenance", publish_guard),
+        ("Record the published digest for the Trivy scan", digest_guard),
+        ("Upload the published digest", digest_guard),
+    ):
+        steps = workflow.split("- name: " + name)[1:]
+        assert len(steps) == 2
+        assert all(step.splitlines()[1].strip() == "if: " + condition for step in steps)
+    assert workflow.count("push: ${{ " + guard + " && github.event_name != 'pull_request' }}") == 2
+    assert "pull_request_target" not in workflow
+
+
+@pytest.mark.parametrize(("response", "ok", "message"), [
+    ("denied", False, "Could not read docker.yml runs"),
+    ("empty", True, "No docker.yml run found"),
+    ("other_tag", True, "No docker.yml run found"),
+    ("passed", True, "docker.yml passed on v2.0.0"),
+    ("failed", False, "docker.yml ended 'failure'"),
+    ("malformed", False, "parse error"),
+    ("missing_array", False, "Expected one workflow_runs array"),
+    ("wrong_type", False, "Expected one workflow_runs array"),
+    ("multiple", False, "Expected one workflow_runs array"),
+    ("blank", False, "Expected one workflow_runs array"),
+    ("whitespace", False, "Expected one workflow_runs array"),
+])
+@needs_bash
+def test_docker_lookup_dry_run_only_skips_confirmed_absence(tmp_path, response, ok, message):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text("""#!/usr/bin/env bash
+[[ "$*" == "-C tagged rev-parse HEAD" ]] || exit 71
+echo test-sha
+""", encoding="utf-8")
+    git.chmod(0o755)
+    gh = bin_dir / "gh"
+    gh.write_text("""#!/usr/bin/env bash
+[[ "$1" == api && "$2" == 'repos/BlizzHacker/romarr/actions/workflows/docker.yml/runs?head_sha=test-sha&event=push&per_page=30' ]] || exit 71
+case "$RESPONSE" in
+  denied) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+  empty) echo '{"workflow_runs":[]}' ;;
+  other_tag) echo '{"workflow_runs":[{"head_branch":"v1.0.0"}]}' ;;
+  passed) echo '{"workflow_runs":[{"head_branch":"v2.0.0","status":"completed","conclusion":"success"}]}' ;;
+  failed) echo '{"workflow_runs":[{"head_branch":"v2.0.0","status":"completed","conclusion":"failure"}]}' ;;
+  malformed) echo 'invalid JSON' ;;
+  missing_array) echo '{}' ;;
+  wrong_type) echo '{"workflow_runs":{}}' ;;
+  multiple) echo '{"workflow_runs":[]} {"workflow_runs":[]}' ;;
+  blank) exit 0 ;;
+  whitespace) echo '   ' ;;
+  *) exit 70 ;;
+esac
+""", encoding="utf-8")
+    gh.chmod(0o755)
+    done = run_validate_block(tmp_path, "actions/workflows/docker.yml/runs?",
+                              PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                              RELEASE_REPO="BlizzHacker/romarr", TAG="v2.0.0", DRY_RUN="true", RESPONSE=response)
+    assert (done.returncode == 0) == ok, done.stdout + done.stderr
+    if message:
+        assert message in done.stdout + done.stderr
+    if not ok:
+        assert "No docker.yml run found" not in done.stdout
+
+
+@pytest.mark.parametrize(("response", "listing", "ok", "no_release"), [
+    ("found", "unused", True, False),
+    ("wrong", "unused", False, False),
+    ("missing", "empty", True, True),
+    ("missing", "exists", False, False),
+    ("missing", "denied", False, False),
+    ("denied", "unused", False, False),
+    ("unavailable", "unused", False, False),
+])
+@needs_bash
+def test_fork_source_release_uses_only_the_matching_official_release(tmp_path, response, listing, ok, no_release):
+    """A fork's stale or fabricated release cannot supply packaging inputs."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(r"""#!/usr/bin/env bash
+case "$2" in
+  repos/BlizzHacker/romarr/releases/tags/v2.0.0)
+    case "$RESPONSE" in
+      found) echo v2.0.0 ;;
+      wrong) echo v1.0.0 ;;
+      missing) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      denied) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+      unavailable) echo 'gh: Server error (HTTP 500)' >&2; exit 1 ;;
+    esac ;;
+  repos/BlizzHacker/romarr/releases\?*)
+    case "$LISTING" in
+      empty) echo '[[{"tag_name":"v1.0.0","draft":false}]]' ;;
+      exists) echo '[[{"tag_name":"v2.0.0","draft":false}]]' ;;
+      denied) exit 1 ;;
+      *) exit 70 ;;
+    esac ;;
+  *) exit 71 ;;
+esac
+""", encoding="utf-8")
+    gh.chmod(0o755)
+    done = run_release_selection(tmp_path, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/renamed-romarr",
+                    SOURCE_TAG="v2.0.0", RESPONSE=response, LISTING=listing)
+    assert (done.returncode == 0) is ok, done.stderr
+    if ok:
+        outputs = (tmp_path / "out").read_text()
+        assert outputs == "tag=v2.0.0\ndry_run=true\n" + ("no_release=true\n" if no_release else "")
+    else:
+        assert not (tmp_path / "out").exists()
