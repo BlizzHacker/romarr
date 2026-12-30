@@ -280,3 +280,46 @@ def test_a_member_named_like_a_password_problem_is_still_damage(tmp_path):
     with pytest.raises(__import__("subprocess").CalledProcessError) as caught:
         _BsdtarSource(tmp_path / "Game.7z", str(wrong)).copy("Game.sfc", tmp_path / "out.bin")
     assert not archive_damaged(caught.value), "a real password message is still not damage"
+
+
+def _crc_corrupt_zip(path):
+    """A zip whose listing is whole but whose member's bytes no longer match its CRC."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("Star Ocean (Japan).sfc", ROM)
+    data = bytearray(buffer.getvalue())
+    data[data.index(ROM[:64]) + 100] ^= 0xFF
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_damage_found_by_the_duplicate_check_is_still_damage(tmp_path):
+    """Scheduled imports pass the hash index, which reads the member before the copy does."""
+    from romarr.hashes import HashIndex
+    from romarr.library import import_rom as import_download
+    from romarr.platforms import resolve
+    lib = tmp_path / "roms"
+    (lib / "snes").mkdir(parents=True)
+    index = HashIndex(tmp_path / "hashes.json")
+    index.add("0" * 40, "Something Else (USA).sfc", "snes")
+    assert len(index)
+    for hash_index in (None, index):
+        out = import_download(_crc_corrupt_zip(tmp_path / "Star Ocean (Japan).zip"), resolve("snes"), lib,
+                              hash_index=hash_index, duplicate_roots=(lib,))
+        assert out and not any(o.ok for o in out) and all(o.damaged for o in out), (hash_index, out)
+    assert "duplicate check failed" in out[0].reason
+
+
+def test_damage_found_while_verifying_is_still_damage(tmp_path, monkeypatch):
+    from romarr import library
+    from romarr.platforms import resolve
+    lib = tmp_path / "roms"
+    (lib / "snes").mkdir(parents=True)
+
+    def broken(*args, **kwargs):
+        raise EOFError("Compressed file ended before the end-of-stream marker was reached")
+
+    monkeypatch.setattr(library, "verify_set", broken)
+    out = library.import_rom(_crc_corrupt_zip(tmp_path / "Star Ocean (Japan).zip"), resolve("snes"), lib)
+    assert out and not any(o.ok for o in out) and all(o.damaged for o in out), out
+    assert "verification failed" in out[0].reason
