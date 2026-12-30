@@ -304,3 +304,297 @@ def bases_for(case: Case, digest: str) -> tuple[Candidate, ...]:
     """The clean releases the case's candidate with this hash may be built from."""
     candidate = next((c for c in case.candidates if c.hash == digest), None)
     return patch_bases(case, candidate) if candidate is not None else ()
+
+
+
+#: The steps of a repair, in order, as the repairs page shows them.
+STAGES = ("request", "find", "download", "verify", "replace")
+_LABELS = {"request": "Request", "find": "Find", "download": "Download",
+           "verify": "Verify", "replace": "Replace"}
+#: What each step does, shown with it before it has happened.
+_PURPOSE = {
+    "request": "Choose a release and select Repair With This Release.",
+    "find": "ROMarr searches your indexers and sources for the release, "
+            "or for the clean base a patched release is built from.",
+    "download": "The download client fetches what the search found.",
+    "verify": "The file must have the release's exact RetroAchievements hash, "
+              "or it is refused.",
+    "replace": "The verified file goes into the library, the old file is deleted, "
+               "and the library is rescanned.",
+}
+_PATCH_PURPOSE = ("The clean base is patched with the patch RetroAchievements lists, and the "
+                  "output must have the release's exact hash, or it is refused.")
+#: A step behind the repair that recorded nothing of its own.
+_PASSED = {"request": ("Approved", "Approved on the repairs page."),
+           "find": ("Found", "The search found a release."),
+           "download": ("Downloaded", "The download finished."),
+           "verify": ("Checked", "The file had the release's exact hash."),
+           "replace": ("Replaced", "The old file was replaced.")}
+#: A step's status: not reached, running, finished, stopped, needing a look
+#: (a retry under way, or a choice to make), or not needed on this route.
+STATUSES = ("pending", "active", "done", "failed", "warn", "skipped")
+
+# Which step a failure belongs to, read from its History text. The first
+# group with a matching phrase wins; the step after the last finished one
+# takes anything unrecognised.
+_FAILURE_STEPS = (
+    ("replace", ("was not retired", "old file was kept", "could not be retired", "could not delete")),
+    ("verify", ("retroachievements", "patch", "already in the library", "clean base",
+                "crc32", "criteria", "hash")),
+    ("find", ("no usable release", "nothing matched", "search")),
+    ("download", ("download", "could not preview import", "zip", "archive", "http",
+                  "stalled", "timed out")),
+)
+#: Failures ROMarr recovers from by itself: the download is fetched again.
+_RETRYING = ("fetching it again",)
+#: Failures that keep the download, for Queue's Retry once the cause is fixed.
+_KEPT = ("kept for a retry",)
+#: What to do next when a step stops, or needs a look.
+_ON_WANTED = "While the request is on Wanted, ROMarr searches again on its schedule."
+_HINTS = {
+    "find": "Show Releases lists what your sources return for this game. " + _ON_WANTED,
+    "download": "Activity → Queue shows the download and its client's error.",
+    "verify": "Only a file with the release's exact hash is filed. Another release, "
+              "or Show Releases, may find one that fits.",
+    "replace": "The new file is in the library and the old one was kept. "
+               "Activity → History has the details.",
+}
+_RETRY_HINT = "Nothing to do: ROMarr tries again by itself."
+_KEPT_HINT = ("The download is kept, but not imported again by itself: once the cause is fixed, "
+              "Activity → Queue → Retry imports it.")
+_FILE = re.compile(r"(/[^\n]+?\.[A-Za-z0-9]{2,4})(?=\s|;|$)")
+# History's wording, and the page's, for what happened at each step.
+_PLAIN = (
+    (re.compile(r"^replacement for (.+?); required RetroAchievements hashes: ([0-9a-f, ]+)", re.I),
+     lambda m: (f"Requested a replacement for {_basename(m[1])}. Only a file with the "
+                f"RetroAchievements hash {m[2].strip(' ,')} is accepted.")),
+    (re.compile(r"^no usable release among (\d+) result\(s\)(?:; (\d+) (?:is|are) on the blocklist)?", re.I),
+     lambda m: ("The search returned no results." if m[1] == "0" else
+                f"The search returned {m[1]} result(s), but none is a release this repair can use"
+                + (f"; {m[2]} of them on the blocklist." if m[2] else "."))),
+    (re.compile(r"already in the library \((.+)\)", re.I),
+     lambda m: ("The download is a copy of a file the library already has "
+                f"({_basename(m[1])}), so it was refused.")),
+    (re.compile(r"RetroAchievements hash ([0-9a-f]{32}) is not one this request requires", re.I),
+     lambda m: f"The file's RetroAchievements hash, {m[1]}, is not the release's, so it was refused."),
+    (re.compile(r"RetroAchievements hash ([0-9a-f]{32}) is not a supported release", re.I),
+     lambda m: f"The file's RetroAchievements hash, {m[1]}, is not one RetroAchievements supports, so it was refused."),
+    (re.compile(r"^the download arrived damaged \((.+?)\); fetching it again(?: \((.+?)\))?", re.I),
+     lambda m: (f"The download arrived damaged ({m[1]}). ROMarr is fetching it again"
+                + (f" ({m[2]})." if m[2] else "."))),
+    (re.compile(r"^could not preview import: (.+)", re.I),
+     lambda m: f"The download could not be opened: {m[1].rstrip('.')}."),
+    (re.compile(r"^(.+?) patched with (.+?) from ", re.I),
+     lambda m: (f"{m[1][0].upper() + m[1][1:]} was patched with {m[2]}, from RetroAchievements' "
+                "patch list. The output has the release's exact hash.")),
+    (re.compile(r"^removed RomM's entry for ", re.I),
+     lambda m: "RomM's entry for the old file was removed."),
+    (re.compile(r"^(/.+?) replaced by (/.+?)\.?$", re.I),
+     lambda m: f"Deleted {_basename(m[1])}. The library now has {_basename(m[2])}."),
+)
+
+
+def _sentence(text: str) -> str:
+    """History text as a sentence: no internal prefix, capitalised, with a full stop."""
+    text = text.strip()
+    prefix = "copy/extraction or publication failed: "
+    if text.lower().startswith(prefix):
+        text = text[len(prefix):].strip()
+    if not text:
+        return ""
+    text = text[0].upper() + text[1:]
+    return text if text[-1] in ".!?)" else text + "."
+
+
+def _plain(kind: str, detail: str) -> str:
+    """What a History event says, in the page's words."""
+    text = _sentence(detail)
+    for pattern, say in _PLAIN:
+        found = pattern.search(text)
+        if found:
+            return say(found)
+    if kind == "imported":
+        found = _FILE.search(detail)
+        return (f"Filed {_basename(found[1])}. Its RetroAchievements hash is the release's."
+                if found else "Filed the file. Its RetroAchievements hash is the release's.")
+    return text
+
+
+def _failure_step(detail: str, reached: str) -> str:
+    """The step a failure's text belongs to, or `reached` when the text says nothing known."""
+    low = detail.lower()
+    for step, phrases in _FAILURE_STEPS:
+        if any(p in low for p in phrases):
+            return step
+    return reached
+
+
+def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: bool = False) -> dict:
+    """A repair's steps and where it stopped, read from its case's History.
+
+    `events` are the case's History, newest first, as `ROMarr._repair_history`
+    gives them. Only the newest attempt counts: the events since the last
+    Wanted request, or all of them when none was recorded (a repair that
+    patched a file already in the library, or a staged import).
+
+    Each step has a status from STATUSES, a short `summary`, a plain `detail`,
+    and `raw`, the History text it came from. The result's `outcome` names
+    the step that stopped or needs a look, in plain words, with what to do
+    next; it is None while nothing is wrong. `current` is the step to show
+    first: the one that stopped, needs a look, or is running.
+    """
+    rows = [e for e in events if isinstance(e, Mapping)][::-1]
+    starts = [i for i, e in enumerate(rows) if e.get("kind") == "wanted"]
+    if starts:
+        rows = rows[starts[-1]:]
+    elif not any(e.get("kind") in ("patched", "replaced") for e in rows):
+        # No request and no repair: an ordinary download or import of this
+        # game (before compatibility was on, say) proves nothing about a repair.
+        rows = []
+    # Patch mode is the attempt's own; `patched` only labels a case nothing has been asked of.
+    patched = patched and not rows
+    steps = {s: {"id": s, "label": _LABELS[s], "status": "pending", "summary": "",
+                 "detail": _PURPOSE[s], "raw": "", "at": ""} for s in STAGES}
+    outcome: dict | None = None
+    blocked: list[str] = []
+    tidied: list[str] = []  # RomM's tidy-up, which History may record just before the replacement
+
+    def passed(step: str) -> None:
+        row = steps[step]
+        summary, detail = _PASSED[step]
+        if row["status"] == "warn":
+            # A retry that went through: keep what happened, say how it ended.
+            row.update(status="done", summary=f"{summary} after a retry",
+                       detail=f"{row['detail']} The retry went through.")
+        else:
+            row.update(status="done", summary=summary, detail=detail)
+
+    def mark(step: str, status: str, summary: str, detail: str, raw: str = "", at: object = "") -> None:
+        # Reaching a step means every step before it is behind the repair,
+        # apart from one this route never needed.
+        for earlier in STAGES[:STAGES.index(step)]:
+            if steps[earlier]["status"] in ("pending", "active", "warn"):
+                passed(earlier)
+        steps[step].update(status=status, summary=summary, detail=detail, raw=raw, at=str(at or ""))
+
+    def restart(after: str) -> None:
+        for later in STAGES[STAGES.index(after) + 1:]:
+            steps[later].update(status="pending", summary="", detail=_PURPOSE[later], raw="", at="")
+
+    def reached() -> str:
+        return next((s for s in STAGES if steps[s]["status"] not in ("done", "skipped")), STAGES[-1])
+
+    def skip_search() -> None:
+        for step in ("find", "download"):
+            if steps[step]["status"] == "pending":
+                steps[step].update(status="skipped", summary="Not needed",
+                                   detail="Not needed: this repair downloaded nothing.")
+
+    for e in rows:
+        kind = str(e.get("kind") or "")
+        detail = str(e.get("detail") or "")
+        release = str(e.get("release") or "")
+        at = e.get("at") or ""
+        if kind == "wanted":
+            patched = "patched from" in detail
+            outcome, blocked = None, []
+            restart("request")
+            mark("request", "done", "On Wanted", _plain(kind, detail) or "The replacement is on Wanted.",
+                 detail, at)
+            steps["find"].update(status="active", summary="Searching")
+        elif kind == "grabbed":
+            outcome, blocked = None, []
+            restart("find")
+            indexer = str(e.get("indexer") or "")
+            mark("find", "done", release or "Found a release",
+                 f"Found {release or 'a release'}" + (f" on {indexer}." if indexer else "."), "", at)
+            steps["download"].update(status="active", summary="Downloading")
+        elif kind == "failed":
+            step = _failure_step(detail, reached())
+            low = detail.lower()
+            status = "warn" if any(p in low for p in _RETRYING) else "failed"
+            text = _plain(kind, detail) or "This step failed, and History gives no reason."
+            restart(step)
+            mark(step, status, "Retrying" if status == "warn" else "Failed", text, detail, at)
+            blocked = []
+            hint = (_RETRY_HINT if status == "warn" else
+                    _KEPT_HINT if any(p in low for p in _KEPT) else _HINTS.get(step, ""))
+            outcome = {"stage": step, "status": status, "message": text, "hint": hint}
+        elif kind == "ignored":
+            if "blocklist" in detail.lower() and outcome is not None:
+                note = (f"{release} was blocklisted, so later searches skip it."
+                        if release else "The release was blocklisted, so later searches skip it.")
+                if note not in blocked:
+                    blocked.append(note)
+                    steps[outcome["stage"]]["detail"] += " " + note
+                    outcome["message"] += " " + note
+        elif kind == "patched":
+            # A file that patched and verified settles any failure before it (a retry went through).
+            patched, outcome, blocked = True, None, []
+            skip_search()
+            mark("verify", "done", "Patched", _plain(kind, detail), detail, at)
+            if steps["replace"]["status"] == "pending":
+                steps["replace"].update(status="active", summary="Replacing")
+        elif kind == "imported":
+            outcome, blocked = None, []
+            skip_search()
+            if steps["verify"]["status"] != "done":
+                mark("verify", "done", "Exact hash", _plain(kind, detail), detail, at)
+            if steps["replace"]["status"] == "pending":
+                steps["replace"].update(status="active", summary="Replacing")
+        elif kind == "replaced":
+            skip_search()
+            outcome = None
+            mark("replace", "done", "Old file removed",
+                 " ".join([_plain(kind, detail), *tidied]), detail, at)
+        elif kind == "cleaned":
+            if steps["replace"]["status"] == "done":
+                steps["replace"]["detail"] += " " + _plain(kind, detail)
+            else:
+                tidied.append(_plain(kind, detail))
+
+    if patched:
+        steps["verify"]["label"] = "Patch and Verify"
+        if steps["verify"]["detail"] == _PURPOSE["verify"]:
+            steps["verify"]["detail"] = _PATCH_PURPOSE
+    if state == "confirmed":
+        for step in STAGES:
+            if not rows:
+                # Repaired before History's window: nothing is known of the route.
+                steps[step].update(status="done", summary="Done",
+                                   detail="Done. History no longer has this repair's details.")
+            elif steps[step]["status"] not in ("done", "skipped"):
+                passed(step)
+        if not rows:
+            steps["replace"]["summary"] = "Repaired"
+        outcome = None
+    elif state == "both-present":
+        # Whatever an earlier attempt left, the supported copy settles it.
+        for step in STAGES[:-1]:
+            if steps[step]["status"] != "done":
+                steps[step].update(status="skipped", summary="Not needed",
+                                   detail="Not needed: the supported release is already in the library.")
+        text = ("A release RetroAchievements supports is already in this library, beside this file. "
+                "Remove the Unsupported Copy to finish.")
+        steps["replace"].update(status="warn", summary="Your choice", detail=text)
+        outcome = {"stage": "replace", "status": "warn", "message": text, "hint": ""}
+    elif state == "requested" and steps["request"]["status"] == "pending":
+        steps["request"].update(status="done", summary="On Wanted",
+                                detail="The replacement is on Wanted.")
+        steps["find"].update(status="active", summary="Waiting for a search")
+    elif state == "open" and not rows:
+        steps["request"]["summary"] = "Choose a release"
+    elif state == "open" and starts and steps["replace"]["status"] != "done":
+        # The attempt ended without a replacement and its request is gone from Wanted.
+        steps["request"].update(summary="No longer on Wanted",
+                                detail=steps["request"]["detail"] + " The request is no longer on Wanted.")
+        for row in steps.values():
+            if row["status"] == "active":
+                row.update(status="pending", summary="")
+        if outcome is not None and outcome["status"] == "failed":
+            outcome["hint"] = " ".join((_HINTS.get(outcome["stage"], "").replace(_ON_WANTED, "")
+                                        + " Select Repair With This Release to try again.").split())
+    # What needs a look now comes first; otherwise the first step stopped or running.
+    current = (outcome["stage"] if outcome is not None else
+               next((s for s in STAGES if steps[s]["status"] in ("failed", "warn", "active")), ""))
+    return {"stages": [steps[s] for s in STAGES], "current": current, "outcome": outcome}

@@ -53,6 +53,7 @@ import socket
 import ssl
 import stat
 import pathlib
+import contextlib
 import re
 import threading
 import subprocess
@@ -8582,11 +8583,23 @@ class ROMarr:
                        # The platform as ROMarr names it, for searching: a handoff
                        # may say `sfc` where ROMarr says `snes`. "" when unknown.
                        search_platform=known.slug if known is not None else "",
+                       platform_label=known.name if known is not None else case.platform,
                        also_at=also_at.get((case.platform, case.current_hash), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
                                                 requested=requested),
                        candidates=[self._repair_candidate(case, c, bases) for c in ranked],
-                       history=self._repair_history(recent, case, title))
+                       history=self._repair_history(recent, case, title),
+                       # A repaired case's own file is gone: its supported copy's cover stands in.
+                       cover=next(filter(None, (self._repair_cover(bases.get((case.platform, h)))
+                                                for h in (case.current_hash, *(c.hash for c in case.candidates)))),
+                                  ""))
+            # The steps read as far back as History goes, so the attempt's own
+            # Wanted request is found however many retries followed it. Patch
+            # mode comes from that request; the top release only labels a case
+            # nothing has been asked of yet.
+            row["progress"] = repairs.progress(
+                self._repair_history(recent, case, title, limit=None), state=row["state"],
+                patched=bool(ranked and ranked[0].get("patch_url")))
             out.append(row)
         return {"retroachievements": "available" if key else "disabled", "summary": summary,
                 "handoff": handoff, "cases": out}
@@ -8621,7 +8634,32 @@ class ROMarr:
             return False
         return True
 
+    @contextlib.contextmanager
+    def _case_action(self, key):
+        """Claim a repair case for one action (a repair, or removing its copy); False when taken."""
+        guard = self.__dict__.setdefault("_case_actions_lock", threading.Lock())
+        busy = self.__dict__.setdefault("_case_actions", set())
+        with guard:
+            free = key not in busy
+            if free:
+                busy.add(key)
+        try:
+            yield free
+        finally:
+            if free:
+                with guard:
+                    busy.discard(key)
+
     def repair_case(self, key, digest) -> tuple[int, dict]:
+        """`_repair_case`, never at the same time as another action on the same case."""
+        if not isinstance(key, str) or len(key) > 200:
+            return 400, {"ok": False, "error": "key and hash are required"}
+        with self._case_action(key) as free:
+            if not free:
+                return 409, {"ok": False, "error": "Another action on this case is already running."}
+            return self._repair_case(key, digest)
+
+    def _repair_case(self, key, digest) -> tuple[int, dict]:
         """Repair one case with one of its releases: the single action on the repairs page.
 
         An unpatched release is searched for. A patched one is built from its
@@ -8711,7 +8749,8 @@ class ROMarr:
             return dict(pick, bases=[], patch_base=None)  # the case's own file is the base
         bases = self._dat_bases_by_crc(slug, sources)
         if bases:
-            return dict(pick, bases=bases, patch_base=self._owned_base(slug, bases))
+            return dict(pick, bases=bases,
+                        patch_base=self._owned_base(slug, bases, sources, case["current_file"]))
         if unrecorded or self._unchecked_dat_bases(slug, pick.get("bases") or []):
             # A member that records no base (IPS), or a DAT entry with no CRC32 to
             # check against: the exact output hash still decides, as before.
@@ -8722,14 +8761,35 @@ class ROMarr:
             "neither your file nor a release in your loaded DATs, so ROMarr cannot build it. "
             "Nothing was downloaded. Another release of this case may be buildable.")}
 
-    def _owned_base(self, slug: str, bases: list[dict]) -> dict | None:
-        """The library file holding one of these bases, as a repair's `patch_base`, or None."""
+    def _owned_base(self, slug: str, bases: list[dict], sources: set, current_file: str) -> dict | None:
+        """The library file that is one of these bases, as a repair's `patch_base`, or None.
+
+        Only in the library the case's file is in, as repair targets are, and
+        only a file whose ROM is exactly what the patch records (size and
+        CRC32): a copy with another header has the same RetroAchievements hash
+        but not the bytes the patch needs. None leaves the base to download.
+        """
         wanted = {b["hash"] for b in bases}
+        try:
+            current = Path(current_file).resolve()
+        except OSError:
+            return None
+        roots = [r.resolve() for r in self._replacement_roots() if current.is_relative_to(r.resolve())]
+        if not roots:
+            return None
+        root = max(roots, key=lambda r: len(r.parts))
         for found in self._library_ra_files():
-            if found["platform"] == slug and found["hash"] in wanted:
-                row = found["row"]
-                return {"id": str(row.id), "library_id": str(row.library_id or ""),
-                        "source": str(row.source or "")}
+            if found["platform"] != slug or found["hash"] not in wanted:
+                continue
+            path = Path(found["path"])
+            if not path.resolve().is_relative_to(root):
+                continue
+            held = retroachievements.rom_bytes(path, slug, rom_patches.MAX_ROM)
+            if held is None or (len(held[1]), zlib.crc32(held[1]) & 0xffffffff) not in sources:
+                continue
+            row = found["row"]
+            return {"id": str(row.id), "library_id": str(row.library_id or ""),
+                    "source": str(row.source or "")}
         return None
 
     def _unchecked_dat_bases(self, slug: str, bases: list[dict]) -> bool:
@@ -8764,6 +8824,15 @@ class ROMarr:
         return found
 
     def remove_unsupported_copy(self, key) -> tuple[int, dict]:
+        """`_remove_unsupported_copy`, never at the same time as another action on the same case."""
+        if not isinstance(key, str) or len(key) > 200:
+            return 400, {"ok": False, "error": "key is required"}
+        with self._case_action(key) as free:
+            if not free:
+                return 409, {"ok": False, "error": "Another action on this case is already running."}
+            return self._remove_unsupported_copy(key)
+
+    def _remove_unsupported_copy(self, key) -> tuple[int, dict]:
         """Delete a case's unsupported file when a supported copy is already beside it.
 
         Only for a case that is both-present: a release RetroAchievements
@@ -8897,9 +8966,19 @@ class ROMarr:
                        f"{search.get('error') or 'nothing matched'}. It stays on Wanted and is searched again.")
         return 200, {**out, "action": action, "found": bool(search.get("ok")), "message": message}
 
+    def _repair_cover(self, game) -> str:
+        """The cover the library shows for a case's file, or "" when it has none yet."""
+        if game is None:
+            return ""
+        try:
+            return str(getattr(game, "cover", "") or self.folder_cover_url(game) or "")
+        except (OSError, ValueError, AttributeError):
+            return ""
+
     @staticmethod
-    def _repair_history(events: list[dict], case: "repairs.Case", title: str) -> list[dict]:
-        """A case's log: recent History naming its file, or its game by either title."""
+    def _repair_history(events: list[dict], case: "repairs.Case", title: str, *,
+                        limit: int | None = 5) -> list[dict]:
+        """A case's log: recent History naming its file, or its game by either title, newest first."""
         titles = {title_key(name) for name in (title, case.title, Path(case.current_name).stem) if name}
 
         def slug(name: str) -> str:
@@ -8909,7 +8988,13 @@ class ROMarr:
         wanted = slug(case.platform)
         found = [e for e in events if slug(e.get("platform", "")) == wanted
                  and (case.current_name in str(e.get("detail") or "") or title_key(e.get("game")) in titles)]
-        return [{k: e.get(k, "") for k in ("kind", "at", "release", "detail")} for e in found[:5]]
+        rows = []
+        for e in found[:limit]:
+            row = {k: e.get(k, "") for k in ("kind", "at", "release", "detail")}
+            if e.get("indexer"):
+                row["indexer"] = e["indexer"]
+            rows.append(row)
+        return rows
 
     def save_repairs_handoff(self, data) -> tuple[int, dict]:
         """Keep a RAChecker handoff for the repairs page, after checking it reads."""

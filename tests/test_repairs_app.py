@@ -123,6 +123,19 @@ def test_a_requested_replacement_shows_on_its_case(library):
     [alien] = svc.repair_cases()["cases"]
     assert alien["state"] == "requested"
     assert any(e["kind"] == "wanted" for e in alien["history"]), "the case log is the game's History"
+    steps = {s["id"]: s["status"] for s in alien["progress"]["stages"]}
+    assert steps["request"] == "done" and steps["find"] == "active", "the steps come from the same History"
+    assert alien["platform_label"] == "Super Nintendo"
+    assert alien["cover"] == "", "no cover is known for a fixture file, and the page never waits on one"
+
+
+def test_a_case_shows_the_cover_its_file_has_in_the_library(library):
+    svc, root, rev1, base, old_ct = library
+    svc.folder_cover_url = lambda game: "/api/v1/library/cover?key=k&v=1"
+    [alien] = svc.repair_cases()["cases"]
+    assert alien["cover"] == "/api/v1/library/cover?key=k&v=1"
+    assert alien["progress"]["current"] == "" and alien["state"] == "open"
+
 
 
 def test_without_a_key_only_the_handoff_gives_cases(library):
@@ -183,6 +196,11 @@ def test_a_confirmed_case_keeps_its_log(library):
     ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
     assert ct["state"] == "confirmed" and ct["current_file"] == ""
     assert [e["kind"] for e in ct["history"]][:1] == ["replaced"], "History recorded under the base's name still shows"
+    assert [s["status"] for s in ct["progress"]["stages"]] == ["done", "skipped", "skipped", "done", "done"]
+    # The old file is gone, so the supported copy's cover stands in.
+    svc.folder_cover_url = lambda game: "/cover/" + game.file_name if "[English]" in game.file_name else ""
+    ct = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374)
+    assert ct["cover"] == "/cover/Clock Tower (Japan) [English].sfc"
 
 
 def test_the_page_offers_actions_whenever_the_old_file_is_present():
@@ -343,3 +361,36 @@ def test_the_copy_to_keep_may_be_one_the_criteria_hide(both_present, monkeypatch
     assert case["candidates"] == [] and case["state"] == "both-present"
     code, out = svc.remove_unsupported_copy(case["key"])
     assert code == 200 and not rev1.exists() and usa.exists(), out
+
+
+def test_one_action_at_a_time_on_a_case(both_present):
+    svc, root, rev1, usa, case = both_present
+    with svc._case_action(case["key"]) as free:
+        assert free
+        code, out = svc.remove_unsupported_copy(case["key"])
+        assert code == 409 and "already running" in out["error"] and rev1.exists()
+        code, out = svc.repair_case(case["key"], md5(USA))
+        assert code == 409 and "already running" in out["error"]
+    code, out = svc.remove_unsupported_copy(case["key"])
+    assert code == 200 and not rev1.exists(), "free again afterwards"
+
+
+
+def test_a_malformed_key_is_refused_before_any_action_is_claimed(library):
+    svc, *_ = library
+    for key in (["snes:x"], {"a": 1}, 7):
+        assert svc.repair_case(key, "0" * 32)[0] == 400
+        assert svc.remove_unsupported_copy(key)[0] == 400
+
+
+def test_the_steps_read_the_whole_attempt_not_only_the_log(library):
+    svc, root, rev1, base, old_ct = library
+    from romarr.store import Event
+    code, _ = svc.request_replacement("Alien 3", "snes", str(rev1), [md5(USA)])
+    assert code == 200
+    for _ in range(25):
+        svc.store.record(Event(kind="failed", game="Alien 3", platform="snes",
+                               detail="no usable release among 0 result(s)"))
+    [alien] = svc.repair_cases()["cases"]
+    assert len(alien["history"]) == 5, "the log stays short"
+    assert alien["progress"]["stages"][0]["summary"] == "On Wanted", "the request is still found"

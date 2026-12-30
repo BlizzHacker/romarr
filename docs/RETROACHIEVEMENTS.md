@@ -168,10 +168,31 @@ A case is **Open**, **Requested** (a replacement is on Wanted), **A supported
 copy is already in the library** (beside the old file, perhaps in another
 language), **Confirmed** (the old file is gone and a supported copy is in), or
 **Not in this library**. Every state with the old file present offers the
-actions. Its History shows below it. Repairs act only on the library each platform's
+actions. The page shows a case's state as **Open**, **In Progress**, **Needs
+Attention**, **Retrying**, **Supported Copy Present**, or **Repaired**, beside
+the cover the library has for the file. Chips above the list filter it by
+those statuses, with a count on each that follows the repairs as they move;
+the choice is kept while ROMarr stays open. Repairs act only on the library each platform's
 imports go to, and a case's state is judged there. When the same file is also
 in another library, that copy is listed on the case but never repaired, even
 after the target library's copy is gone.
+
+**The steps.** Each case ends with the five steps of a repair: **Request**,
+**Find**, **Download**, **Verify** (**Patch and Verify** for a patched
+release), and **Replace**. Each is coloured by its status: green when done,
+blue while running, red where the repair stopped, amber when it needs a look
+(a retry under way, or a supported copy beside the file), dashed when the
+route did not need it (patching a file already in the library downloads
+nothing). Selecting a step shows what happened, in plain words, when it
+happened, what to do next if it stopped, and the History text it came from.
+The step that stopped or is running is selected when the page opens. The steps
+are read from the case's History (`progress` on each case from
+`GET /api/v1/repairs`), from the newest Wanted request on: a failure belongs to
+the step its text names (no usable release to Find, a damaged download to
+Download, a wrong hash or a patch that does not fit to Verify, an old file
+kept to Replace), and a later download starts the steps after Find again. A
+request the server refuses, which History never sees, shows on the Request
+step. The rest of the case's History is under **History**.
 
 **Repair With This Release** approves the replacement with the selected
 release, and picks the route itself (`POST /api/v1/repairs/repair` with the

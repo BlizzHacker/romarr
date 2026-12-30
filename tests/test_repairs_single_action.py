@@ -501,3 +501,19 @@ def test_a_base_retroachievements_lists_is_patched_in_place_without_a_dat(librar
     assert english["bases_from"] == "listed" and english["patch_base"], english
     code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
     assert code == 200 and out["action"] == "patch", out
+
+
+def test_an_owned_base_counts_only_in_the_cases_library_and_by_its_bytes(library, tmp_path):
+    import zlib
+    svc, root, rev1, base, old_ct = library
+    sources = {(len(SNES_BASE), zlib.crc32(SNES_BASE))}
+    bases = [{"name": "Clock Tower (Japan)", "hash": md5(SNES_BASE)}]
+    found = svc._owned_base("snes", bases, sources, str(old_ct))
+    assert found and found["library_id"] == "folder1", "the clean base beside the case's file"
+    elsewhere = tmp_path / "elsewhere" / "Clock Tower (Japan) (Translated).sfc"
+    elsewhere.parent.mkdir()
+    elsewhere.write_bytes(b"\x05" * 8192)
+    assert svc._owned_base("snes", bases, sources, str(elsewhere)) is None, "not for a file in another library"
+    base.write_bytes(b"\x00" * 512 + SNES_BASE)  # a copier header: same RetroAchievements hash, other bytes
+    svc.__dict__.pop("_ra_hash_cache", None)
+    assert svc._owned_base("snes", bases, sources, str(old_ct)) is None, "the patch needs the exact bytes"

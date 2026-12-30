@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from romarr import ui
+from romarr import repairs, ui
 
 CASE = {
     "key": "snes:case", "title": "Final Fantasy Tactics Advance", "platform": "gba", "search_platform": "gba",
@@ -28,8 +28,11 @@ def _serve(page, *, enabled=True, cases=(CASE,), config=None, posts=None):
         if path == "/api/platforms":
             return route.fulfill(json=[])
         if path == "/api/v1/repairs":
+            # Each case's steps, as the server reads them from its History.
+            shown = [{**c, "progress": c.get("progress") or repairs.progress(c.get("history", []), state=c["state"])}
+                     for c in state["cases"]]
             body = ({"enabled": False, "cases": []} if not enabled else
-                    {"enabled": True, "cases": state["cases"], "retroachievements": "available",
+                    {"enabled": True, "cases": shown, "retroachievements": "available",
                      "summary": {"files": 1}, "handoff": {}, "library_reading": state.get("reading", False)})
             return route.fulfill(json=body)
         if path == "/api/v1/repairs/repair" and request.method == "POST":
@@ -59,11 +62,17 @@ def test_repairs_page_fits_and_keeps_its_actions(managed_chromium, width, height
     page.goto("http://romarr.test/#repairs")
     card = page.locator(".repair-case")
     pw.expect(card).to_have_count(1)
+    card.get_by_text("Import a Staged File Instead", exact=True).click()
     for name in ("Repair With This Release", "Import the Staged File"):
         button = card.get_by_role("button", name=name, exact=True)
         pw.expect(button).to_be_visible()
         box = button.bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (name, width, box)
+    steps = card.locator(".repair-step button")
+    pw.expect(steps).to_have_count(5)
+    for i in range(5):
+        box = steps.nth(i).bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (i, width, box)
     overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert overflow <= 1, f"the page scrolls sideways by {overflow}px at {width}px"
 
@@ -77,10 +86,11 @@ def test_a_repair_finishes_without_a_reload(managed_chromium):
     page.goto("http://romarr.test/#repairs")
     card = page.locator(".repair-case")
     card.get_by_role("button", name="Repair With This Release", exact=True).click()
-    pw.expect(card.locator(".repair-result")).to_have_text("Searching for the release.")
+    pw.expect(card.locator(".repair-step.is-active")).to_contain_text("Find")
     assert posts == [{"key": "snes:case", "hash": "fedcba9876543210fedcba9876543210"}]
     page.clock.run_for(8_500)
-    pw.expect(card.locator(".repair-status")).to_contain_text("Requested; searching for the release")
+    pw.expect(card.locator(".repair-status")).to_contain_text("Find")
+    pw.expect(card.locator(".repair-state")).to_have_text("In Progress")
     state["cases"] = []  # the replacement landed: the case is gone from the list
     page.clock.run_for(8_500)
     pw.expect(card.locator(".repair-status")).to_contain_text("Repaired.")
@@ -97,7 +107,7 @@ def test_a_case_missing_from_an_incomplete_answer_is_not_called_repaired(managed
     page.goto("http://romarr.test/#repairs")
     card = page.locator(".repair-case")
     card.get_by_role("button", name="Repair With This Release", exact=True).click()
-    pw.expect(card.locator(".repair-result")).to_have_text("Searching for the release.")
+    pw.expect(card.locator(".repair-step.is-active")).to_contain_text("Find")
     state["cases"], state["reading"] = [], True  # the library is being read again
     page.clock.run_for(8_500)
     page.clock.run_for(8_500)
@@ -115,7 +125,7 @@ def test_returning_to_repairs_keeps_watching_a_running_repair(managed_chromium):
     page.clock.install()
     page.goto("http://romarr.test/#repairs")
     page.locator(".repair-case").get_by_role("button", name="Repair With This Release", exact=True).click()
-    pw.expect(page.locator(".repair-result")).to_have_text("Searching for the release.")
+    pw.expect(page.locator(".repair-step.is-active")).to_contain_text("Find")
     page.evaluate("location.hash='#calendar'")
     page.clock.run_for(1_000)
     page.evaluate("location.hash='#repairs'")
@@ -324,7 +334,7 @@ def test_a_both_present_case_offers_to_remove_only_its_own_file(managed_chromium
     page.goto("http://romarr.test/#repairs")
     card = page.locator(".repair-case")
     card.get_by_role("button", name="Remove the Unsupported Copy", exact=True).click()
-    pw.expect(card.locator(".repair-result")).to_have_text("Removed.")
+    pw.expect(card.locator(".repair-status")).to_contain_text("Removed.")
     assert asked and CASE["current_name"] in asked[0], asked
     assert posted and '"key":"snes:case"' in posted[0][1].replace(" ", ""), posted
 
@@ -347,4 +357,190 @@ def test_remove_is_offered_when_the_criteria_hide_every_release(managed_chromium
     page.goto("http://romarr.test/#repairs")
     card = page.locator(".repair-case")
     card.get_by_role("button", name="Remove the Unsupported Copy", exact=True).click()
-    pw.expect(card.locator(".repair-result")).to_have_text("Removed.")
+    pw.expect(card.locator(".repair-status")).to_contain_text("Removed.")
+
+
+def test_a_case_that_becomes_both_present_gains_the_remove_button(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page, cases=({**CASE, "state": "requested"},))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.get_by_role("button", name="Remove the Unsupported Copy", exact=True)).to_have_count(0)
+    state["cases"] = [{**CASE, "state": "both-present"}]
+    page.clock.run_for(8_500)
+    pw.expect(card.get_by_role("button", name="Remove the Unsupported Copy", exact=True)).to_have_count(1)
+
+
+# -- the steps ------------------------------------------------------------------
+
+FAILED_SEARCH = [  # newest first, as History lists them
+    {"kind": "failed", "at": "2026-12-29T16:48:25Z", "release": "",
+     "detail": "no usable release among 1 result(s); 1 is on the blocklist"},
+    {"kind": "wanted", "at": "2026-12-29T16:42:32Z", "release": "",
+     "detail": "replacement for /romm/library/roms/gba/x.gba; required RetroAchievements hashes: "
+               "fedcba9876543210fedcba9876543210"},
+]
+
+
+def test_a_stopped_repair_opens_on_the_step_that_stopped_with_what_to_do(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "state": "requested", "history": FAILED_SEARCH},))
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+    find = card.locator(".repair-step.is-failed button")
+    pw.expect(find).to_contain_text("Find")
+    pw.expect(find).to_have_attribute("aria-pressed", "true")
+    status = card.locator(".repair-status")
+    pw.expect(status).to_contain_text("none is a release this repair can use")
+    pw.expect(status).to_contain_text("Show Releases lists what your sources return")
+    # Another step opens its own text; selecting it again closes it.
+    request = card.locator('[data-step="request"]')
+    request.click()
+    pw.expect(request).to_have_attribute("aria-pressed", "true")
+    pw.expect(status).to_contain_text("Requested a replacement for x.gba")
+    request.click()
+    pw.expect(status).to_have_text("")
+    assert page.evaluate("document.activeElement.dataset.step") == "request", "focus stays on the step"
+
+
+def test_a_refused_repair_shows_on_the_request_step(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page)
+    page.route("**/api/v1/repairs/repair", lambda route: route.fulfill(status=409, json={
+        "ok": False, "error": "RetroAchievements' patch is made for another ROM. Nothing was downloaded."}))
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(card.locator(".repair-step.is-failed")).to_contain_text("Request")
+    pw.expect(card.locator(".repair-status")).to_contain_text("made for another ROM")
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+
+
+def test_a_case_shows_its_cover_or_its_platform(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    _serve(page, cases=({**CASE, "cover": "/api/v1/library/cover?key=k"},
+                        {**CASE, "key": "gba:other", "cover": ""}))
+    page.goto("http://romarr.test/#repairs")
+    arts = page.locator(".repair-art")
+    pw.expect(arts).to_have_count(2)
+    assert "/api/v1/library/cover?key=k" in arts.nth(0).evaluate("el => el.style.backgroundImage")
+    pw.expect(arts.nth(0)).to_have_attribute("aria-label", "Cover of Final Fantasy Tactics Advance")
+    pw.expect(arts.nth(1)).to_have_text("GBA")
+
+
+def test_the_selected_step_follows_a_running_repair_until_one_is_picked(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    wanted = FAILED_SEARCH[1]
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": [wanted]},))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.locator('[data-step="find"]')).to_have_attribute("aria-pressed", "true")
+    grabbed = {"kind": "grabbed", "at": "2026-12-29T16:43:00Z", "release": "FFTA (E)", "detail": ""}
+    state["cases"] = [{**CASE, "state": "requested", "history": [grabbed, wanted]}]
+    page.clock.run_for(8_500)
+    pw.expect(card.locator('[data-step="download"]')).to_have_attribute("aria-pressed", "true")
+    card.locator('[data-step="find"]').click()
+    imported = {"kind": "imported", "at": "2026-12-29T16:44:00Z", "release": "FFTA (E)", "detail": "/r/FFTA (E).gba"}
+    state["cases"] = [{**CASE, "state": "requested", "history": [imported, grabbed, wanted]}]
+    page.clock.run_for(8_500)
+    pw.expect(card.locator('[data-step="replace"]')).to_contain_text("Replacing")
+    pw.expect(card.locator('[data-step="find"]')).to_have_attribute("aria-pressed", "true")
+
+
+# -- filtering by status -------------------------------------------------------------
+
+def test_the_list_filters_by_status_and_keeps_the_choice(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    stopped = {**CASE, "key": "gba:stopped", "title": "Stopped", "state": "requested", "history": FAILED_SEARCH}
+    both = {**CASE, "key": "gba:both", "title": "Both", "state": "both-present"}
+    _serve(page, cases=(CASE, stopped, both))
+    page.goto("http://romarr.test/#repairs")
+    chips = page.locator("#repair-filters [data-rview]")
+    pw.expect(chips).to_have_text(["All3", "Needs Attention1", "Supported Copy Present1", "Open1"])
+    cards = page.locator(".repair-case")
+    page.locator('[data-rview="Needs Attention"]').click()
+    pw.expect(page.locator('[data-rview="Needs Attention"]')).to_have_attribute("aria-pressed", "true")
+    pw.expect(cards.filter(visible=True)).to_have_count(1)
+    pw.expect(cards.filter(visible=True)).to_contain_text("Stopped")
+    assert page.evaluate("document.activeElement.dataset.rview") == "Needs Attention", "focus stays on the chip"
+    # Another page and back: the filter stays.
+    page.evaluate("location.hash='#calendar'")
+    page.evaluate("location.hash='#repairs'")
+    pw.expect(page.locator('[data-rview="Needs Attention"]')).to_have_attribute("aria-pressed", "true")
+    pw.expect(cards.filter(visible=True)).to_have_count(1)
+    page.locator('[data-rview="all"]').click()
+    pw.expect(cards.filter(visible=True)).to_have_count(3)
+
+
+def test_a_filter_follows_a_repair_that_moves_on(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    posts = []
+    state = _serve(page, posts=posts)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    page.locator('[data-rview="Open"]').click()
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    # The case is In Progress now, so the Open filter hides it and says why.
+    pw.expect(card).to_be_hidden()
+    pw.expect(page.locator('[data-rview="Open"]')).to_have_text("Open0")
+    pw.expect(page.locator("#repair-filter-empty")).to_have_text('No cases are "Open" right now.')
+    page.locator('[data-rview="In Progress"]').click()
+    pw.expect(card).to_be_visible()
+    state["cases"] = []
+    page.clock.run_for(8_500)
+    pw.expect(page.locator('[data-rview="Repaired"]')).to_have_text("Repaired1")
+
+
+# -- #907 review ------------------------------------------------------------------
+
+def test_the_checked_release_is_the_one_repaired_after_a_reorder(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    a = {"name": "Game (USA)", "hash": "a" * 32, "english": "explicit", "patch_url": "", "bases": []}
+    b = {"name": "Game (Europe)", "hash": "b" * 32, "english": "region", "patch_url": "", "bases": []}
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": FAILED_SEARCH[1:], "candidates": [a, b]},))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_text("Game (Europe)", exact=True).click()
+    # The criteria change while the page is open: the next poll ranks Europe
+    # first. The same poll brings a failed search, so its arrival is visible.
+    state["cases"] = [{**state["cases"][0], "candidates": [b, a], "history": FAILED_SEARCH}]
+    page.clock.run_for(8_500)
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+    with page.expect_request("**/api/v1/repairs/repair") as sent:
+        card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    assert json.loads(sent.value.post_data)["hash"] == "b" * 32
+
+
+def test_a_refusal_stays_through_polls_until_the_repair_moves_on(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    wanted = FAILED_SEARCH[1]
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": [wanted]},))
+    page.route("**/api/v1/repairs/repair", lambda route: route.fulfill(status=409, json={
+        "ok": False, "error": "Another action on this case is already running."}))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+    page.clock.run_for(8_500)  # the server's steps are unchanged
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+    pw.expect(card.locator(".repair-status")).to_contain_text("already running")
+    grabbed = {"kind": "grabbed", "at": "2026-12-29T16:43:00Z", "release": "FFTA (E)", "detail": ""}
+    state["cases"] = [{**state["cases"][0], "history": [grabbed, wanted]}]
+    page.clock.run_for(8_500)  # now they have moved on
+    pw.expect(card.locator(".repair-state")).to_have_text("In Progress")
+    pw.expect(card.locator('[data-step="download"]')).to_have_attribute("aria-pressed", "true")
