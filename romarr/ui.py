@@ -17548,13 +17548,20 @@ RENDER.health=async()=>{
     // Each descriptor category has its own 200-example server budget.
     const discIssues=[...d.broken_cues.slice(0,200),...(Array.isArray(d.broken_descriptors)?d.broken_descriptors.slice(0,200):[])];
     const broken=detailList('Disc Set Issues',discIssues,r=>'<code>'+esc(r.cue||r.descriptor)+'</code> — '+esc(t('Missing track files:'))+' '+esc((r.missing_tracks||[]).join(', ')),400);
+    const corruptList=detailList('Corrupt Files',Array.isArray(d.corrupt_files)?d.corrupt_files:[],r=>'<b>'+esc(r.platform||'')+'</b> <code>'+esc(r.path||'')+'</code> — '+esc(r.reason||''),200);
+    const convList=detailList('Needs Conversion',Array.isArray(d.needs_conversion_files)?d.needs_conversion_files:[],r=>'<b>'+esc(r.platform||'')+'</b> <code>'+esc(r.path||'')+'</code> — '+esc(r.reason||''),200);
     const duplicates=detailList('Possible Duplicates',d.duplicate_groups,g=>'<b>'+esc(g.platform)+'</b> — '+esc(g.title)+' ('+esc(fmt(g.count))+' files, ~'+esc(fmtBytes(g.reclaimable_bytes||0))+'): '+(g.files||[]).map(f=>'<code>'+esc(f)+'</code>').join(', '),50);
     const empty=detailList('Empty Files',d.empty_files,r=>'<code>'+esc(r)+'</code>');
+    const hasIntegrity=Number.isInteger(s.corrupt_files)&&s.corrupt_files>=0;
+    const hasPlayability=Number.isInteger(s.playable_files)&&Number.isInteger(s.needs_conversion_files);
     out.innerHTML=truncBanner+(checked===0?statusMarkup('info','No files were checked.',''):'')
-      +'<div class="status-metrics doctor-summary">'+score+metric('Files Checked',fmt(checked))+'</div><div class="status-metrics doctor-issues">'
-      +issue(hasDiscSets?'Disc Set Issues':'Broken Cue Sheets',hasDiscSets&&Number.isInteger(s.broken_cues)?s.broken_cues+s.broken_descriptors:s.broken_cues)+issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
+      +'<div class="status-metrics doctor-summary">'+score+metric('Files Checked',fmt(checked))
+      +(hasPlayability?metric('Playable Now',fmt(s.playable_files),'ok')+issue('Needs Conversion',s.needs_conversion_files):'')+'</div><div class="status-metrics doctor-issues">'
+      +issue(hasDiscSets?'Disc Set Issues':'Broken Cue Sheets',hasDiscSets&&Number.isInteger(s.broken_cues)?s.broken_cues+s.broken_descriptors:s.broken_cues)
+      +(hasIntegrity?issue('Corrupt Files',s.corrupt_files):'')
+      +issue('Empty Files',s.empty_files)+issue('Duplicate Groups',s.duplicate_groups)+'</div>'
       +(s.duplicate_reclaimable_bytes?'<p class="help health-result">Possible duplicate savings: ~'+esc(fmtBytes(s.duplicate_reclaimable_bytes))+'.</p>':'')
-      +scannedMeta()+compressionPanel+formatReview+broken+duplicates+empty+root;
+      +scannedMeta()+compressionPanel+formatReview+corruptList+convList+broken+duplicates+empty+root;
   });
   bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions?retroachievements=1','Revision Scan Failed',(out,u)=>{
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
