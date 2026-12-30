@@ -3,6 +3,10 @@
 # import ROMarr modules from the checkout (no third-party packages), so nothing
 # is installed here. Seed inputs live in fuzz/seeds/<target>/ as text; the ZIP
 # seed is generated here so the repository carries no binary files.
+if [ "$(id -u)" -eq 0 ]; then
+  echo "Fuzzer compilation must run as a non-root user." >&2
+  exit 1
+fi
 cd "$SRC/romarr"
 python3 - <<'PY'
 import os, pathlib, zipfile
