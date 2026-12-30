@@ -220,7 +220,11 @@ case's `key` and the release's `hash`):
   header (iNES, or a 512-byte copier header), so a headered entry is not used. DATs still
   loading are not waited for: their bases appear once they are loaded. The base and the patched output are both still
   checked by hash, so a DAT entry that is not the patch's base only means no
-  download fits.
+  download fits. When a cartridge repair fails because no base is known and
+  no DAT is loaded for the platform, the message says so and suggests adding
+  the platform's No-Intro DAT (or, while DATs are still loading, waiting for
+  them). With a DAT for the platform loaded, or a base named some other way,
+  it says nothing about DATs.
 - **The patch's own record of its base comes first.** BPS and UPS patches
   record the size and CRC32 of the ROM they are made for. When neither
   RetroAchievements nor the handoff names a base, **Repair With This Release**

@@ -320,6 +320,7 @@ def test_without_a_dat_a_patched_only_release_has_no_base(patched_only):
     code, out = svc.repair_case(ct["key"], md5(SNES_TARGET))
     assert code == 409 and "is made for a ROM with CRC32" in out["error"], out
     assert "Nothing was downloaded" in out["error"] and old_ct.exists()
+    assert "No DAT is loaded for Super Nintendo" in out["error"], "a DAT could have named the base"
     assert not svc.store.wants("Clock Tower", "snes")
 
 
@@ -454,6 +455,7 @@ def test_a_patch_made_for_a_rom_nobody_has_downloads_nothing(patched_only, monke
     monkeypatch.setattr(svc, "request", lambda game, slug: searched.append(game) or {"ok": True})
     code, out = svc.repair_case(_clock_tower(svc)["key"], md5(SNES_TARGET))
     assert code == 409 and f"CRC32 {zlib.crc32(SNES_BASE):08x}" in out["error"], out
+    assert "DAT is loaded" not in out["error"], "the platform's DAT is loaded and lists no such ROM"
     assert searched == [] and not svc.store.wants("Clock Tower", "snes"), "nothing is requested"
 
 
@@ -479,6 +481,68 @@ def test_an_ips_member_beside_a_recorded_one_still_gets_its_try(patched_only, mo
     checked = svc._bases_by_patch(ct, pick)
     assert not isinstance(checked, tuple), checked
     assert checked == pick, "the exact output hash decides, as before"
+
+
+
+# -- saying when a DAT would name the base ----------------------------------------
+
+def _ips_only(patched_only, monkeypatch):
+    """An IPS patch records no base, and this one does not turn the case's file into the release."""
+    svc, root, base, old_ct = patched_only
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.local_path != str(base)], 0, "")
+    base.unlink()
+    monkeypatch.setattr(ra, "fetch_patches", lambda *a: [("Fix.ips", b"PATCH" + b"EOF")])
+    monkeypatch.setattr(svc, "request", lambda game, slug: pytest.fail("nothing is searched for"))
+    return svc
+
+
+def test_a_patch_with_no_base_and_no_dat_says_a_dat_would_name_one(patched_only, monkeypatch):
+    svc = _ips_only(patched_only, monkeypatch)
+    code, out = svc.repair_case(_clock_tower(svc)["key"], md5(SNES_TARGET))
+    assert code == 400 and out["error"].startswith("No clean base is known"), out
+    assert out["error"].endswith("No DAT is loaded for Super Nintendo, and its No-Intro DAT can name the "
+                                 "clean base: add a DAT folder under Settings → Media Management, then "
+                                 "try again."), out
+
+
+def test_a_loaded_dat_for_the_platform_gets_no_dat_hint(patched_only, monkeypatch):
+    svc = _ips_only(patched_only, monkeypatch)
+    svc.dats = _index((SNES_DAT, [("Another Game (Japan)", 8192, "a" * 32)]))
+    code, out = svc.repair_case(_clock_tower(svc)["key"], md5(SNES_TARGET))
+    assert code == 400 and "No clean base is known" in out["error"], out
+    assert "DAT" not in out["error"], "the SNES DAT is loaded; it just lists no base"
+
+
+def test_a_dat_for_another_platform_still_gets_the_hint(patched_only, monkeypatch):
+    svc = _ips_only(patched_only, monkeypatch)
+    svc.dats = _index(("Nintendo - Game Boy Advance (20261224-000000)", [("Other (Japan)", 8192, "a" * 32)]))
+    code, out = svc.repair_case(_clock_tower(svc)["key"], md5(SNES_TARGET))
+    assert "No DAT is loaded for Super Nintendo" in out["error"], out
+
+
+def test_while_dats_load_the_hint_says_to_wait(patched_only, monkeypatch):
+    import threading
+    svc = _ips_only(patched_only, monkeypatch)
+    svc.__dict__["_dats_ready"] = threading.Event()  # a background load still running
+    code, out = svc.repair_case(_clock_tower(svc)["key"], md5(SNES_TARGET))
+    assert "DATs are still loading" in out["error"] and "No DAT is loaded" not in out["error"], out
+
+
+def test_an_unreachable_patch_gets_no_dat_hint(patched_only, monkeypatch):
+    svc = _ips_only(patched_only, monkeypatch)
+
+    def unreachable(*a):
+        raise OSError("down")
+    monkeypatch.setattr(ra, "fetch_patches", unreachable)
+    code, out = svc.repair_case(_clock_tower(svc)["key"], md5(SNES_TARGET))
+    assert code == 400 and "could not be downloaded" in out["error"], out
+    assert "DAT" not in out["error"], "a DAT would not fetch the patch"
+
+
+def test_only_cartridge_platforms_get_the_dat_hint(patched_only):
+    svc, *_ = patched_only
+    assert svc._no_dat_hint("snes") and svc._no_dat_hint("genesis-slash-megadrive")
+    assert svc._no_dat_hint("psx") == "" and svc._no_dat_hint("n64") == ""
 
 
 def test_a_base_retroachievements_lists_is_patched_in_place_without_a_dat(library, monkeypatch):

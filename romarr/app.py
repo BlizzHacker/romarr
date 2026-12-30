@@ -8777,7 +8777,8 @@ class ROMarr:
         except ValueError:
             held = None
         if held is not None and (len(held[1]), zlib.crc32(held[1]) & 0xffffffff) in sources:
-            return dict(pick, bases=[], patch_base=None)  # the case's own file is the base
+            # The case's own file is the base: no DAT is needed to name it.
+            return dict(pick, bases=[], patch_base=None, base_is_current=True)
         bases = self._dat_bases_by_crc(slug, sources)
         if bases:
             return dict(pick, bases=bases,
@@ -8790,7 +8791,30 @@ class ROMarr:
         return 409, {"ok": False, "error": (
             f"RetroAchievements' patch for {pick['name']} is made for a ROM with {wanted}, which is "
             "neither your file nor a release in your loaded DATs, so ROMarr cannot build it. "
-            "Nothing was downloaded. Another release of this case may be buildable.")}
+            "Nothing was downloaded. Another release of this case may be buildable."
+            + self._no_dat_hint(slug))}
+
+    def _no_dat_hint(self, slug: str) -> str:
+        """A sentence for a clean base nobody named, when a DAT could have named it, or "".
+
+        Only cartridge platforms take a base from a DAT (`_dat_bases`,
+        `_dat_bases_by_crc`), so only they get one: when the DATs are still
+        loading, or none is loaded for the platform. A platform with a loaded
+        DAT that lists no base gets nothing, since another DAT would not help.
+        """
+        if slug not in retroachievements.CARTRIDGES:
+            return ""
+        wanted = self._retired_platform(slug)
+        if any(self._retired_platform(self._dat_platform(dat.name)) == wanted
+               for dat in getattr(self._dats_now(), "dats", None) or ()):
+            return ""
+        if self.dats_status()["loading"]:
+            return (" ROMarr's DATs are still loading, and one may name the clean base: "
+                    "try again once they have loaded.")
+        platform = by_slug(slug)
+        name = platform.name if platform is not None else slug
+        return (f" No DAT is loaded for {name}, and its No-Intro DAT can name the clean base: add a "
+                "DAT folder under Settings → Media Management, then try again.")
 
     def _owned_base(self, slug: str, bases: list[dict], sources: set, current_file: str) -> dict | None:
         """The library file that is one of these bases, as a repair's `patch_base`, or None.
@@ -8933,27 +8957,32 @@ class ROMarr:
 
         slug = case["platform"]
         unknown = "No clean base is known for this patched release"
+        named = pick.get("bases") or pick.get("patch_base_hash") or pick.get("base_is_current")
+        hint = "" if named else self._no_dat_hint(slug)
         if not getattr(self, "_ra_key", ""):
             return 400, {"ok": False, "error": f"{unknown}, and RetroAchievements is not configured "
                                                "to fetch its patch for your file."}
         try:
             current = replacement.replacement_target(case["current_file"], self._replacement_roots())
         except ValueError as err:
-            return 400, {"ok": False, "error": f"{unknown}, and your file cannot be used: {err}."}
+            return 400, {"ok": False, "error": f"{unknown}, and your file cannot be used: {err}.{hint}"}
         held = retroachievements.rom_bytes(current, slug, rom_patches.MAX_ROM)
         if held is None:
-            return 400, {"ok": False, "error": f"{unknown}, and ROMarr cannot read one ROM from your file."}
+            return 400, {"ok": False, "error": f"{unknown}, and ROMarr cannot read one ROM from your file.{hint}"}
         member, base = held
         if not rom_patches.SLOT.acquire(blocking=False):
             return 409, {"ok": False, "error": "Another patch is already being applied."}
         staging = None
+        fetched = None
         try:
             try:
                 fetched, url = self._fetch_retroachievements_patches(slug, pick["hash"])
                 patch_name, patch, result = self._matching_fetched_patch(
                     fetched, base, "", slug, member, pick["hash"])
             except rom_patches.PatchError as err:
-                return 400, {"ok": False, "error": f"{unknown}, and its patch does not fit your file: {err}"}
+                # A DAT's base helps only a patch that was fetched and does not fit.
+                tail = hint if fetched is not None else ""
+                return 400, {"ok": False, "error": f"{unknown}, and its patch does not fit your file: {err}{tail}"}
             except BlockingIOError as err:
                 return 409, {"ok": False, "error": str(err)}
             staging = Path(tempfile.mkdtemp(prefix="repair-", dir=self._repair_staging_dir()))
