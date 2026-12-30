@@ -607,6 +607,106 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none !important;animation:none !important}
 }
+
+/* Logs: compact, single-line table with an independently scrolling viewport. */
+#main:has(#page > .logs-card){display:flex;flex-direction:column;height:100vh;height:100dvh;min-height:0}
+#main:has(#page > .logs-card) > #top{flex:none}
+#page:has(> .logs-card){max-width:1200px;display:flex;flex-direction:column;flex:1;min-height:0;width:100%}
+#page .logs-card{--logs-message-font-size:13px;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;margin-bottom:0}
+.logs-card>div:not(.logs-scroll){flex:none}
+.logs-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.logs-heading>div:first-child{min-width:0;flex:1}
+.logs-heading h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
+#page .logs-heading p.help{margin:6px 0 0;font-size:12px;line-height:1.45}
+.logs-heading p.help{margin:0;max-width:none}
+.logs-state{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex:none;font-size:12px;color:var(--fg-2);text-align:right}
+#lg-status{font-weight:650;white-space:nowrap}
+#lg-status::before{content:'●';margin-right:6px;color:var(--dim)}
+#lg-status[data-state=live]::before{color:var(--ok)}
+#lg-status[data-state=paused]::before{color:var(--warn)}
+#lg-status[data-state=reconnecting]::before,#lg-status[data-state=unauthorized]::before,#lg-status[data-state=forbidden]::before{color:var(--bad)}
+#lg-status-note{font-size:11px;overflow-wrap:anywhere;max-width:160px}
+.logs-filters{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:14px;align-items:end}
+.logs-filters>label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px;font-weight:600;color:var(--fg-2);margin:0}
+.logs-filters input,.logs-filters select{width:100%;min-width:0;margin:0}
+.logs-toolbar,.logs-reset,.logs-controls,.logs-actions{display:flex;align-items:center;gap:10px}
+.logs-toolbar{justify-content:space-between;flex-wrap:wrap;margin-top:12px}
+.logs-reset,.logs-controls{min-width:0;flex-wrap:wrap}
+.logs-controls{margin-left:auto;justify-content:flex-end}
+.logs-actions{flex:none;gap:8px}
+.logs-controls .check{margin:0;white-space:nowrap;min-height:38px}
+#lg-pause{width:94px;min-width:94px;max-width:94px;text-align:center;padding-inline:6px}
+.logs-search-label{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+#lg-count{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-weight:400}
+.logs-feedback{margin-top:8px}
+.logs-feedback textarea{width:100%;resize:vertical}
+.logs-scroll{margin-top:10px;flex:1 1 180px;min-height:180px;overflow:auto;overscroll-behavior:contain;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm)}
+.logs-columns,.logs-row,.logs-detail{display:grid;grid-template-columns:158px 86px minmax(112px,.8fr) minmax(160px,2fr);gap:8px;padding:0 var(--logs-table-inset);align-items:center;width:100%;min-width:560px}
+.logs-columns{height:36px;position:sticky;top:0;z-index:1;background:var(--surface-2);color:var(--fg-2);font-size:12px;font-weight:650;border-bottom:1px solid var(--line)}
+#lg-sort{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;cursor:pointer}
+#lg-sort-arrow{font-size:8px;line-height:1}
+#lg-sort:hover{color:var(--accent-text)}
+.logs-entry{min-width:560px;border-bottom:1px solid var(--line-soft)}
+.logs-row{height:38px;min-height:38px;font-size:var(--logs-message-font-size);line-height:1.4}
+.logs-row>*{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logs-time{font-variant-numeric:tabular-nums;font-size:12px;color:var(--fg-2)}
+.logs-level{font-weight:650;font-size:12px;color:var(--dim)}
+.logs-level[data-severity=info]{color:var(--info)}
+.logs-level[data-severity=warning]{color:var(--warn)}
+.logs-level[data-severity=error]{color:var(--bad)}
+.logs-source{color:var(--fg-2);font-size:12px}
+.logs-message{display:flex;align-items:center;gap:8px}
+.logs-card{--logs-table-inset:10px;--logs-message-inset:clamp(4px,calc(1vw - 2px),14px)}
+.logs-columns>span:last-child,.logs-message{padding-inline-start:var(--logs-message-inset)}
+.logs-message-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.logs-chevron{min-height:0;border-radius:0;font-weight:400;flex:none;width:10px;padding:0;border:0;background:transparent;text-align:center;color:var(--dim);font-size:16px;line-height:1;cursor:pointer}
+.logs-expandable{cursor:pointer}
+.logs-expandable:hover,.logs-expandable.logs-open{background:var(--surface-2)}
+.logs-expandable:focus-within{outline:2px solid var(--accent-text);outline-offset:-2px}
+.logs-detail{font-size:var(--logs-message-font-size);padding-block:6px;border-top:1px solid var(--line-soft);background:var(--surface);overflow-wrap:anywhere}
+.logs-detail-body{grid-column:1/-1;min-width:0;border-inline-start:2px solid var(--line);padding-inline-start:10px;line-height:1.55}
+@media(min-width:921px) and (hover:hover) and (pointer:fine){
+  .logs-detail{background:transparent;padding-block:0}
+  .logs-detail-body{position:relative;grid-column:4;margin-inline-start:var(--logs-message-inset);padding-block:6px;background:var(--surface)}
+  .logs-detail-body::after{content:"";position:absolute;inset-block:0;inset-inline-start:100%;inline-size:var(--logs-table-inset);background:inherit;pointer-events:none}
+}
+.logs-detail-label{color:var(--fg-2);font-size:inherit;font-weight:650;margin:0 0 4px}
+.logs-detail-text{font-size:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
+.logs-raw-source{font-size:inherit;color:var(--dim);overflow-wrap:anywhere}
+.logs-empty{padding:32px 12px;text-align:center;color:var(--dim)}
+@media(max-width:920px){.logs-columns,.logs-row,.logs-detail{grid-template-columns:150px 72px minmax(75px,.7fr) minmax(108px,1fr);min-width:450px;gap:8px}.logs-entry{min-width:450px}}
+@media(hover:hover) and (pointer:fine){
+  #page .logs-card{--logs-message-font-size:10px}
+  .logs-columns,.logs-row{height:26px;min-height:26px}
+  #lg-sort{min-height:25px}
+  .logs-time,.logs-level,.logs-source{font-size:9px}
+  .logs-columns,.logs-row,.logs-detail{grid-template-columns:144px 76px clamp(108px,14%,155px) minmax(108px,1fr);column-gap:clamp(8px,calc(1.6vw - 8px),18px)}
+  .logs-columns>span:nth-child(3),.logs-source{padding-inline-start:max(0px,calc((100% - 76px)/2))}
+}
+@media(min-width:1600px) and (hover:hover) and (pointer:fine){
+  .logs-columns,.logs-row,.logs-detail{
+    --logs-severity-width:clamp(76px,calc(4.5vw + 4px),88px);
+    grid-template-columns:clamp(144px,calc(5.8vw + 51px),160px) var(--logs-severity-width) clamp(155px,calc(7.8vw + 30px),175px) minmax(108px,1fr);
+    column-gap:clamp(18px,calc(3.125vw - 32px),32px);
+  }
+  .logs-columns>span:nth-child(3),.logs-source{padding-inline-start:max(0px,calc((100% - var(--logs-severity-width))/2))}
+}
+@media(max-width:700px){
+  .logs-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .logs-filters>label:first-child{grid-column:1/-1}
+  .logs-toolbar,.logs-controls{gap:8px}
+  .logs-controls .check{min-height:44px}
+}
+@media(max-width:540px){.logs-controls{width:100%;justify-content:flex-start}.logs-actions{margin-left:auto}.logs-state{max-width:115px}#lg-status-note{white-space:normal}}
+@media(max-width:360px){.logs-controls{flex-wrap:wrap}.logs-actions{margin-left:auto}}
+
+/* On short screens, scroll past the filters to place the full log viewport
+   below the top bar. Within that viewport the column headings stay pinned. */
+@media(max-height:600px){
+  #main:has(#page > .logs-card){height:auto;min-height:100dvh}
+  .logs-scroll{flex:none;height:max(180px,calc(100dvh - var(--logs-viewport-inset,112px)));overscroll-behavior-y:auto}
+}
+
 /* ---- responsive category navigation ---- */
 #rail{width:222px;min-height:0}
 #navwrap{flex:1 1 auto;min-height:0;overscroll-behavior:contain}
@@ -2756,6 +2856,7 @@ function go(pageSpec){
   if(typeof RENDER!=='undefined'&&RENDER._dlMonitorTimer){clearInterval(RENDER._dlMonitorTimer);RENDER._dlMonitorTimer=null;}
   if(RENDER._libraryTimer){clearTimeout(RENDER._libraryTimer);RENDER._libraryTimer=null;}
   if(activePage==='themes'&&page!=='themes'&&typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
+  RENDER._logsDispose?.();
   activePage=page;
   ++pageVersion;
   metadataLookup?.abort();
@@ -17642,7 +17743,7 @@ RENDER.tasks=async()=>{
   });
 };
 
-let LOG_TIMER=null;
+let LOG_TIMER=null, LOG_ABORT=null;
 RENDER.update=async()=>{
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
   const updateRequest=async(url,options,timeout=60000)=>{
@@ -20122,47 +20223,387 @@ RENDER.update=async()=>{
 
 };
 
+// Log sources are presentation labels only; the original record is kept intact.
+const LOG_SOURCES={
+  Application:['romarr','romarr.app','romarr.__main__'],
+  'Scheduled Tasks':['romarr.scheduler'],
+  'DAT Catalogue':['romarr.dat','romarr.hashes'],
+  Library:['romarr.library','romarr.libraries','romarr.library_rename','romarr.selective_import','romarr.reconcile_hashes'],
+  Indexers:['romarr.indexers','romarr.indexer_status','romarr.hydra','romarr.bulk_search','romarr.selection'],
+  'Download Clients':['romarr.clients','romarr.downloaders','romarr.download_monitor','romarr.downloader_plugins','romarr.extension_downloads','romarr.dl_easydebrid','romarr.dl_gopeed','romarr.dl_highway','romarr.dl_jdownloader','romarr.dl_megadebrid','romarr.dl_pyload','romarr.dl_qnap','romarr.dl_rqbit','romarr.dl_tribler'],
+  'ROM Hub':['romarr.hub','romarr.plugin_dashboard','romarr.preinstalled_plugins'],
+  Health:['romarr.health','romarr.health_fixes','romarr.support_bundle'],
+  Metadata:['romarr.metadata','romarr.catalog_metadata','romarr.retro_metadata','romarr.github_metadata','romarr.folder_covers'],
+  'Cloud & File Hosts':['romarr.cloud_jobs','romarr.cloud_native','romarr.cloud_rclone','romarr.cloud_routes','romarr.cloud_storage','romarr.hosters','romarr.premium_hosts'],
+  Storage:['romarr.store','romarr.state_db','romarr.state_tables','romarr.moved_files','romarr.moved_sqlite'],
+  Update:['romarr.upgrade','romarr.update_safety'],
+  Conversion:['romarr.conversion_api','romarr.compressatorium','romarr.compressatorium_plugin','romarr.format_convert','romarr.switch_compress','romarr.switch_nsz','romarr.decompress','romarr.decompress_local'],
+  Connections:['romarr.connect','romarr.connectors','romarr.connectors._base','romarr.connectors.prowl','romarr.connectors.smtp','romarr.notify','romarr.discord_bot','romarr.discord_presence'],
+  Profiles:['romarr.profiles'], Lists:['romarr.lists'], Soundtracks:['romarr.soundtracks','romarr.soundtrack_records'],
+  'Send to devices':['romarr.targets','romarr.targets.engine','romarr.targets.service','romarr.targets_routes'],
+  'Handheld Sync':['romarr.handheld_romm','romarr.handheld_routes','romarr.save_sync'],
+  Friends:['romarr.federation','romarr.netplay_invites'], 'Chat Agent':['romarr.chat_agent'],
+  Authentication:['romarr.auth','romarr.account_roles','romarr.oidc','romarr.sso']
+};
+const LOG_SOURCE_LABELS=new Map(Object.entries(LOG_SOURCES).flatMap(([label,names])=>names.map(name=>[name,label])));
+const logSource=name=>LOG_SOURCE_LABELS.get(name)||name;
+const logSourceDisplay=name=>LOG_SOURCE_LABELS.has(name)?t(logSource(name)):name;
+const LOG_LEVELS={DEBUG:10,INFO:20,WARNING:30,ERROR:40,CRITICAL:50};
+const LOG_PREFS='romarr.logs.display.v1';
 RENDER.logs=async()=>{
-  clearInterval(LOG_TIMER);
-  $('#page').innerHTML=`<div class="card"><h3>Live log</h3>
-    <p class="help">The process log, tailed live — the same lines journalctl
-      or docker logs would show. Events (grabs, imports) stay under
-      Activity &rarr; History.</p>
-    <div class="row" style="margin-bottom:10px">
-      <select id="lg-level">
-        <option value="">Everything</option>
-        <option value="INFO" selected>Info and up</option>
-        <option value="WARNING">Warnings and up</option>
-        <option value="ERROR">Errors only</option>
-      </select>
-      <label class="check" style="margin:0"><input type="checkbox" id="lg-follow"
-        checked><span>Follow</span></label>
-      <label class="check" style="margin:0"><input type="checkbox" id="lg-utc"
-        ${window._logUtc?'checked':''}><span>UTC</span></label>
+  RENDER._logsDispose?.();
+  clearInterval(LOG_TIMER);LOG_TIMER=null;
+  LOG_ABORT?.abort();LOG_ABORT=null;
+  const viewVersion=pageVersion;
+  const current=()=>activePage==='logs'&&pageVersion===viewVersion;
+  const make=(tag,cls,text)=>{
+    const node=document.createElement(tag);
+    if(cls)node.className=cls;
+    if(text!==undefined)node.textContent=text;
+    return node;
+  };
+  $('#page').innerHTML=`<div class="card logs-card">
+    <div class="logs-heading"><div><h2>Live Log</h2>
+      <p class="help">View live application events, warnings, and errors. Download and import history is available under Activity → History.</p></div>
+      <div class="logs-state" role="status"><span id="lg-status" data-state="loading">Loading</span><span id="lg-status-note" hidden></span></div>
     </div>
-    <pre id="lg-out" style="font:12px/1.6 ui-monospace,Menlo,monospace;
-      color:var(--dim);white-space:pre-wrap;max-height:70vh;overflow:auto"></pre></div>`;
-  let since=0;
-  const paint=rows=>{
-    if(!rows.length) return;
-    const out=$('#lg-out'); if(!out) return;
-    const useUtc=!!$('#lg-utc')?.checked;
-    out.textContent+=rows.map(r=>
-      `${fmtDateTime(r.at,true,useUtc)}  ${r.level.padEnd(7)} ${r.name}  ${r.message}`)
-      .join('\n')+'\n';
-    if($('#lg-follow')?.checked) out.scrollTop=out.scrollHeight;
+    <div class="logs-filters">
+      <label><span class="logs-search-label"><span data-i18n>Search</span><span id="lg-count" hidden></span></span><input id="lg-search" aria-label="Search" type="search" placeholder="Search messages or sources…" autocomplete="off"></label>
+      <label>Log Level<select id="lg-level"><option value="">Everything</option><option value="INFO" selected>Info and Up</option><option value="WARNING">Warnings and Up</option><option value="ERROR">Errors Only</option></select></label>
+      <label>Source<select id="lg-source"><option value="">All Sources</option></select></label>
+    </div>
+    <div class="logs-toolbar">
+      <div class="logs-reset"><button type="button" class="btn ghost" id="lg-reset">Reset Filters</button></div>
+      <div class="logs-controls"><label class="check"><input type="checkbox" id="lg-follow" checked>Follow</label>
+        <label class="check"><input type="checkbox" id="lg-utc">UTC</label>
+        <div class="logs-actions"><button type="button" class="btn ghost" id="lg-pause" aria-pressed="false">Pause</button><button type="button" class="btn ghost" id="lg-copy">Copy Logs</button></div>
+      </div>
+    </div>
+    <div id="lg-feedback" class="logs-feedback" role="status" hidden></div>
+    <div id="lg-out" class="logs-scroll" tabindex="0" role="table" aria-label="Log messages" aria-colcount="4">
+      <div class="logs-columns" role="row"><span id="lg-time-heading" role="columnheader" aria-sort="ascending"><button type="button" id="lg-sort"><span data-i18n>Timestamp</span><span id="lg-sort-arrow" aria-hidden="true">▲</span></button></span><span role="columnheader" data-i18n>Severity</span><span role="columnheader" data-i18n>Source</span><span role="columnheader" data-i18n>Message</span></div>
+      <div id="lg-rows" role="rowgroup"></div>
+    </div></div>`;
+  const card=$('.logs-card'),out=$('#lg-out'),rowsEl=$('#lg-rows'),level=$('#lg-level'),
+    source=$('#lg-source'),search=$('#lg-search'),follow=$('#lg-follow'),utc=$('#lg-utc'),
+    pause=$('#lg-pause'),count=$('#lg-count'),feedback=$('#lg-feedback');
+  let records=[],since=0,generation=0,pending=false,paused=false,pausedAt=0,loaded=false,
+    lastSuccess=0,state='loading',expanded=null,refetch=true,resizeFrame=0;
+  let sourcePreference='',newestFirst=false,readingBack=false,lastScrollTop=out.scrollTop;
+  try{
+    const prefs=JSON.parse(localStorage.getItem(LOG_PREFS)||'{}');
+    if(['','INFO','WARNING','ERROR'].includes(prefs.level))level.value=prefs.level;
+    if(typeof prefs.source==='string')sourcePreference=prefs.source;
+    if(typeof prefs.follow==='boolean')follow.checked=prefs.follow;
+    if(typeof prefs.utc==='boolean')utc.checked=prefs.utc;
+    if(typeof prefs.newestFirst==='boolean')newestFirst=prefs.newestFirst;
+  }catch{}
+  const save=()=>{try{localStorage.setItem(LOG_PREFS,JSON.stringify({level:level.value,
+    source:source.value,follow:follow.checked,utc:utc.checked,newestFirst}));}catch{}};
+  const sourceOptions=()=>{
+    const selected=sourcePreference;
+    const names=new Set(records.map(r=>logSource(r.name)));
+    if(selected)names.add(selected);
+    const values=['',...[...names].sort((a,b)=>t(a).localeCompare(t(b)))];
+    if(values.length===source.options.length&&values.every((v,i)=>source.options[i].value===v)){
+      source.value=selected;return;
+    }
+    source.replaceChildren(...values.map(v=>{
+      const opt=make('option','',v?(Object.prototype.hasOwnProperty.call(LOG_SOURCES,v)?t(v):v):t('All Sources'));opt.value=v;
+      if(v&&!Object.prototype.hasOwnProperty.call(LOG_SOURCES,v))opt.dataset.noI18n='';
+      return opt;
+    }));
+    source.value=selected;
+  };
+  const selected=()=>{
+    const query=search.value.trim().toLocaleLowerCase(),floor=LOG_LEVELS[level.value]||10;
+    return records.filter(r=>(LOG_LEVELS[r.level]||10)>=floor&&
+      (!source.value||logSource(r.name)===source.value)&&
+      (!query||[r.name,logSource(r.name),logSourceDisplay(r.name),r.level,r.message].join(' ').toLocaleLowerCase().includes(query)))
+      .sort((a,b)=>(newestFirst?-1:1)*((a.timestamp-b.timestamp)||(a.seq-b.seq)));
+  };
+  const format=r=>fmtDateTime(r.at,true,utc.checked);
+  const copyDate=value=>{
+    const date=_parseUtc(value);
+    if(!date)return value;
+    if(utc.checked)return date.toISOString().slice(0,19)+'Z';
+    const offset=-date.getTimezoneOffset();
+    const hours=_pad2(Math.floor(Math.abs(offset)/60));
+    const minutes=_pad2(Math.abs(offset)%60);
+    return fmtDateTime(value,true).replace(' ','T')+(offset<0?'-':'+')+hours+':'+minutes;
+  };
+  const copyEntry=record=>{
+    const message=record.message.replace(/\r\n|\n|\r/g,'\n    ');
+    return [copyDate(record.at),record.level,record.name,message].join(' | ');
+  };
+  const setStatus=next=>{
+    state=next;
+    const label=paused?'Paused':next==='live'?'Live':next==='loading'?'Loading':
+      next==='unauthorized'?'Sign in required':next==='forbidden'?'Access denied':'Reconnecting';
+    const status=$('#lg-status'),note=$('#lg-status-note');
+    status.textContent=t(label);status.dataset.state=paused?'paused':next;
+    note.hidden=!(paused||next==='reconnecting')||!(paused?pausedAt:lastSuccess);
+    note.textContent=note.hidden?'':t(paused?'Paused at':'Last refreshed')+' '+fmtDateTime(new Date(paused?pausedAt:lastSuccess).toISOString(),true,utc.checked);
+    pause.textContent=t(paused?'Resume':'Pause');pause.setAttribute('aria-pressed',String(paused));
+  };
+  const trapped=new Map();
+  const measure=()=>{
+    // Read all widths before changing any row. Alternating the two forces
+    // a fresh layout for each row when the viewport changes.
+    const measurements=[];
+    for(const [id,entry] of trapped){
+      const {line,logger,record}=entry;
+      const firstLineClipped=line.scrollWidth>line.clientWidth+1;
+      const hasContinuation=/[\r\n]/.test(record.message);
+      const sourceClipped=logger.scrollWidth>logger.clientWidth+1;
+      measurements.push({id,entry,firstLineClipped,hasContinuation,sourceClipped});
+    }
+    const language=I18N.language||'en';
+    for(const {id,entry,firstLineClipped,hasContinuation,sourceClipped} of measurements){
+      const {row,chev,detail,detailBody,record}=entry;
+      const expandable=firstLineClipped||hasContinuation||sourceClipped;
+      const open=expandable&&expanded===id;
+      if(!expandable&&expanded===id)expanded=null;
+      const disclosure=expandable?(open?'open:':'closed:')+language:'hidden';
+      if(entry.disclosure===disclosure&&!open)continue;
+      if(entry.disclosure!==disclosure){
+        entry.disclosure=disclosure;
+        row.classList.toggle('logs-expandable',expandable);row.classList.toggle('logs-open',open);
+        chev.style.visibility=expandable?'visible':'hidden';chev.disabled=!expandable;
+        if(expandable){
+          chev.setAttribute('aria-expanded',String(open));chev.setAttribute('aria-label',t(open?'Hide log details':'Show log details'));
+          chev.setAttribute('aria-controls',detail.id);chev.textContent=open?'▾':'›';
+        }else{
+          chev.removeAttribute('aria-expanded');chev.removeAttribute('aria-label');chev.removeAttribute('aria-controls');
+        }
+      }
+      detail.hidden=!open;
+      if(!open){if(detailBody.childNodes.length)detailBody.replaceChildren();delete detail.dataset.contentKey;continue;}
+      const contentKey=String(firstLineClipped)+'/'+String(sourceClipped)+'/'+(I18N.language||'en');
+      if(detail.dataset.contentKey===contentKey)continue;
+      detail.dataset.contentKey=contentKey;
+      const parts=[];
+      const firstBreak=record.message.search(/[\r\n]/);
+      if(firstLineClipped){
+        const firstLine=firstBreak<0?record.message:record.message.slice(0,firstBreak);
+        parts.push(make('div','logs-detail-label',t('Full Message')),make('div','logs-detail-text',firstLine));
+      }
+      if(firstBreak>=0){
+        const continuation=record.message.slice(firstBreak).replace(/^(?:\r\n|\r|\n)/,'');
+        if(continuation)parts.push(make('div','logs-detail-label',t('Additional Details')),make('pre','logs-detail-text',continuation));
+      }
+      if(sourceClipped)parts.push(make('div','logs-detail-label',t('Source')),make('div','logs-detail-text',logSourceDisplay(record.name)));
+      if(logSource(record.name)!==record.name)parts.push(make('div','logs-raw-source',t('Technical source:')+' '+record.name));
+      detailBody.replaceChildren(...parts);
+    }
+  };
+  const following=()=>follow.checked&&!readingBack&&expanded===null;
+  const readFollowPosition=()=>{
+    const top=out.scrollTop;
+    // Programmatic adjustments save their position before the scroll event.
+    if(follow.checked&&expanded===null&&Math.abs(top-lastScrollTop)>0.5){
+      const distance=newestFirst?top:out.scrollHeight-out.clientHeight-top;
+      readingBack=distance>2;
+    }
+    lastScrollTop=top;
+  };
+  const scrollToLatest=()=>{
+    out.scrollTop=newestFirst?0:out.scrollHeight;
+    lastScrollTop=out.scrollTop;
+  };
+  const updateSortHeader=()=>{
+    $('#lg-time-heading').setAttribute('aria-sort',newestFirst?'descending':'ascending');
+    $('#lg-sort-arrow').textContent=newestFirst?'▼':'▲';
+    $('#lg-sort').title=t(newestFirst?'Sort oldest first':'Sort newest first');
+  };
+  const compactViewport=window.matchMedia('(max-height: 600px)');
+  const topBar=$('#top');
+  const refreshLayout=()=>{
+    if(resizeFrame)return;
+    resizeFrame=requestAnimationFrame(()=>{
+      resizeFrame=0;
+      if(!current())return;
+      readFollowPosition();
+      if(compactViewport.matches&&topBar){
+        const pageStyle=getComputedStyle($('#page')),cardStyle=getComputedStyle(card);
+        const inset=Math.ceil(topBar.getBoundingClientRect().height+parseFloat(pageStyle.paddingBottom)+
+          parseFloat(cardStyle.paddingBottom)+parseFloat(cardStyle.borderBottomWidth)+1)+'px';
+        if(out.style.getPropertyValue('--logs-viewport-inset')!==inset)out.style.setProperty('--logs-viewport-inset',inset);
+      }
+      measure();
+      if(following())scrollToLatest();
+      else lastScrollTop=out.scrollTop;
+    });
+  };
+  const toggle=id=>{
+    expanded=expanded===id?null:id;measure();
+    if(expanded!==null)trapped.get(id)?.row.scrollIntoView({block:'nearest',inline:'nearest'});
+  };
+  const makeEntry=r=>{
+    const entry=make('div','logs-entry'),row=make('div','logs-row'),detail=make('div','logs-detail'),detailBody=make('div','logs-detail-body');
+    entry.setAttribute('role','presentation');row.setAttribute('role','row');
+    detail.setAttribute('role','row');detailBody.setAttribute('role','cell');detailBody.setAttribute('aria-colspan','4');detail.append(detailBody);
+    row.dataset.seq=String(r.seq);row.dataset.noI18n='';
+    const stamp=make('span','logs-time',format(r));
+    const severity=make('span','logs-level',r.level),sev=LOG_LEVELS[r.level]||10;
+    severity.dataset.severity=sev>=40?'error':sev>=30?'warning':sev>=20?'info':'debug';
+    const logger=make('span','logs-source',logSourceDisplay(r.name));logger.title=r.name;
+    const message=make('span','logs-message'),line=make('span','logs-message-text',r.message.split(/[\r\n]/,1)[0]);
+    const chev=make('button','logs-chevron','›');chev.type='button';chev.disabled=true;
+    for(const cell of [stamp,severity,logger,message])cell.setAttribute('role','cell');
+    message.append(line,chev);row.append(stamp,severity,logger,message);
+    detail.id='lg-detail-'+r.seq;detail.hidden=true;detail.dataset.noI18n='';
+    row.addEventListener('click',()=>{if(row.classList.contains('logs-expandable'))toggle(r.seq);});
+    entry.append(row,detail);
+    return {entry,row,line,logger,detail,detailBody,chev,record:r,stamp};
+  };
+  const render=({resetScroll=false,reformat=false}={})=>{
+    if(!current())return;
+    readFollowPosition();
+    sourceOptions();
+    const list=selected(),ids=new Set(list.map(r=>r.seq)),oldTop=out.scrollTop,oldLeft=out.scrollLeft;
+    // Keep the first readable row at its existing offset when old entries
+    // are evicted while the operator is reading instead of following.
+    let anchor=null;
+    if(!resetScroll&&!following()){
+      const view=out.getBoundingClientRect(),header=out.querySelector('.logs-columns').getBoundingClientRect();
+      for(const node of rowsEl.children){
+        if(!node.classList.contains('logs-entry'))continue;
+        const rect=node.getBoundingClientRect();
+        if(rect.bottom>header.bottom&&rect.top<view.bottom){
+          anchor={id:Number(node.firstElementChild.dataset.seq),offset:rect.top-view.top};break;
+        }
+      }
+    }
+    if(expanded!==null&&!ids.has(expanded))expanded=null;
+    for(const [id,e] of trapped)if(!ids.has(id)){e.entry.remove();trapped.delete(id);}
+    rowsEl.querySelector('.logs-empty')?.remove();
+    // Preserve existing nodes, focus and open details on a live append.
+    let next=rowsEl.firstChild;
+    for(const r of list){
+      let item=trapped.get(r.seq);
+      if(!item){item=makeEntry(r);trapped.set(r.seq,item);}
+      else {if(reformat)item.stamp.textContent=format(r);const label=logSourceDisplay(r.name);if(item.logger.textContent!==label)item.logger.textContent=label;}
+      if(item.entry!==next)rowsEl.insertBefore(item.entry,next);
+      next=item.entry.nextSibling;
+    }
+    if(!list.length){
+      const label=!loaded&&state==='loading'?'Loading logs…':!loaded&&state!=='live'?'Logs unavailable.':
+        search.value.trim()||source.value||level.value?'No log records match the selected filters.':'No log entries yet.';
+      const empty=make('div','logs-empty empty'),cell=make('div','',t(label));
+      empty.setAttribute('role','row');cell.setAttribute('role','cell');cell.setAttribute('aria-colspan','4');
+      empty.append(cell);rowsEl.append(empty);
+    }
+    count.hidden=!search.value.trim();
+    count.textContent=fmt(list.length)+' '+t(list.length===1?'matching entry':'matching entries');
+    measure();out.scrollLeft=oldLeft;
+    if(following())scrollToLatest();
+    else if(resetScroll)out.scrollTop=0;
+    else if(anchor&&trapped.has(anchor.id)){
+      const target=trapped.get(anchor.id).entry.getBoundingClientRect();
+      out.scrollTop+=target.top-out.getBoundingClientRect().top-anchor.offset;
+    }else out.scrollTop=anchor?0:oldTop;
+    lastScrollTop=out.scrollTop;
+  };
+  const cancel=()=>{
+    generation++;LOG_ABORT?.abort();LOG_ABORT=null;pending=false;
   };
   const pull=async()=>{
-    if(!$('#lg-out')){clearInterval(LOG_TIMER);return;}
-    const level=$('#lg-level').value;
-    const d=await j(`/api/v1/log/tail?since=${since}&level=${level}`).catch(()=>null);
-    if(!d) return;
-    paint(d.items||[]); since=d.latest||since;
+    if(!current()||pending||paused||document.hidden||state==='unauthorized'||state==='forbidden')return;
+    const requestGeneration=generation,reset=refetch,controller=new AbortController();
+    const cursor=reset?0:since,requestedLevel=level.value;
+    LOG_ABORT=controller;pending=true;
+    const timeout=setTimeout(()=>controller.abort(),10000);
+    try{
+      // Initial snapshots stay small; incremental polls can recover the entire retained ring.
+      const limit=reset?200:1000;
+      const response=await fetch('/api/v1/log/tail?since='+cursor+'&level='+encodeURIComponent(requestedLevel)+'&limit='+limit,{signal:controller.signal,cache:'no-store'});
+      if(!current()||generation!==requestGeneration)return;
+      if(!response.ok){setStatus(response.status===401?'unauthorized':response.status===403?'forbidden':'reconnecting');if(!loaded)render();return;}
+      const data=await response.json();
+      if(!current()||generation!==requestGeneration)return;
+      if(!Array.isArray(data?.items)||!Number.isSafeInteger(data.latest)||data.latest<0)throw new Error('Invalid log response');
+      if(!reset&&data.latest<since){refetch=true;setStatus('reconnecting');return;}
+      const incoming=data.items.filter(r=>Number.isSafeInteger(r?.seq)&&r.seq>cursor&&r.seq<=data.latest&&
+        typeof r.at==='string'&&typeof r.level==='string'&&typeof r.name==='string'&&typeof r.message==='string');
+      if(incoming.length!==data.items.length)throw new Error('Invalid log record');
+      if(reset){records=[];trapped.clear();rowsEl.replaceChildren();expanded=null;}
+      const byId=new Map(records.map(r=>[r.seq,r]));
+      for(const r of incoming)byId.set(r.seq,{...r,timestamp:_parseUtc(r.at)?.getTime()??0});
+      records=[...byId.values()].sort((a,b)=>a.seq-b.seq).slice(-1000);
+      since=data.latest;refetch=false;loaded=true;lastSuccess=Date.now();setStatus('live');
+      if(reset||incoming.length||!rowsEl.childNodes.length)render();
+    }catch(_){
+      if(current()&&generation===requestGeneration){setStatus('reconnecting');if(!loaded)render();}
+    }finally{
+      clearTimeout(timeout);
+      if(LOG_ABORT===controller)LOG_ABORT=null;
+      if(generation===requestGeneration)pending=false;
+    }
   };
-  $('#lg-level').onchange=()=>{since=0;$('#lg-out').textContent='';pull();};
-  $('#lg-utc').onchange=()=>{window._logUtc=!!$('#lg-utc').checked;since=0;$('#lg-out').textContent='';pull();};
-  await pull();
+  const changeLevel=()=>{
+    save();refetch=true;cancel();
+    if(!paused){setStatus('loading');pull();}
+    render({resetScroll:true});
+  };
+  sourceOptions();updateSortHeader();setStatus('loading');render();
+  $('#lg-sort').onclick=()=>{
+    newestFirst=!newestFirst;readingBack=false;expanded=null;
+    save();updateSortHeader();render({resetScroll:true});
+  };
+  level.onchange=changeLevel;
+  source.onchange=()=>{sourcePreference=source.value;save();render({resetScroll:true});};
+  search.oninput=()=>render({resetScroll:true});
+  utc.onchange=()=>{save();setStatus(state);render({reformat:true});};
+  follow.onchange=()=>{
+    save();readingBack=false;
+    if(follow.checked){expanded=null;measure();scrollToLatest();}
+  };
+  pause.onclick=()=>{
+    paused=!paused;pausedAt=paused?Date.now():0;
+    if(paused)cancel();
+    setStatus(state);if(!paused)pull();
+  };
+  $('#lg-reset').onclick=()=>{
+    const changed=level.value!=='INFO';search.value='';sourcePreference='';source.value='';level.value='INFO';save();
+    if(changed)changeLevel();else render({resetScroll:true});
+  };
+  const copyButton=$('#lg-copy');
+  copyButton.onclick=async()=>{
+    const text=selected().map(copyEntry).join('\n');
+    if(!text){toast('No matching log entries to copy');return;}
+    try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);if(current())toast('Copied');return;}}catch{}
+    if(!current())return;
+    const box=make('textarea');box.readOnly=true;box.value=text;box.rows=4;box.setAttribute('aria-label',t('Copy logs'));
+    feedback.hidden=false;feedback.replaceChildren(box);box.focus();box.select();
+    try{
+      if(document.execCommand&&document.execCommand('copy')){
+        feedback.hidden=true;feedback.replaceChildren();
+        copyButton.focus({preventScroll:true});
+        toast('Copied');
+      }else toast('Select the text and copy it');
+    }
+    catch{toast('Select the text and copy it');}
+    refreshLayout();
+  };
+  const visible=()=>{if(!document.hidden){refreshLayout();pull();}};
+  const observer=typeof ResizeObserver==='function'?new ResizeObserver(refreshLayout):null;
+  observer?.observe(card.querySelector('.logs-heading'));observer?.observe(card.querySelector('.logs-filters'));observer?.observe(card.querySelector('.logs-toolbar'));observer?.observe(feedback);
+  if(topBar)observer?.observe(topBar);
+  refreshLayout();
+  out.addEventListener('scroll',readFollowPosition,{passive:true});
+  window.addEventListener('resize',refreshLayout);window.visualViewport?.addEventListener('resize',refreshLayout);
+  document.addEventListener('visibilitychange',visible);
+  RENDER._logsDispose=()=>{
+    cancel();clearInterval(LOG_TIMER);LOG_TIMER=null;
+    if(resizeFrame)cancelAnimationFrame(resizeFrame);
+    out.removeEventListener('scroll',readFollowPosition);
+    observer?.disconnect();window.removeEventListener('resize',refreshLayout);
+    window.visualViewport?.removeEventListener('resize',refreshLayout);document.removeEventListener('visibilitychange',visible);
+    RENDER._logsDispose=null;
+  };
   LOG_TIMER=setInterval(pull,2000);
+  await pull();
 };
 
 // --- Themes ----------------------------------------------------------------
