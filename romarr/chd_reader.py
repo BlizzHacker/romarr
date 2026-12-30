@@ -31,6 +31,8 @@ SECTOR = 2352
 SUBCODE = 96
 _HEADER = 124
 _TRACK_TAGS = (b"CHT2", b"CHTR")
+#: A GD-ROM's tracks (Dreamcast), as chdman writes them from a GDI or a cue sheet.
+_GD_TAG = b"CHGD"
 _MAX_METADATA = 256
 _MAX_HUNK = 1 << 20
 _CACHE = 8
@@ -222,13 +224,15 @@ class ChdCd:
     def _tracks(self):
         """CD track metadata, in order, as dicts with number, type, frames, and start frame."""
         rows, offset, seen = [], self.meta_at, set()
+        self.gdrom = False
         while offset:
             if offset in seen or len(seen) >= _MAX_METADATA:
                 raise ValueError("Invalid CHD metadata")
             seen.add(offset)
             entry = self._read(offset, 16)
             size = int.from_bytes(entry[5:8], "big")
-            if entry[:4] in _TRACK_TAGS:
+            if entry[:4] in _TRACK_TAGS or entry[:4] == _GD_TAG:
+                self.gdrom = self.gdrom or entry[:4] == _GD_TAG
                 text = self._read(offset + 16, min(size, 1024)).split(b"\0", 1)[0].decode("ascii", "replace")
                 fields = _track_fields(text)
                 try:
@@ -241,11 +245,16 @@ class ChdCd:
         rows.sort(key=lambda row: row["number"])
         if not rows or [row["number"] for row in rows] != list(range(1, len(rows) + 1)):
             raise ValueError("No CD tracks in this CHD")
-        start = 0
+        start = lba = 0
         for row in rows:
             row["start"] = start
-            # chdman pads every track to a multiple of four frames.
+            # Where the track is on the disc. chdman pads every track in the
+            # CHD to a multiple of four frames, but not on the disc; a GD-ROM
+            # track's own padding (PAD) is already counted in its FRAMES, so the
+            # high-density area's first track starts at sector 45000.
+            row["lba"] = lba
             start += row["frames"] + (-row["frames"] % 4)
+            lba += row["frames"]
         if start > self.hunks * self.frames_per_hunk:
             raise ValueError("Invalid CHD track layout")
         return rows
@@ -436,5 +445,47 @@ class TrackStream:
             frame, within = divmod(self.position, SECTOR)
             take = min(SECTOR - within, end - self.position)
             out += self.chd.frame(self.first + frame)[within:within + take]
+            self.position += take
+        return bytes(out)
+
+
+class SectorStream:
+    """A CD or GD-ROM CHD's data tracks as one file of 2048-byte sectors, by disc sector number.
+
+    A GD-ROM's file system addresses sectors from the start of the disc
+    (its high-density area starts at 45000) and a file may lie in a later
+    track than the one holding the volume descriptor, so reads are not
+    confined to one track. A sector in an audio track, or past the last
+    track, is refused with ValueError.
+    """
+
+    def __init__(self, chd):
+        self.chd = chd
+        self.size = sum(track["frames"] for track in chd.tracks) * 2048
+        self.position = 0
+
+    def seek(self, offset, whence=0):
+        self.position = offset if whence == 0 else self.position + offset if whence == 1 else self.size + offset
+        return self.position
+
+    def tell(self):
+        return self.position
+
+    def _sector(self, number):
+        for track in self.chd.tracks:
+            if track["lba"] <= number < track["lba"] + track["frames"]:
+                offset = DATA_OFFSET.get(track["type"].upper())
+                if offset is None:
+                    raise ValueError("Not a data sector")
+                return self.chd.frame(track["start"] + number - track["lba"])[offset:offset + 2048]
+        raise ValueError("Sector outside the disc")
+
+    def read(self, size=-1):
+        end = self.size if size < 0 else min(self.size, self.position + size)
+        out = bytearray()
+        while self.position < end:
+            number, within = divmod(self.position, 2048)
+            take = min(2048 - within, end - self.position)
+            out += self._sector(number)[within:within + take]
             self.position += take
         return bytes(out)

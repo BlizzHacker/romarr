@@ -18,11 +18,14 @@ from . import chd_reader
 
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
-           "genesis-slash-megadrive": 1}
+           "genesis-slash-megadrive": 1, "dc": 40}
 FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "gba": {".gba"}, "nes": {".nes"},
            "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
            # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
-           "genesis-slash-megadrive": {".md", ".gen", ".bin"}}
+           "genesis-slash-megadrive": {".md", ".gen", ".bin"},
+           # A GD-ROM is hashed from a CHD only, for now: its high-density area
+           # is a separate track a cue sheet or GDI places at sector 45000.
+           "dc": {".chd"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
@@ -90,12 +93,12 @@ def _track(path, root):
 class _Disc:
     """Read bounded directory records and sectors from a conventional ISO9660 disc."""
 
-    def __init__(self, stream, track, layouts):
+    def __init__(self, stream, track, layouts, volume=16):
         self.stream = stream
         for self.stride, offset in layouts:
             self.base = track * self.stride + offset
             try:
-                pvd = self.sector(16)
+                pvd = self.sector(volume)
             except ValueError:
                 continue
             if pvd.startswith(b"\x01CD001") and pvd[128:130] == b"\x00\x08":
@@ -158,6 +161,42 @@ def _chd_disc(stream):
     if offset is None:
         raise ValueError("Unsupported first track")
     return _Disc(chd_reader.TrackStream(chd, track), 0, ((chd_reader.SECTOR, offset),))
+
+#: A GD-ROM's IP.BIN begins with this hardware ID (https://mc.pp.se/dc/ip0000.bin.html).
+_KATANA = b"SEGA SEGAKATANA "
+
+
+def _dreamcast_hash(chd):
+    """RetroAchievements' Dreamcast hash: IP.BIN's first 256 bytes, then the boot file's bytes.
+
+    As rcheevos `rc_hash_dreamcast`: IP.BIN is the first sector of track 3,
+    where a GD-ROM's high-density area starts, and names the boot file (at
+    byte 96, up to 16 characters before a space). The file is found through
+    track 3's ISO9660 volume, whose sector numbers count from the start of the
+    disc, and is read from whichever track holds it, usually the last. As in
+    `rc_hash_cd_file`, the file's own length is hashed, up to 64 MiB.
+    """
+    if len(chd.tracks) < 3 or chd_reader.DATA_OFFSET.get(chd.tracks[2]["type"].upper()) is None:
+        return None
+    first = chd.tracks[2]["lba"]
+    disc = _Disc(chd_reader.SectorStream(chd), 0, ((2048, 0),), volume=first + 16)
+    meta = disc.sector(first)[:256]
+    if not meta.startswith(_KATANA):
+        return None
+    boot = re.match(rb"[^ \t\n\v\f\r]{1,16}", meta[96:112])
+    if boot is None:
+        return None
+    file = disc.find(boot[0])
+    if file is None:
+        return None
+    sector, size = file
+    size = min(size, LIMIT)
+    if not size:
+        return None
+    digest = hashlib.md5(meta, usedforsecurity=False)  # nosec B324: public content identifier
+    for i in range((size + 2047) // 2048):
+        digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
+    return digest.hexdigest()
 
 def _boot_hash(disc):
     """RetroAchievements' PlayStation hash: the boot executable's name, then its bytes."""
@@ -350,6 +389,9 @@ def rom_hash(path, platform, root):
                     left -= len(data)
             return digest.hexdigest()
 
+        if platform == "dc":
+            with path.open("rb") as stream:
+                return _dreamcast_hash(chd_reader.ChdCd(stream))
         if path.suffix.lower() == ".chd":
             with path.open("rb") as stream:
                 return _boot_hash(_chd_disc(stream))
