@@ -509,19 +509,19 @@ def test_the_checked_release_is_the_one_repaired_after_a_reorder(managed_chromiu
     page = browser.new_page()
     a = {"name": "Game (USA)", "hash": "a" * 32, "english": "explicit", "patch_url": "", "bases": []}
     b = {"name": "Game (Europe)", "hash": "b" * 32, "english": "region", "patch_url": "", "bases": []}
-    posts = []
-    state = _serve(page, cases=({**CASE, "state": "requested", "history": FAILED_SEARCH[1:], "candidates": [a, b]},),
-                   posts=posts)
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": FAILED_SEARCH[1:], "candidates": [a, b]},))
     page.clock.install()
     page.goto("http://romarr.test/#repairs")
     card = page.locator(".repair-case")
     card.get_by_text("Game (Europe)", exact=True).click()
-    # The criteria change while the page is open: the next poll ranks Europe first.
-    state["cases"] = [{**state["cases"][0], "candidates": [b, a]}]
+    # The criteria change while the page is open: the next poll ranks Europe
+    # first. The same poll brings a failed search, so its arrival is visible.
+    state["cases"] = [{**state["cases"][0], "candidates": [b, a], "history": FAILED_SEARCH}]
     page.clock.run_for(8_500)
-    card.get_by_role("button", name="Repair With This Release", exact=True).click()
-    pw.expect(card.locator(".repair-step.is-active")).to_contain_text("Find")
-    assert posts[-1]["hash"] == "b" * 32, posts
+    pw.expect(card.locator(".repair-state")).to_have_text("Needs Attention")
+    with page.expect_request("**/api/v1/repairs/repair") as sent:
+        card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    assert json.loads(sent.value.post_data)["hash"] == "b" * 32
 
 
 def test_a_refusal_stays_through_polls_until_the_repair_moves_on(managed_chromium):

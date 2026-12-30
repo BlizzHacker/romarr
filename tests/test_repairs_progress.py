@@ -231,3 +231,13 @@ def test_a_supported_copy_after_a_failed_search_opens_on_replace():
                            state="both-present")
     assert out["current"] == "replace" and out["outcome"]["stage"] == "replace"
     assert steps(out)["find"]["status"] == "skipped", "the old search no longer matters"
+
+
+def test_a_kept_download_that_imports_on_retry_moves_on_to_replace():
+    out = repairs.progress(newest_first(
+        WANTED, ev("grabbed", release="Base (Japan)"),
+        ev("failed", "RetroAchievements could not be reached for the patch; the download is kept for a retry."),
+        ev("patched", "Clean base x patched with Fix.bps from https://example/x"),
+        ev("imported", "/roms/snes/Game (En).sfc (copy)")), state="requested")
+    assert out["outcome"] is None and out["current"] == "replace"
+    assert steps(out)["verify"]["status"] == "done" and "Queue" not in steps(out)["verify"]["detail"]

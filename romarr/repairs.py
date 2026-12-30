@@ -529,12 +529,14 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
                     steps[outcome["stage"]]["detail"] += " " + note
                     outcome["message"] += " " + note
         elif kind == "patched":
-            patched = True
+            # A file that patched and verified settles any failure before it (a retry went through).
+            patched, outcome, blocked = True, None, []
             skip_search()
             mark("verify", "done", "Patched", _plain(kind, detail), detail, at)
             if steps["replace"]["status"] == "pending":
                 steps["replace"].update(status="active", summary="Replacing")
         elif kind == "imported":
+            outcome, blocked = None, []
             skip_search()
             if steps["verify"]["status"] != "done":
                 mark("verify", "done", "Exact hash", _plain(kind, detail), detail, at)
