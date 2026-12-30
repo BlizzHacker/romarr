@@ -69,6 +69,7 @@ import time
 import unicodedata
 
 import requests
+import zlib
 
 from .backlog import BacklogStore, fetch_pc_compatibility, pc_intel_links
 from .backlog_tables import backlog_file
@@ -8574,7 +8575,13 @@ class ROMarr:
                 title = self._ra_catalogue.title(case.platform, key, case.game_id) or title
             ranked, hidden = self._repair_candidates(case)
             row = case.to_dict()
+            known = resolve(case.platform)
             row.update(title=title, hidden=hidden,
+                       # Every supported release, including any your criteria hide.
+                       supported_hashes=[c.hash for c in case.candidates],
+                       # The platform as ROMarr names it, for searching: a handoff
+                       # may say `sfc` where ROMarr says `snes`. "" when unknown.
+                       search_platform=known.slug if known is not None else "",
                        also_at=also_at.get((case.platform, case.current_hash), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
                                                 requested=requested),
@@ -8588,9 +8595,11 @@ class ROMarr:
         """One release of a repair case for the page: its clean bases, and the one in the library."""
         row = {k: c[k] for k in ("name", "hash", "english", "patch_url", "patch_base_hash")}
         row["bases"] = [{"name": b.name, "hash": b.hash} for b in repairs.bases_for(case, c["hash"])]
+        row["bases_from"] = "listed" if row["bases"] else ""
         if c["patch_url"] and not row["bases"]:
             # RetroAchievements named no base: a loaded DAT may name the original.
             row["bases"] = self._dat_bases(case.platform, c["name"])
+            row["bases_from"] = "dat" if row["bases"] else ""
         base_hash = c["patch_base_hash"] or (row["bases"][0]["hash"] if len(row["bases"]) == 1 else "")
         base = owned.get((case.platform, base_hash)) if base_hash else None
         if base is not None:
@@ -8636,6 +8645,13 @@ class ROMarr:
             code, out = self.request_replacement(game, case["platform"], case["current_file"],
                                                  [pick["hash"]], names=[pick["name"]], search=True)
             return self._repair_outcome(code, out, "search", f"the release {pick['name']}")
+        if not pick.get("patch_base_hash") and pick.get("bases_from") != "listed":
+            # No base named by RetroAchievements or a handoff, only the DAT name's
+            # guess or none at all: the patch itself says.
+            checked = self._bases_by_patch(case, pick)
+            if isinstance(checked, tuple):
+                return checked
+            pick = checked
         base = pick.get("patch_base")
         if base and self._patchable_in_place(base):
             try:
@@ -8663,6 +8679,141 @@ class ROMarr:
                                              bases=[b["hash"] for b in bases], search=True)
         what = "the clean base " + " or ".join(names) if names else "the clean base"
         return self._repair_outcome(code, out, "base-and-patch", what + ", to patch on import")
+
+    def _bases_by_patch(self, case: dict, pick: dict):
+        """The release to build `pick` from, by the patch's own record of its base.
+
+        BPS and UPS patches record the size and CRC32 of the ROM they are made
+        for. When one of them is the case's own file, that file is patched;
+        when one is a DAT entry for the platform, that entry is the base to
+        download, whatever the release's name suggests. When the patch names
+        a ROM neither is, the repair stops here and says so, before anything
+        is downloaded. A patch that records nothing (IPS), or a fetch that
+        fails, leaves the choice as it was. Returns the pick to go on with,
+        or the (status, answer) to return.
+        """
+        slug = case["platform"]
+        try:
+            fetched, _ = self._fetch_retroachievements_patches(slug, pick["hash"])
+        except (rom_patches.PatchError, BlockingIOError):
+            return pick
+        records = [rom_patches.source_of(blob, Path(str(name)).suffix) for name, blob in fetched]
+        sources = {found for found in records if found}
+        unrecorded = any(found is None for found in records)  # an IPS member, say
+        if not sources:
+            return pick
+        try:
+            current = replacement.replacement_target(case["current_file"], self._replacement_roots())
+            held = retroachievements.rom_bytes(current, slug, rom_patches.MAX_ROM)
+        except ValueError:
+            held = None
+        if held is not None and (len(held[1]), zlib.crc32(held[1]) & 0xffffffff) in sources:
+            return dict(pick, bases=[], patch_base=None)  # the case's own file is the base
+        bases = self._dat_bases_by_crc(slug, sources)
+        if bases:
+            return dict(pick, bases=bases, patch_base=self._owned_base(slug, bases))
+        if unrecorded or self._unchecked_dat_bases(slug, pick.get("bases") or []):
+            # A member that records no base (IPS), or a DAT entry with no CRC32 to
+            # check against: the exact output hash still decides, as before.
+            return pick
+        wanted = " or ".join(f"CRC32 {crc:08x} ({size:,} bytes)" for size, crc in sorted(sources))
+        return 409, {"ok": False, "error": (
+            f"RetroAchievements' patch for {pick['name']} is made for a ROM with {wanted}, which is "
+            "neither your file nor a release in your loaded DATs, so ROMarr cannot build it. "
+            "Nothing was downloaded. Another release of this case may be buildable.")}
+
+    def _owned_base(self, slug: str, bases: list[dict]) -> dict | None:
+        """The library file holding one of these bases, as a repair's `patch_base`, or None."""
+        wanted = {b["hash"] for b in bases}
+        for found in self._library_ra_files():
+            if found["platform"] == slug and found["hash"] in wanted:
+                row = found["row"]
+                return {"id": str(row.id), "library_id": str(row.library_id or ""),
+                        "source": str(row.source or "")}
+        return None
+
+    def _unchecked_dat_bases(self, slug: str, bases: list[dict]) -> bool:
+        """Whether a loaded DAT lists one of these bases without a CRC32 to check it by."""
+        wanted = self._retired_platform(slug)
+        for dat in getattr(self._dats_now(), "dats", None) or ():
+            if self._retired_platform(self._dat_platform(dat.name)) != wanted:
+                continue
+            for base in bases:
+                game = dat.games.get(base.get("name", ""))
+                if game is not None and game.roms and not str(game.roms[0].crc or "").strip():
+                    return True
+        return False
+
+    def _dat_bases_by_crc(self, slug: str, sources: set) -> list[dict]:
+        """The DAT entries for a platform with one of these (size, CRC32)s, as [{"name", "hash"}]."""
+        wanted = self._retired_platform(slug)
+        found = []
+        for dat in getattr(self._dats_now(), "dats", None) or ():
+            if self._retired_platform(self._dat_platform(dat.name)) != wanted:
+                continue
+            for size, crc in sorted(sources):
+                match = dat.lookup(crc=f"{crc:08x}", size=size)
+                rom = match.rom if match.ok else None
+                if rom is None or int(rom.size or 0) != size:
+                    continue
+                digest = str(rom.md5 or "").lower()
+                if (retroachievements.HASH.fullmatch(digest)
+                        and not (wanted in ("nes", "snes") and size % 1024)
+                        and all(b["hash"] != digest for b in found)):
+                    found.append({"name": match.game, "hash": digest})
+        return found
+
+    def remove_unsupported_copy(self, key) -> tuple[int, dict]:
+        """Delete a case's unsupported file when a supported copy is already beside it.
+
+        Only for a case that is both-present: a release RetroAchievements
+        supports is in the same library as the case's own file. The file goes
+        through the verified retire path (never the supported copy, never
+        outside the library root, never through a symlink), RomM's entry for
+        it is cleaned up as after a repair, and a Wanted replacement request
+        that still points at it ends.
+        """
+        if not isinstance(key, str) or len(key) > 200:
+            return 400, {"ok": False, "error": "key is required"}
+        case = next((c for c in self.repair_cases()["cases"] if c["key"] == key), None)
+        if case is None:
+            return 404, {"ok": False, "error": "That repair case is no longer listed."}
+        if case["state"] != "both-present" or not case["current_file"]:
+            return 409, {"ok": False, "error": "Only a file whose supported copy is already in the "
+                                               "library can be removed this way."}
+        try:
+            current = replacement.replacement_target(case["current_file"], self._replacement_roots())
+        except ValueError as err:
+            return 409, {"ok": False, "error": f"The file cannot be removed: {err}."}
+        roots = sorted((r.resolve() for r in self._replacement_roots() if current.is_relative_to(r.resolve())),
+                       key=lambda r: len(r.parts), reverse=True)
+        if not roots:
+            return 409, {"ok": False, "error": "The file is not inside a library."}
+        root = roots[0]
+        hashes = set(case.get("supported_hashes") or ()) | {c["hash"] for c in case["candidates"]}
+        kept = [Path(f["path"]) for f in self._library_ra_files()
+                if f["platform"] == case["platform"] and f["hash"] in hashes
+                and Path(f["path"]).resolve().is_relative_to(root)
+                and Path(f["path"]).resolve() != current]
+        if not kept:
+            return 409, {"ok": False, "error": "The supported copy is not in the same library as this "
+                                               "file, so it is kept."}
+        cfg, backend = next(((c, lib) for c, lib in self.game_libraries
+                             if self.library_root(c).resolve() == root), ({}, None))
+        game = case["title"] or Path(case["current_name"]).stem
+        retired = self._retire_file(current, kept, root, game=game, slug=case["platform"],
+                                    label=str(cfg.get("name") or ""), release=kept[0].name)
+        if not retired.ok:
+            return 409, {"ok": False, "error": f"The file was kept: {retired.detail}."}
+        for wanted in list(self.store.wanted):
+            if wanted.replaces and Path(wanted.replaces) == current:
+                self.store.fulfil(wanted.game, wanted.platform)
+        if backend is not None and self.store.settings.get("rescan_after_import", True):
+            self._rescan_library(backend, cfg, case["platform"],
+                                 platform_folders=self.platform_folders(cfg))
+        return 200, {"ok": True, "removed": str(current), "kept": [str(k) for k in kept],
+                     "message": f"Removed {current.name}. {kept[0].name}, which RetroAchievements "
+                                "supports, stays."}
 
     def _repair_staging_dir(self) -> Path:
         folder = self.store.path.parent / "cache" / "repair-staging"
@@ -9617,6 +9768,13 @@ class ROMarr:
         requeued = False
         returned_wanted = False
         imported = 0
+        if isinstance(entry, dict) and entry.get("refused_hash"):
+            # Refused for its RetroAchievements hash: a known wrong release for the
+            # request that fetched it. Recovering it could only file the copy the
+            # repair turned down, or search for the game with no hash required.
+            return {"deleted": True, "requeued": False, "imported": 0, "wanted": False,
+                    "message": "Removed from blocklist. It was refused for its RetroAchievements "
+                               "hash, so it is not imported or searched for again."}
         if isinstance(entry, dict):
             title = str(entry.get("title") or "").strip()
             game = str(entry.get("game") or title).strip()
@@ -10974,8 +11132,8 @@ class ROMarr:
         run of the name's leading tags that is exactly a DAT entry for this
         platform, in any loaded DAT, wins; the patched name itself never does.
         For cartridges a No-Intro ROM's MD5 is its RetroAchievements hash, but
-        for NES only without the 16-byte iNES header, so a Headered DAT's entry
-        is not used. The base and the patched output are still checked by hash
+        for NES and SNES only without a header (iNES, or a 512-byte copier
+        header), so a headered entry is not used. The base and the patched output are still checked by hash
         before anything is filed. Never waits for DATs still loading.
         """
         dats = getattr(self._dats_now(), "dats", None) or ()
@@ -10994,8 +11152,8 @@ class ROMarr:
                 if game is None or len(game.roms) != 1:
                     continue
                 rom = game.roms[0]
-                if wanted == "nes" and int(rom.size or 0) % 1024:
-                    continue  # an iNES header in the DAT's file: not the RetroAchievements hash
+                if wanted in ("nes", "snes") and int(rom.size or 0) % 1024:
+                    continue  # an iNES or copier header in the DAT's file: not the RetroAchievements hash
                 digest = str(rom.md5 or "").lower()
                 if retroachievements.HASH.fullmatch(digest):
                     return [{"name": name, "hash": digest}]
@@ -18242,8 +18400,11 @@ class ROMarr:
                                             f"Base SHA-256: {hashlib.sha256(base).hexdigest()}; "
                                             f"Output SHA-256: {hashlib.sha256(result).hexdigest()}")))
             return name
+        # The base itself is the right one: its block carries its hash, so a later
+        # request that wants this base (another release patched from it) lifts it.
         refuse(f"The clean base {digest} arrived, but no RetroAchievements patch turns it into "
-               f"a release this request requires: {'; '.join(reasons) or 'no patch listed'}.", True)
+               f"a release this request requires: {'; '.join(reasons) or 'no patch listed'}.", True,
+               digest)
         raise AssertionError("unreachable")
 
     def _retire_replaced(self, queue_item, platform, outcomes, target_cfg, label: str) -> None:
@@ -23315,6 +23476,12 @@ def make_handler(service: ROMarr):
                     return self._json(409, {"ok": False, "error": "Turn on RetroAchievements compatibility "
                                                                    "in Media Management to repair files."})
                 code, result = service.repair_case(body.get("key"), body.get("hash"))
+                return self._json(code, result)
+            if route.path == "/api/v1/repairs/remove-copy":
+                if not service.retroachievements_compatibility():
+                    return self._json(409, {"ok": False, "error": "Turn on RetroAchievements compatibility "
+                                                                   "in Media Management to repair files."})
+                code, result = service.remove_unsupported_copy(body.get("key"))
                 return self._json(code, result)
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})

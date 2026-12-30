@@ -263,3 +263,83 @@ def test_a_title_lookup_that_cannot_answer_counts_as_skipped(library, monkeypatc
     assert out["cases"] == [] and out["summary"]["skipped"] == 1, out["summary"]
     monkeypatch.setattr(ra.Catalogue, "games_named", lambda _s, p, k, name: {"status": "no_match"})
     assert svc.repair_cases()["summary"]["skipped"] == 0, "no set by that title is an answer, not a skip"
+
+
+# -- a supported copy already beside the case's file ------------------------------
+
+@pytest.fixture
+def both_present(library, monkeypatch):
+    """Alien 3's unsupported Rev 1 zip, with the supported USA release beside it."""
+    svc, root, rev1, base, old_ct = library
+    usa = root / "snes" / "Alien 3 (USA).sfc"
+    usa.write_bytes(USA)
+    rows, *rest = svc._library_cache
+    svc._library_cache = (rows + [Game(str(usa), "Alien 3", platform="snes", library_id="folder1",
+                                       source="ROMs", local_path=str(usa), file_name=usa.name)], *rest)
+    supported = {md5(SNES_BASE): 2374, md5(USA): 273}
+    monkeypatch.setattr(ra.Catalogue, "check", lambda _s, p, k, d: (
+        {"status": "available", "game_id": supported[d], "achievements": 30} if d in supported
+        else {"status": "no_match"}))
+    case = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    assert case["state"] == "both-present"
+    return svc, root, rev1, usa, case
+
+
+def test_the_unsupported_copy_beside_a_supported_one_can_be_removed(both_present):
+    svc, root, rev1, usa, case = both_present
+    svc.store.want("Alien 3", "snes")
+    code, out = svc.remove_unsupported_copy(case["key"])
+    assert code == 200 and out["ok"], out
+    assert not rev1.exists() and usa.read_bytes() == USA, "only the unsupported file goes"
+    assert "Alien 3 (USA).sfc" in out["message"]
+    assert any(e["kind"] == "replaced" and rev1.name in e["detail"] for e in svc.store.history(20))
+
+
+def test_a_case_without_a_supported_copy_beside_it_keeps_its_file(library):
+    svc, root, rev1, base, old_ct = library
+    case = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    assert case["state"] == "open"
+    code, out = svc.remove_unsupported_copy(case["key"])
+    assert code == 409 and rev1.exists(), out
+
+
+def test_a_supported_copy_in_another_library_does_not_count(both_present, tmp_path):
+    svc, root, rev1, usa, case = both_present
+    elsewhere = tmp_path / "other" / "snes"
+    elsewhere.mkdir(parents=True)
+    usa.rename(elsewhere / usa.name)
+    svc.game_libraries = svc.game_libraries + [({"id": "other", "name": "Other", "path": str(tmp_path / "other")},
+                                                 svc.game_libraries[0][1])]
+    rows, *rest = svc._library_cache
+    svc._library_cache = ([r for r in rows if r.local_path != str(usa)]
+                          + [Game(str(elsewhere / usa.name), "Alien 3", platform="snes", library_id="other",
+                                  source="Other", local_path=str(elsewhere / usa.name), file_name=usa.name)],
+                          *rest)
+    case = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    code, out = svc.remove_unsupported_copy(case["key"])
+    assert code == 409 and rev1.exists(), out
+
+
+def test_remove_copy_needs_the_switch_over_http(both_present):
+    svc, root, rev1, usa, case = both_present
+    server, url = served(svc)
+    try:
+        svc.store.update_settings({"retroachievements_compatibility": False})
+        off = requests.post(url + "/api/v1/repairs/remove-copy", json={"key": case["key"]},
+                            headers={"X-Api-Key": "k"}, timeout=10)
+        assert off.status_code == 409 and rev1.exists()
+        svc.store.update_settings({"retroachievements_compatibility": True})
+        on = requests.post(url + "/api/v1/repairs/remove-copy", json={"key": case["key"]},
+                           headers={"X-Api-Key": "k"}, timeout=10)
+        assert on.status_code == 200 and not rev1.exists(), on.text
+    finally:
+        server.shutdown()
+
+
+def test_the_copy_to_keep_may_be_one_the_criteria_hide(both_present, monkeypatch):
+    svc, root, rev1, usa, case = both_present
+    monkeypatch.setattr(ROMarr, "_repair_candidates", lambda self, case: ([], len(case.candidates)))
+    case = next(c for c in svc.repair_cases()["cases"] if c["game_id"] == 273)
+    assert case["candidates"] == [] and case["state"] == "both-present"
+    code, out = svc.remove_unsupported_copy(case["key"])
+    assert code == 200 and not rev1.exists() and usa.exists(), out

@@ -286,7 +286,10 @@ def test_a_fix_patch_that_does_not_fit_changes_nothing(fix_patch):
     svc, root, rev1, case, patches = fix_patch
     patches[:] = [("Fix.ups", ups(b"\x07" * len(FIXED), FIXED))]
     code, out = svc.repair_case(case["key"], md5(FIXED))
-    assert code == 400 and "does not fit your file" in out["error"], out
+    # The UPS patch records the ROM it is made for, and the file is not it:
+    # refused before anything is patched or downloaded.
+    assert code == 409 and "is made for a ROM with CRC32" in out["error"], out
+    assert "Nothing was downloaded" in out["error"]
     assert rev1.exists() and not list((root / "snes").glob("*Fix*"))
 
 

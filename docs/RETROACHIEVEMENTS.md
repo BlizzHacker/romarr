@@ -195,11 +195,21 @@ case's `key` and the release's `hash`):
   patched from `Tomato Adventure (Japan)`. The longest run of the name's
   leading tags that is exactly an entry in any loaded DAT for the platform is
   taken, with its MD5 as the base's hash; for cartridges a No-Intro ROM's MD5
-  is its RetroAchievements hash. For NES that holds only without the 16-byte
-  iNES header, so only a Headerless DAT's entries are used. DATs still
+  is its RetroAchievements hash. For NES and SNES that holds only without a
+  header (iNES, or a 512-byte copier header), so a headered entry is not used. DATs still
   loading are not waited for: their bases appear once they are loaded. The base and the patched output are both still
   checked by hash, so a DAT entry that is not the patch's base only means no
   download fits.
+- **The patch's own record of its base comes first.** BPS and UPS patches
+  record the size and CRC32 of the ROM they are made for. When neither
+  RetroAchievements nor the handoff names a base, **Repair With This Release**
+  fetches the patch first. If the case's own file is that ROM, it is patched.
+  If a loaded DAT has that ROM, it is the base to download, whatever the
+  release's name suggests. If neither has it, the repair stops before
+  anything is downloaded and names the CRC32. An IPS patch records nothing,
+  so its base is still taken from the name. A downloaded base with the right
+  hash that no patch fits is blocked by that hash, so a later request that
+  wants the same base (another release made from it) lifts the block.
 - **A patched release with no base known at all**, such as a fix patch made
   for the very release you have, is built from the case's own file. So is
   one whose base is the case's own file. ROMarr
@@ -207,6 +217,19 @@ case's `key` and the release's `hash`):
   and imports the output through Manual Import with the release's hash
   expected and the old file to replace. A file the patch does not fit changes
   nothing.
+
+**Remove the Unsupported Copy** appears when a release RetroAchievements
+supports is already in the same library as the case's file (the case shows
+**A supported copy is already in the library**). After you confirm, it deletes
+only the case's own file, through the same checks as a replacement: never the
+supported copy, never outside the library, never through a symlink. RomM's
+entry for it is cleaned up as after a repair, and a replacement request that
+still points at the file ends (`POST /api/v1/repairs/remove-copy`).
+
+Removing a blocklist entry for a release refused for its RetroAchievements
+hash recovers nothing: the download is not imported, and the game is not put
+back on Wanted, since it is a known wrong release for the repair that fetched
+it.
 
 **Import the Staged File** imports a file already on the server through
 Manual Import, with the release's hash expected.

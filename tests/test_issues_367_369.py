@@ -146,3 +146,24 @@ def test_unblock_returns_to_wanted_when_download_not_in_client(tmp_path):
     assert outcome["requeued"] is False
     assert outcome["wanted"] is True
     assert any(w.game == "Metroid Prime" and w.platform == "ngc" for w in service.store.wanted)
+
+
+def test_unblocking_a_release_refused_for_its_hash_recovers_nothing(tmp_path):
+    """A repair refused it for its RetroAchievements hash: neither re-imported nor wanted again."""
+    service = _svc(tmp_path)
+    dl_hash = "d" * 40
+    active = {"hash": dl_hash, "name": "Final Fantasy VI Advance (USA)", "progress": 1.0}
+    service.clients = [_FakeClient(completed=[active], active=[active])]
+    service.block_id(
+        f"btih:{dl_hash}",
+        title="Final Fantasy VI Advance (USA)",
+        reason="RetroAchievements hash 65c1ce92 is not one this request requires",
+        game="Final Fantasy VI: Advance",
+        platform="gba",
+        refused_hash="65c1ce9257960895ab5f81d4e9699fe7",
+    )
+    outcome = service.unblock_and_recover(f"btih:{dl_hash}")
+    assert outcome["deleted"] is True
+    assert outcome["requeued"] is False and outcome["wanted"] is False, outcome
+    assert "refused for its RetroAchievements hash" in outcome["message"]
+    assert not service.queue and not service.store.wanted

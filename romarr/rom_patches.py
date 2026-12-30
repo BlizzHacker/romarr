@@ -164,6 +164,23 @@ def _ips(base: bytes, patch: bytes) -> bytearray:
     return out
 
 
+def source_of(patch: bytes, suffix: str) -> tuple[int, int] | None:
+    """The (size, CRC32) of the ROM a BPS or UPS patch is made for, or None.
+
+    Both formats record it; IPS does not. None too for a patch whose own
+    checksum does not match, so a damaged patch never names a base.
+    """
+    if (suffix.lower(), patch[:4]) not in {(".bps", b"BPS1"), (".ups", b"UPS1")} or len(patch) < 18:
+        return None
+    if _crc(memoryview(patch)[:-4]) != int.from_bytes(patch[-4:], "little"):
+        return None
+    try:
+        size = Reader(patch, 4, len(patch) - 12).number()
+    except PatchError:
+        return None
+    return size, int.from_bytes(patch[-12:-8], "little")
+
+
 def apply(base: bytes, patch: bytes, suffix: str, expected_sha256: str = "") -> bytearray:
     if not base or len(base) > MAX_ROM:
         raise PatchError("Base ROM must be nonempty and at most 64 MiB.")
