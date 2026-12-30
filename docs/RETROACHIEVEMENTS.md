@@ -65,7 +65,8 @@ hash reads is damaged. Only those hunks are read, so a hash does not show
 the rest of the disc is intact. Famicom Disk
 System `.fds` files are not hashed. RomM's platform name `genesis` is read as Genesis / Mega Drive. A zip is read in memory, never extracted, and has no hash when
 it holds no ROM or several, or its ROM is encrypted, damaged, or larger than
-64 MiB. Remote-only games, zipped discs, multi-disc sets, other disc
+64 MiB. A multi-disc game in a folder of its own is checked disc by disc, for
+Repairs (below). Remote-only games, zipped discs, other disc
 platforms, other archives, and other systems are not checked. Patches apply
 to cartridges only. This does
 not yet scan the whole library, filter Games, or affect collection selection.
@@ -146,7 +147,8 @@ A wrong file is refused and counted as the release's fault, so failed download
 handling can replace it while the game stays on Wanted. If ROMarr cannot reach
 the catalogue, or the key is missing, the import is refused without blaming the
 release, so the download is kept for a retry. A file ROMarr cannot hash, such
-as a multi-disc set, cannot meet a requirement and is refused. A single
+as several discs in one download, cannot meet a requirement and is refused; a
+multi-disc repair takes its discs one download at a time (see Repairs). A single
 PlayStation disc is checked as a CHD or ISO, or as a cue with its tracks, and
 a Dreamcast disc as a CHD only.
 
@@ -167,7 +169,11 @@ ranked by your criteria. Cases come from two places:
 
 - **ROMarr's own check.** Each file ROMarr can hash, a cartridge loose or zipped or a
   single PlayStation or Dreamcast disc, is
-  looked up. An unsupported file whose set the title names becomes a case. One
+  looked up. An unsupported file whose set the title names becomes a case. A
+  multi-disc game, which RomM lists as one row named after its folder, is read
+  through the folder's `.m3u` (or, without one, its `(Disc 1)` to `(Disc N)`
+  files) and every disc is hashed; it is a case when any disc is unsupported,
+  and the page lists each disc with whether it is supported. One
   visit fetches up to 50 release lists; the rest follow on later visits.
   File hashes are cached by path, size, and modification time, in memory and in
   `cache/retroachievements-hashes.json` beside ROMarr's data, so after a restart
@@ -269,6 +275,29 @@ case's `key` and the release's `hash`):
   uses and be able to write in ROMarr's staging folders (run it as ROMarr's
   user). A cue/bin replacing a cue/bin, and every download that is not a
   repair, keep the format they arrive in.
+- **A multi-disc game is replaced by a whole set.** Its candidates are the
+  game's complete supported sets: every release named `<title> (Disc n)`,
+  numbered 1 to N without a gap, one hash per disc, such as `Shenmue
+  (Europe) (En,Fr,De,Es)` Discs 1 to 3. A bonus disc without a number
+  (`Shenmue Passport`) is not part of one, and one disc of several never
+  replaces one disc. The request requires every disc's hash and searches for
+  the discs by name, one at a time. Each download that has one of them is
+  held in `held-discs/` beside ROMarr's data, outside the library, so RomM
+  and your frontends never see part of a set; History records a `held`
+  event and the **Verify** step counts the discs held. A disc that arrives
+  as a cue sheet is converted to CHD first, as above; a disc ROMarr cannot
+  hold as one CHD is refused. When the last disc is held, the set is filed
+  as one new folder beside the old one, named after the set, with its discs
+  and an `.m3u` listing them: the discs are copied into a staging folder,
+  every disc is hashed again there, and the folder is renamed into place.
+  Then the old folder is deleted with everything in it, its playlist and
+  any OnionOS `.m3u.onion.bak` included, and RomM's entry for it is cleaned
+  up as for a file. A folder holding a subfolder or a link is kept. Until
+  the last disc arrives the library is unchanged. If the set cannot be
+  filed (a folder with its name is in the way, say), the old folder stays,
+  the discs stay held, the request stops searching, and **Repair With This
+  Release** files the held discs once the cause is fixed, without
+  downloading them again.
 - **A patched release with no base known at all**, such as a fix patch made
   for the very release you have, is built from the case's own file. So is
   one whose base is the case's own file. ROMarr

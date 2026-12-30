@@ -336,6 +336,18 @@ controlled.
   symlink. Protected by
   `tests/test_retroachievements_replace_import.py::test_a_wrong_download_leaves_the_old_file_in_place`
   and `tests/test_replacement.py::test_retire_refuses_a_file_swapped_for_a_symlink`.
+- A multi-disc repair replaces a game's folder only after every disc of the
+  new set has its required RetroAchievements hash and the set is filed as a new
+  folder beside it, each disc hashed again where it was copied. Until then the
+  verified discs are held outside the library, in ROMarr's data folder. The old
+  folder is deleted with everything in it only when it is a real folder (never
+  a symlink) at least two levels inside a library root, never a root or a
+  platform folder, and holds only regular files, none of them just filed: a
+  subfolder or a symlink keeps it all. Each file is removed through the folder
+  opened without following symlinks. Protected by
+  `tests/test_disc_set_repair.py::test_only_a_game_folder_inside_a_platform_folder_can_be_replaced`,
+  `tests/test_disc_set_repair.py::test_a_folder_holding_a_subfolder_a_link_or_a_new_file_is_kept`
+  and `tests/test_repairs_disc_sets.py::test_a_set_that_cannot_be_filed_keeps_the_old_folder_and_its_held_discs`.
 - With a RomM token that has `roms.write`, ROMarr deletes the RomM entry of a
   file it replaced only when RomM reports the file missing and nothing is
   attached to the entry: saves, states, screenshots, notes or collections.

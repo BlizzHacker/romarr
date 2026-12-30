@@ -378,7 +378,8 @@ STATUSES = ("pending", "active", "done", "failed", "warn", "skipped")
 # group with a matching phrase wins; the step after the last finished one
 # takes anything unrecognised.
 _FAILURE_STEPS = (
-    ("replace", ("was not retired", "old file was kept", "could not be retired", "could not delete")),
+    ("replace", ("was not retired", "old file was kept", "could not be retired", "could not delete",
+                 "set was not filed", "old folder was kept")),
     ("verify", ("retroachievements", "patch", "already in the library", "clean base",
                 "crc32", "criteria", "hash")),
     ("find", ("no usable release", "nothing matched", "search")),
@@ -403,8 +404,38 @@ _RETRY_HINT = "Nothing to do: ROMarr tries again by itself."
 _KEPT_HINT = ("The download is kept, but not imported again by itself: once the cause is fixed, "
               "Activity → Queue → Retry imports it.")
 _FILE = re.compile(r"(/[^\n]+?\.[A-Za-z0-9]{2,4})(?=\s|;|$)")
+class _SetRequest:
+    """Reads "replacement for OLD with the N-disc set TITLE; required RetroAchievements hashes".
+
+    The old folder and the set's title are free text, so they are found by
+    position rather than by a pattern that could backtrack over them. `search`
+    answers like a pattern's: None, or the groups indexed from 1.
+    """
+
+    _START, _SET, _DISCS, _END = ("replacement for ", " with the ", "-disc set ",
+                                  "; required retroachievements hashes")
+
+    def search(self, text: str):
+        lower = text.lower()
+        end = lower.find(self._END)
+        if not lower.startswith(self._START) or end < 0:
+            return None
+        at = lower.find(self._SET, len(self._START) + 1, end)
+        while at >= 0:
+            middle = at + len(self._SET)
+            count, discs, title = lower[middle:end].partition(self._DISCS)
+            if discs and title and count.isascii() and count.isdigit():
+                return (text, text[len(self._START):at], text[middle:middle + len(count)],
+                        text[end - len(title):end])
+            at = lower.find(self._SET, at + 1, end)
+        return None
+
+
 # History's wording, and the page's, for what happened at each step.
 _PLAIN = (
+    (_SetRequest(),
+     lambda m: (f"Requested {m[3]} to replace {_basename(m[1])}. Each of its {m[2]} discs must have "
+                "its own RetroAchievements hash, and the set is filed only once every disc has arrived.")),
     (re.compile(r"^replacement for (.+?); required RetroAchievements hashes: ([0-9a-f, ]+)", re.I),
      lambda m: (f"Requested a replacement for {_basename(m[1])}. Only a file with the "
                 f"RetroAchievements hash {m[2].strip(' ,')} is accepted.")),
@@ -429,6 +460,9 @@ _PLAIN = (
                 "patch list. The output has the release's exact hash.")),
     (re.compile(r"^removed RomM's entry for ", re.I),
      lambda m: "RomM's entry for the old file was removed."),
+    (re.compile(r"^(/.+?)/ filed with (\d+) discs", re.I),
+     lambda m: (f"Filed {_basename(m[1])} with its {m[2]} discs and a playlist. Every disc has "
+                "the release's RetroAchievements hash.")),
     (re.compile(r"^(/.+?) replaced by (/.+?)\.?$", re.I),
      lambda m: f"Deleted {_basename(m[1])}. The library now has {_basename(m[2])}."),
 )
@@ -579,6 +613,21 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
                 steps["replace"].update(status="active", summary="Replacing")
         elif kind == "convert":
             converted.append(_plain(kind, detail))
+        elif kind == "held":
+            # One disc of a set, verified and held outside the library.
+            outcome, blocked = None, []
+            found = re.search(r"(\d{1,4}) of (\d{1,4}) held", detail)
+            count = f"{found[1]} of {found[2]} discs held" if found else "Disc held"
+            mark("verify", "done", count, " ".join([_plain(kind, detail), *converted]), detail, at)
+            converted = []
+            if found and found[1] != found[2]:
+                steps["replace"].update(
+                    status="active", summary="Waiting for the rest of the set", raw="", at="",
+                    detail=("The set is filed once every disc has arrived with its hash. Until then the "
+                            "library is unchanged, and ROMarr searches for the next disc."))
+            else:
+                steps["replace"].update(status="active", summary="Filing the set", raw="", at="",
+                                        detail=_PURPOSE["replace"])
         elif kind == "imported":
             outcome, blocked = None, []
             skip_search()
