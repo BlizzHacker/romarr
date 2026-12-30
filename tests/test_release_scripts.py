@@ -508,16 +508,26 @@ def test_pre_rendered_rc_still_requires_authenticated_receipt(packaging_tree, mo
         cmd_bump(args)
 
 
-def test_candidate_source_tag_requires_matching_version_files(tmp_path, monkeypatch, capsys):
-    """No published fork tag is needed; the checked-out version files must agree."""
+@pytest.mark.parametrize(("version", "gradle_name", "prerelease"), [
+    ("2.0.0", "2.0.0", "false"),
+    ("2.0.0-beta.1", "2.0.0", "true"),
+])
+def test_candidate_source_tag_requires_matching_version_files(
+    tmp_path, monkeypatch, capsys, version, gradle_name, prerelease,
+):
+    """The source tag preserves the full version even if Gradle names only its numeric core."""
     from release_cli import main
 
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    source_tree(tmp_path, "2.0.0", 100)
+    source_tree(tmp_path, version, 100)
+    (tmp_path / versions.GRADLE).write_text(GRADLE % (100, gradle_name), encoding="utf-8")
     assert main(["source-tag", "--root", str(tmp_path)]) == 0
-    output = capsys.readouterr().out
-    assert "output: tag=v2.0.0" in output
-    assert "output: version_code=100" in output
+    assert capsys.readouterr().out.splitlines() == [
+        f"output: tag=v{version}",
+        f"output: version={version}",
+        f"output: prerelease={prerelease}",
+        "output: version_code=100",
+    ]
     (tmp_path / versions.GRADLE).write_text(GRADLE % (100, "1.0.0"), encoding="utf-8")
     assert main(["source-tag", "--root", str(tmp_path)]) == 1
     assert "Version mismatch" in capsys.readouterr().err

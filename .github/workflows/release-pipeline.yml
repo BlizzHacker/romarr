@@ -383,9 +383,11 @@ jobs:
           else
             echo "::notice::$TAG predates Android plugin support, so its bundle has no plugin packages to build."
           fi
-      - name: Build the release bundle from the tag (no signing key is present)
+      - name: Build the release bundle from the validated source (no signing key is present)
+        env:
+          ROMARR_ANDROID_VERSION: ${{ needs.validate.outputs.version }}
         run: ROMARR_BUILD_PYTHON="$(command -v python)" ./scripts/build-android.sh bundleRelease
-      - name: The bundle names the tag's version and versionCode
+      - name: Verify the bundle version and versionCode
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           VERSION_CODE: ${{ needs.validate.outputs.version_code }}

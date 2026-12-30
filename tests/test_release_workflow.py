@@ -70,6 +70,18 @@ def test_bundletool_downloads_allow_only_https(name):
     assert "--proto '=https' --proto-redir '=https'" in commands[0]
 
 
+def test_android_bundle_uses_the_validated_version_for_build_and_manifest():
+    """The validated version includes prerelease suffixes that Gradle defaults may omit."""
+    steps = re.split(r"^      - ", jobs()["android-build"], flags=re.M)
+    build = next(step for step in steps if "./scripts/build-android.sh bundleRelease" in step)
+    verify = next(step for step in steps if "bundle versionName is not" in step)
+    version = "${{ needs.validate.outputs.version }}"
+    assert f"env:\n          ROMARR_ANDROID_VERSION: {version}" in build
+    assert f"VERSION: {version}" in verify
+    assert '[ "$(dump /manifest/@android:versionName)" = "$VERSION" ]' in verify
+    assert "ROMARR_ANDROID_SIGNING" not in build
+
+
 def test_the_workflow_is_read_only_by_default():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert re.search(r"^permissions:\n  contents: read\n", text, flags=re.M)

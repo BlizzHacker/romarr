@@ -34,12 +34,14 @@ closed. GitHub Actions must be enabled on the fork.
 
 Forks run the same Docker validation without logging into or publishing to the
 official registry, signing images, or recording official published digests.
-The release pipeline rehearses the fork PR's checked-out source version using
-official release assets when that version has been published; until then, it
-validates source packaging with test fixtures and builds the unsigned Android
-bundle. It does not claim unpublished assets were verified. Real releases,
-store credentials, packaging PR publication and release alerts stay restricted
-to the official repository.
+For PRs targeting a verified public fork repository, the release pipeline
+rehearses the checked-out candidate source version using official release assets
+when that version has been published; until then, it validates source packaging
+with test fixtures and builds the unsigned Android bundle. PRs targeting the
+official repository, including PRs from forks, continue to rehearse the latest
+official release. Source-only rehearsals do not claim unpublished release assets
+were verified. Real releases, store credentials, packaging PR publication and
+release alerts stay restricted to the official repository.
 
 Install the ordinary test prerequisites, including pinned `rom-hub`, Archive.org
 fixture, Node.js and required archive tools, before running. Missing Python,
