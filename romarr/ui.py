@@ -6139,6 +6139,7 @@ RENDER.repairs=async()=>{
         <input type="radio" name="repair-pick-${i}" value="${esc(x.hash)}"${k===0?' checked':''}${live?'':' disabled'}>
         <span class="repair-candidate-body"><span class="repair-candidate-name">${esc(x.name)}</span>
         <span class="repair-candidate-tags"><span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
+        ${(x.discs||[]).length?`<span class="pill" title="${esc(x.discs.map(d=>d.name).join('\n'))}">${esc(fmt(x.discs.length))} discs</span>`:''}
         ${x.patch_url?`<span class="pill" title="${esc(x.patch_url)}">Patch</span>`:''}
         ${x.patch_base?'<span class="pill queued" title="The clean base is in the library">Base in library</span>'
           :(x.patch_url&&(x.bases||[]).length?`<span class="pill" title="${esc('Downloads '+x.bases.map(b=>b.name||b.hash).join(' or ')+', then applies the patch')}">Built from the clean base</span>`:'')}
@@ -6153,8 +6154,10 @@ RENDER.repairs=async()=>{
           <div class="repair-title-row"><h4 class="repair-title">${esc(name)}</h4>
             <span class="pill repair-state${tone?' '+tone:''}">${esc(pill)}</span></div>
           <div class="repair-meta">${esc(plat)} · ${esc((c.sources||[]).map(x=>FROM[x]||x).join(' and '))}</div>
-          <div class="repair-file"><span class="repair-label">Current File</span> <code>${esc(c.current_name||c.current_file)}</code></div>
-          <div class="repair-file"><span class="repair-label">RetroAchievements Hash</span> <code class="repair-hash">${esc(c.current_hash)}</code> <span class="repair-nomatch">not supported</span></div>
+          ${(c.current_discs||[]).length?`<div class="repair-file"><span class="repair-label">Current Folder</span> <code>${esc(c.current_name||c.current_file)}</code></div>
+          <ul class="repair-discs">${c.current_discs.map(d=>`<li><code>${esc(d.name)}</code> <code class="repair-hash" title="RetroAchievements hash">${esc(d.hash)}</code> ${d.supported?'<span class="repair-supported">supported</span>':'<span class="repair-nomatch">not supported</span>'}</li>`).join('')}</ul>`
+          :`<div class="repair-file"><span class="repair-label">Current File</span> <code>${esc(c.current_name||c.current_file)}</code></div>
+          <div class="repair-file"><span class="repair-label">RetroAchievements Hash</span> <code class="repair-hash">${esc(c.current_hash)}</code> <span class="repair-nomatch">not supported</span></div>`}
           ${(c.also_at||[]).length?`<p class="help repair-also">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
         </div>
       </div>
@@ -6166,7 +6169,7 @@ RENDER.repairs=async()=>{
       <div class="row repair-actions">
         ${live&&picks?'<button class="btn" data-repair-act="repair">Repair With This Release</button>':''}
         ${remove}${releases}</div>
-      ${live&&picks?`<details class="disclosure repair-staged-box"><summary>Import a Staged File Instead</summary>
+      ${live&&picks&&!(c.current_discs||[]).length?`<details class="disclosure repair-staged-box"><summary>Import a Staged File Instead</summary>
         <p class="help">A file you already have on the server. It is filed only if it has the selected release's exact hash.</p>
         <div class="row"><input class="repair-staged" placeholder="Path of a staged file on the server" aria-label="Path of a staged file on the server">
         <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div></details>`:''}
@@ -21897,6 +21900,8 @@ CSS += """
 .repair-section{display:block;margin:2px 0 7px}
 .repair-hash{color:var(--dim);font-size:12px;overflow-wrap:anywhere}
 .repair-nomatch{color:var(--bad);font-size:12px;white-space:nowrap}
+.repair-supported{color:var(--ok);font-size:12px;white-space:nowrap}
+.repair-discs{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:2px;font-size:12px}
 #page p.help.repair-also{margin:6px 0 0}
 .repair-candidates{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
 .repair-candidate{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;

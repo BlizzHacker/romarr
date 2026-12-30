@@ -754,8 +754,9 @@ _DISC_OF_SET = re.compile(r"\(Disc [0-9A-Z]+\)", re.IGNORECASE)
 def single_discs(platform, releases):
     """The releases a single disc can be replaced with: on a disc platform, not one disc of several.
 
-    A "(Disc 1)" release is half a game; until multi-disc sets are repaired
-    as a whole, replacing one disc with it would leave the game incomplete.
+    A "(Disc 1)" release is half a game: replacing one disc with it would
+    leave the game incomplete. A multi-disc game is repaired with a whole set
+    instead (see `disc_set_repair`).
     """
     if platform not in DISCS:
         return list(releases)

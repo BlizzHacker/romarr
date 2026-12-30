@@ -85,6 +85,7 @@ from .indexer_status import GrabPacer, IndexerStatus
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import folder_covers, platform_evidence, retro_metadata, retroachievements, scrape_media
 from . import replacement  # a verified download replaces a library file
+from . import disc_set_repair  # a multi-disc game is repaired as a whole set
 from . import repairs  # the case-by-case repairs page
 from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_configured_libraries, scan_library_health
@@ -8340,8 +8341,12 @@ class ROMarr:
         finally:
             catalogue.hash_slots.release()
 
-    def _owned_media(self, row, slug: str) -> tuple[Path, Path] | str:
-        """The one local file a library row names and its library root, or why not."""
+    def _owned_media(self, row, slug: str, *, folder: bool = False) -> tuple[Path, Path] | str:
+        """The one local file a library row names and its library root, or why not.
+
+        With `folder`, the one local folder instead: a multi-disc game's, which
+        RomM lists as one row named after its folder.
+        """
         entry = self._library_source(row.source, row.library_id)
         if entry is None and (self.game_libraries or row.source or row.library_id):
             return "unavailable"
@@ -8358,13 +8363,13 @@ class ROMarr:
             else:
                 if not row.file_name or wanted.name != row.file_name or "\\" in row.file_name:
                     return "unreadable"
-                folder = platform_dir(root, slug, layout=self.library_layout(cfg),
-                                      platform_folders=self.platform_folders(cfg))
-                candidates = [folder / wanted]
+                home = platform_dir(root, slug, layout=self.library_layout(cfg),
+                                    platform_folders=self.platform_folders(cfg))
+                candidates = [home / wanted]
             valid = []
             for candidate in candidates:
                 resolved = candidate.resolve()
-                if resolved.is_relative_to(root) and resolved.is_file():
+                if resolved.is_relative_to(root) and (resolved.is_dir() if folder else resolved.is_file()):
                     valid.append(resolved)
         except (OSError, RuntimeError, ValueError):
             return "unreadable"
@@ -8454,26 +8459,76 @@ class ROMarr:
             if isinstance(owned, str) or str(owned[0]) in seen:
                 continue
             path, root = owned
-            try:
-                key = (str(path), *retroachievements.cache_stamp(path))
-            except OSError:
-                continue
-            digest = cache.get(key)
-            if digest is None:
-                if not self._ra_catalogue.hash_slots.acquire(timeout=30):
-                    continue
-                try:
-                    digest = retroachievements.rom_hash(path, slug, root) or ""
-                finally:
-                    self._ra_catalogue.hash_slots.release()
-                if len(cache) > self.RA_HASH_CACHE_ROWS:
-                    cache.clear()
-                cache[key] = digest
-                added += 1
+            digest, new = self._cached_ra_hash(cache, path, slug, root)
+            added += new
             if not digest:
                 continue
             seen.add(str(path))
             out.append({"platform": slug, "path": str(path), "name": path.name, "hash": digest, "row": row,
+                        "library_id": str(getattr(row, "library_id", "") or "")})
+        if added:
+            self._save_ra_hash_cache(cache)
+        return out
+
+    def _cached_ra_hash(self, cache: dict, path: Path, slug: str, root: Path) -> tuple[str, int]:
+        """A file's RetroAchievements hash through the cache ("" when it has none), and 1 if it was read."""
+        try:
+            key = (str(path), *retroachievements.cache_stamp(path))
+        except OSError:
+            return "", 0
+        digest = cache.get(key)
+        if digest is not None:
+            return digest, 0
+        if not self._ra_catalogue.hash_slots.acquire(timeout=30):
+            return "", 0
+        try:
+            digest = retroachievements.rom_hash(path, slug, root) or ""
+        finally:
+            self._ra_catalogue.hash_slots.release()
+        if len(cache) > self.RA_HASH_CACHE_ROWS:
+            cache.clear()
+        cache[key] = digest
+        return digest, 1
+
+    def _library_ra_sets(self) -> list[dict]:
+        """Each local multi-disc game ROMarr can hash for RetroAchievements, with every disc's hash.
+
+        A disc platform's game in a folder of its own, read through its
+        playlist (see `disc_set_repair.set_discs`): one row per game, like a
+        file's, its `hash` disc 1's and its `discs` each disc in order. A
+        folder that is not clearly one set, or a disc ROMarr cannot hash, is
+        left out.
+        """
+        cache = self.__dict__.get("_ra_hash_cache")
+        if cache is None:
+            cache = self.__dict__.setdefault("_ra_hash_cache", self._load_ra_hash_cache())
+        added = 0
+        seen: set[str] = set()
+        out = []
+        for row in list((self._library_cache or (None,))[0] or ()):
+            slug = self._slug_of(row)
+            if slug not in retroachievements.DISCS or not self._is_local(row):
+                continue
+            owned = self._owned_media(row, slug, folder=True)
+            if isinstance(owned, str) or str(owned[0]) in seen:
+                continue
+            folder, root = owned
+            seen.add(str(folder))
+            try:
+                discs = disc_set_repair.set_discs(folder, retroachievements.FORMATS.get(slug, ()))
+            except (OSError, ValueError):
+                continue
+            hashed = []
+            for disc in discs:
+                digest, new = self._cached_ra_hash(cache, disc, slug, folder)
+                added += new
+                if not digest:
+                    break
+                hashed.append({"path": str(disc), "name": disc.name, "hash": digest})
+            if len(hashed) != len(discs):
+                continue
+            out.append({"platform": slug, "path": str(folder), "name": folder.name,
+                        "hash": hashed[0]["hash"], "discs": hashed, "row": row,
                         "library_id": str(getattr(row, "library_id", "") or "")})
         if added:
             self._save_ra_hash_cache(cache)
@@ -8548,7 +8603,12 @@ class ROMarr:
         """
         settings = self.store.settings
         rows = [{"name": c.name, "hash": c.hash, "labels": [], "patch_url": c.patch_url,
-                 "english": c.english, "patch_base_hash": c.patch_base_hash} for c in case.candidates]
+                 "english": c.english, "patch_base_hash": c.patch_base_hash,
+                 **({"discs": [{"disc": n, "name": name, "hash": h} for n, (name, h) in enumerate(c.discs, 1)]}
+                    if c.discs else {})}
+                for c in case.candidates
+                # A multi-disc game is replaced by a whole set, and one file never by a set.
+                if bool(c.discs) == bool(case.discs)]
         single = retroachievements.single_discs(case.platform, rows)
         kept, hidden = retroachievements.rank_releases(
             single, other_languages=settings.get("retroachievements_other_languages", True),
@@ -8571,9 +8631,36 @@ class ROMarr:
         """
         files = self._library_ra_files()
         preferred, also_at = self._preferred_copies(files)
+        sets = self._library_ra_sets()
+        preferred_sets, sets_also_at = self._preferred_copies(sets)
         key = getattr(self, "_ra_key", "")
-        summary = {"files": len(files), "skipped": 0, "deferred": 0}
+        summary = {"files": len(files), "sets": len(sets), "skipped": 0, "deferred": 0}
         entries, lookups = [], 0
+
+        def releases_of(f):
+            """The one RetroAchievements game a file's name names, and its releases; None to leave it."""
+            nonlocal lookups
+            named = self._ra_catalogue.games_named(f["platform"], key, f["name"])
+            if named.get("status") not in ("available", "no_match"):
+                # Not known yet, not known to be fine: the answer is incomplete.
+                summary["skipped"] += 1
+                return None
+            if named.get("status") != "available" or len(named["games"]) != 1:
+                return None
+            game = named["games"][0]
+            # Only a list that is not cached costs a request, so only those
+            # count against one visit's limit; the rest follow on later visits.
+            if not self._ra_catalogue.has_releases(game["game_id"]):
+                if lookups >= self.REVISION_RELEASE_LOOKUPS:
+                    summary["deferred"] += 1
+                    return None
+                lookups += 1
+            listed = self._ra_catalogue.releases(f["platform"], key, game["game_id"])
+            if listed.get("status") != "available":
+                summary["skipped"] += 1
+                return None
+            return game, listed["releases"]
+
         for f in preferred if key else ():
             found = self._ra_catalogue.check(f["platform"], key, f["hash"])
             if found.get("status") == "available":
@@ -8581,28 +8668,34 @@ class ROMarr:
             if found.get("status") != "no_match":
                 summary["skipped"] += 1
                 continue
-            named = self._ra_catalogue.games_named(f["platform"], key, f["name"])
-            if named.get("status") not in ("available", "no_match"):
-                # Not known yet, not known to be fine: the answer is incomplete.
-                summary["skipped"] += 1
+            listed = releases_of(f)
+            if listed is None:
                 continue
-            if named.get("status") != "available" or len(named["games"]) != 1:
-                continue
-            game = named["games"][0]
-            # Only a list that is not cached costs a request, so only those
-            # count against one visit's limit; the rest follow on later visits.
-            if not self._ra_catalogue.has_releases(game["game_id"]):
-                if lookups >= self.REVISION_RELEASE_LOOKUPS:
-                    summary["deferred"] += 1
-                    continue
-                lookups += 1
-            listed = self._ra_catalogue.releases(f["platform"], key, game["game_id"])
-            if listed.get("status") != "available":
-                summary["skipped"] += 1
-                continue
+            game, releases = listed
             entries.append({"platform": f["platform"], "path": f["path"], "name": f["name"],
                             "hash": f["hash"], "game_id": game["game_id"], "title": game["title"],
-                            "supported": False, "releases": listed["releases"]})
+                            "supported": False, "releases": releases})
+        # A multi-disc game is a case when any of its discs is unsupported, and
+        # is repaired only with a complete supported set (see disc_set_repair).
+        set_discs: dict[tuple[str, str], list[dict]] = {}
+        for f in preferred_sets if key else ():
+            found = [self._ra_catalogue.check(f["platform"], key, d["hash"]).get("status") for d in f["discs"]]
+            if all(status == "available" for status in found):
+                continue
+            if any(status not in ("available", "no_match") for status in found):
+                summary["skipped"] += 1
+                continue
+            listed = releases_of(f)
+            if listed is None:
+                continue
+            game, releases = listed
+            set_discs[(f["platform"], f["hash"])] = [
+                {"disc": n, "name": d["name"], "hash": d["hash"], "supported": status == "available"}
+                for n, (d, status) in enumerate(zip(f["discs"], found), 1)]
+            entries.append({"platform": f["platform"], "path": f["path"], "name": f["name"],
+                            "hash": f["hash"], "game_id": game["game_id"], "title": game["title"],
+                            "supported": False, "discs": f["discs"],
+                            "releases": disc_set_repair.release_sets(releases)})
         library = {(f["platform"], f["hash"]): (f["path"], f["name"]) for f in preferred}
         handoff = {"loaded": False}
         handoff_cases: list = []
@@ -8626,6 +8719,10 @@ class ROMarr:
             # A case's state is judged in the library its platform imports into.
             hashes.setdefault(f["platform"], set()).add(f["hash"])
             bases.setdefault((f["platform"], f["hash"]), f["row"])
+        for f in preferred_sets:
+            # A set is identified by disc 1's hash, as its case and its candidates are.
+            hashes.setdefault(f["platform"], set()).add(f["hash"])
+            bases.setdefault((f["platform"], f["hash"]), f["row"])
         requested = {w.replaces for w in list(self.store.wanted) if w.replaces}
         recent = self.store.history(500)
         out = []
@@ -8643,7 +8740,8 @@ class ROMarr:
                        # may say `sfc` where ROMarr says `snes`. "" when unknown.
                        search_platform=known.slug if known is not None else "",
                        platform_label=known.name if known is not None else case.platform,
-                       also_at=also_at.get((case.platform, case.current_hash), []),
+                       also_at=(sets_also_at if case.discs else also_at).get(
+                           (case.platform, case.current_hash), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
                                                 requested=requested),
                        candidates=[self._repair_candidate(case, c, bases) for c in ranked],
@@ -8656,6 +8754,10 @@ class ROMarr:
             # Wanted request is found however many retries followed it. Patch
             # mode comes from that request; the top release only labels a case
             # nothing has been asked of yet.
+            if case.discs:
+                row["current_discs"] = set_discs.get((case.platform, case.current_hash)) or [
+                    {"disc": n, "name": name, "hash": h, "supported": False}
+                    for n, (name, h) in enumerate(case.discs, 1)]
             row["progress"] = repairs.progress(
                 self._repair_history(recent, case, title, limit=None), state=row["state"],
                 patched=bool(ranked and ranked[0].get("patch_url")))
@@ -8666,6 +8768,8 @@ class ROMarr:
     def _repair_candidate(self, case: "repairs.Case", c: dict, owned: dict) -> dict:
         """One release of a repair case for the page: its clean bases, and the one in the library."""
         row = {k: c[k] for k in ("name", "hash", "english", "patch_url", "patch_base_hash")}
+        if c.get("discs"):
+            row["discs"] = c["discs"]
         row["bases"] = [{"name": b.name, "hash": b.hash} for b in repairs.bases_for(case, c["hash"])]
         row["bases_from"] = "listed" if row["bases"] else ""
         if c["patch_url"] and not row["bases"]:

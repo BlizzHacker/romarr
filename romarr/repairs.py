@@ -37,6 +37,9 @@ class Candidate:
     english: str = ""
     patch_url: str = ""
     patch_base_hash: str = ""
+    #: A multi-disc set's discs in order, as (release name, hash); () for one release.
+    #: `hash` is then disc 1's, which identifies the set among the game's releases.
+    discs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,9 @@ class Case:
     candidates: tuple[Candidate, ...]
     #: Where the case came from: a sorted subset of ("handoff", "romarr").
     sources: tuple[str, ...]
+    #: A multi-disc game's discs in order, as (file name, hash); () for one file.
+    #: `current_file` is then the game's folder and `current_hash` disc 1's hash.
+    discs: tuple[tuple[str, str], ...] = ()
 
     @property
     def key(self) -> str:
@@ -70,11 +76,33 @@ class Case:
             "current_name": self.current_name,
             "candidates": [
                 {"name": c.name, "hash": c.hash, "english": c.english,
-                 "patch_url": c.patch_url, "patch_base_hash": c.patch_base_hash}
+                 "patch_url": c.patch_url, "patch_base_hash": c.patch_base_hash,
+                 **({"discs": _disc_rows(c.discs)} if c.discs else {})}
                 for c in self.candidates
             ],
             "sources": list(self.sources),
+            **({"discs": _disc_rows(self.discs)} if self.discs else {}),
         }
+
+
+def _disc_rows(discs: tuple[tuple[str, str], ...]) -> list[dict]:
+    return [{"disc": n, "name": name, "hash": digest} for n, (name, digest) in enumerate(discs, 1)]
+
+
+def _discs(raw: object) -> tuple[tuple[str, str], ...] | None:
+    """A set's discs, from rows with a name and a hash, in order; () for none, None when malformed."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or len(raw) > MAX_CANDIDATES:
+        return None
+    out = []
+    for row in raw:
+        name = _text(row.get("name")) if isinstance(row, Mapping) else ""
+        digest = _hash(row.get("hash")) if isinstance(row, Mapping) else ""
+        if not name or not digest:
+            return None
+        out.append((name, digest))
+    return tuple(out) if len(out) >= 2 else None
 
 
 def _hash(value: object) -> str:
@@ -130,11 +158,15 @@ def _scan_candidate(release: object) -> Candidate | None:
     if not name or not digest:
         return None
     english = release.get("english")
+    discs = _discs(release.get("discs"))
+    if discs is None or (discs and discs[0][1] != digest):
+        return None
     return Candidate(
         name, digest,
         english if isinstance(english, str) and english in _SCAN_ENGLISH else "",
-        _patch(release.get("patch_url")),
-        _hash(release.get("patch_base_hash")),
+        "" if discs else _patch(release.get("patch_url")),
+        "" if discs else _hash(release.get("patch_base_hash")),
+        discs,
     )
 
 
@@ -193,12 +225,18 @@ def cases_from_scan(entries: Iterable[Mapping[str, object]]) -> list[Case]:
         if (not platform or not digest or not path or not _is_id(entry.get("game_id"))
                 or not isinstance(releases, list)):
             continue
+        discs = _discs(entry.get("discs"))
+        if discs is None or (discs and discs[0][1] != digest):
+            continue
         candidates = _candidates(releases, _scan_candidate)
+        if discs:
+            # A set is replaced only by a whole set.
+            candidates = tuple(c for c in candidates if c.discs)
         if not candidates:
             continue
         cases.append(Case(platform, entry["game_id"], _text(entry.get("title")), digest,
                           path, _text(entry.get("name")) or _basename(path),
-                          candidates, ("romarr",)))
+                          candidates, ("romarr",), discs))
     return cases
 
 
@@ -230,7 +268,8 @@ def _merge_candidate(first: Candidate, second: Candidate) -> Candidate:
     english = first.english if _RANK.get(first.english, 0) >= _RANK.get(second.english, 0) else second.english
     return Candidate(first.name or second.name, first.hash, english,
                      first.patch_url or second.patch_url,
-                     first.patch_base_hash or second.patch_base_hash)
+                     first.patch_base_hash or second.patch_base_hash,
+                     first.discs or second.discs)
 
 
 def _merge_candidates(first: Iterable[Candidate], second: Iterable[Candidate]) -> tuple[Candidate, ...]:
@@ -255,6 +294,7 @@ def _combine(first: Case, second: Case) -> Case:
         first.current_name or second.current_name,
         _merge_candidates(first.candidates, second.candidates),
         tuple(sorted(set(first.sources) | set(second.sources))),
+        first.discs or second.discs,
     )
 
 
