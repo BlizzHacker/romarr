@@ -458,6 +458,7 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
     outcome: dict | None = None
     blocked: list[str] = []
     tidied: list[str] = []  # RomM's tidy-up, which History may record just before the replacement
+    converted: list[str] = []  # a disc's conversion to the library's format, recorded before it is filed
 
     def passed(step: str) -> None:
         row = steps[step]
@@ -497,13 +498,14 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
         at = e.get("at") or ""
         if kind == "wanted":
             patched = "patched from" in detail
-            outcome, blocked = None, []
+            outcome, blocked, converted = None, [], []
             restart("request")
             mark("request", "done", "On Wanted", _plain(kind, detail) or "The replacement is on Wanted.",
                  detail, at)
             steps["find"].update(status="active", summary="Searching")
         elif kind == "grabbed":
-            outcome, blocked = None, []
+            # A new release: a conversion noted for an earlier one is not this one's.
+            outcome, blocked, converted = None, [], []
             restart("find")
             indexer = str(e.get("indexer") or "")
             mark("find", "done", release or "Found a release",
@@ -516,7 +518,7 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             text = _plain(kind, detail) or "This step failed, and History gives no reason."
             restart(step)
             mark(step, status, "Retrying" if status == "warn" else "Failed", text, detail, at)
-            blocked = []
+            blocked, converted = [], []
             hint = (_RETRY_HINT if status == "warn" else
                     _KEPT_HINT if any(p in low for p in _KEPT) else _HINTS.get(step, ""))
             outcome = {"stage": step, "status": status, "message": text, "hint": hint}
@@ -535,11 +537,16 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             mark("verify", "done", "Patched", _plain(kind, detail), detail, at)
             if steps["replace"]["status"] == "pending":
                 steps["replace"].update(status="active", summary="Replacing")
+        elif kind == "convert":
+            converted.append(_plain(kind, detail))
         elif kind == "imported":
             outcome, blocked = None, []
             skip_search()
             if steps["verify"]["status"] != "done":
                 mark("verify", "done", "Exact hash", _plain(kind, detail), detail, at)
+            if converted:
+                steps["verify"]["detail"] = " ".join([steps["verify"]["detail"], *converted])
+                converted = []
             if steps["replace"]["status"] == "pending":
                 steps["replace"].update(status="active", summary="Replacing")
         elif kind == "replaced":

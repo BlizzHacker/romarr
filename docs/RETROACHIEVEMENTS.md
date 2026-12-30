@@ -242,6 +242,21 @@ case's `key` and the release's `hash`):
   so its base is still taken from the name. A downloaded base with the right
   hash that no patch fits is blocked by that hash, so a later request that
   wants the same base (another release made from it) lifts the block.
+- **A disc keeps the library's format.** When the file being replaced is a
+  CHD and the release arrives as a cue sheet with its tracks, the set is
+  checked by hash, then converted to CHD where it was staged, before anything
+  is published. The conversion runs on your
+  [Compressatorium](CONVERSION.md) (chdman's `createcd`), through the same
+  run the Conversion page uses: the CHD is restored and must match the
+  cue/bin byte for byte, and its manifest is kept with the Conversion page's
+  runs. The CHD is then hashed again and filed alone, under the set's name.
+  Without Compressatorium, or when chdman is unavailable or the conversion
+  fails, the cue/bin set is filed as delivered, in its own folder. Either way
+  History records a `convert` event saying which, and the case's **Verify**
+  step shows it. Compressatorium must see the library at the paths ROMarr
+  uses and be able to write in ROMarr's staging folders (run it as ROMarr's
+  user). A cue/bin replacing a cue/bin, and every download that is not a
+  repair, keep the format they arrive in.
 - **A patched release with no base known at all**, such as a fix patch made
   for the very release you have, is built from the case's own file. So is
   one whose base is the case's own file. ROMarr

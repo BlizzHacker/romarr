@@ -113,7 +113,7 @@ from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
-from . import conversion_api, lan_discovery, manual_upload
+from . import conversion_api, disc_convert, lan_discovery, manual_upload
 from . import linked_search
 from . import release_push  # Paste a link (#593)
 from .decompress import run_batch as run_decompress_batch
@@ -10382,6 +10382,9 @@ class ROMarr:
                                       catalog_platforms=catalog_platforms,
                                       staged_scan=self._extracted_scanner(source.name, platform, None),
                                       staged_check=ra_staged if expected_ra else None,
+                                      staged_convert=self._disc_conversion(
+                                          platform, game=source.stem, release=source.name,
+                                          replaces=str(replaced_target or "")),
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -13420,6 +13423,39 @@ class ROMarr:
     # halves use the same credential in opposite directions: the invitation
     # secret is stored as `token` on both sides, so no second exchange is
     # needed to talk back.
+
+    def _compressatorium_client(self):
+        """The operator's Compressatorium, or None when none is configured."""
+        from .compressatorium import CompressatoriumClient, CompressatoriumConfig
+        from .compressatorium_plugin import connection
+
+        url, api_key, _ = connection(self._env)
+        return CompressatoriumClient(CompressatoriumConfig(url, api_key)) if url else None
+
+    def _disc_conversion(self, platform, *, game: str, replaces: str, release: str):
+        """A `staged_convert` hook keeping a replaced CHD a CHD, or None when it does not apply.
+
+        A cue/bin release replacing a CHD is converted to CHD before it is
+        published, and the CHD is checked again (docs/RETROACHIEVEMENTS.md).
+        Without a converter the set is filed as delivered; History says why.
+        """
+        if not disc_convert.wants_chd(platform.slug, replaces, retroachievements.DISCS):
+            return None
+
+        def convert(folder: Path) -> Path | None:
+            image = retroachievements.set_image(folder, platform.slug)
+            if image is None or image.suffix.lower() != ".cue":
+                return None
+            outcome = disc_convert.convert_set(folder, platform.slug, self._compressatorium_client(),
+                                               conversion_api.manifest_dir(self),
+                                               romarr_version=VERSION)
+            detail = (f"{image.name} {outcome.detail}" if outcome.path is not None else
+                      f"{image.name} was kept as cue/bin, not converted to CHD: {outcome.detail}")
+            self.store.record(Event(kind="convert", game=game, platform=platform.slug,
+                                    release=release, detail=detail))
+            return outcome.path
+
+        return convert
 
     def _disc_match_client(self, platform: str):
         """Reuse the operator's configured Compressatorium for disc verification."""
@@ -19707,6 +19743,11 @@ class ROMarr:
                     member_paths=members,
                     staged_scan=self._extracted_scanner(name, platform, queue_item),
                     staged_check=self._retroachievements_import_check(platform, queue_item),
+                    staged_convert=self._disc_conversion(
+                        platform, game=getattr(queue_item, "game", "") or "",
+                        release=getattr(queue_item, "release", "") or "",
+                        replaces=(self.store.replaces(queue_item.game, platform.slug)
+                                  if self._required_hashes_for(platform, queue_item) else "")),
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
