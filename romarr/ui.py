@@ -20263,13 +20263,13 @@ RENDER.logs=async()=>{
     return node;
   };
   $('#page').innerHTML=`<div class="card logs-card">
-    <div class="logs-heading"><div><h2>Live Log</h2>
+    <div class="logs-heading"><div><h2>Live log</h2>
       <p class="help">View live application events, warnings, and errors. Download and import history is available under Activity → History.</p></div>
       <div class="logs-state" role="status"><span id="lg-status" data-state="loading">Loading</span><span id="lg-status-note" hidden></span></div>
     </div>
     <div class="logs-filters">
       <label><span class="logs-search-label"><span data-i18n>Search</span><span id="lg-count" hidden></span></span><input id="lg-search" aria-label="Search" type="search" placeholder="Search messages or sources…" autocomplete="off"></label>
-      <label>Log Level<select id="lg-level"><option value="">Everything</option><option value="INFO" selected>Info and Up</option><option value="WARNING">Warnings and Up</option><option value="ERROR">Errors Only</option></select></label>
+      <label>Log Level<select id="lg-level"><option value="">Everything</option><option value="INFO" selected>Info and up</option><option value="WARNING">Warnings and up</option><option value="ERROR">Errors only</option></select></label>
       <label>Source<select id="lg-source"><option value="">All Sources</option></select></label>
     </div>
     <div class="logs-toolbar">
@@ -20288,7 +20288,7 @@ RENDER.logs=async()=>{
     source=$('#lg-source'),search=$('#lg-search'),follow=$('#lg-follow'),utc=$('#lg-utc'),
     pause=$('#lg-pause'),count=$('#lg-count'),feedback=$('#lg-feedback');
   let records=[],since=0,generation=0,pending=false,paused=false,pausedAt=0,loaded=false,
-    lastSuccess=0,state='loading',expanded=null,refetch=true,resizeFrame=0;
+    lastSuccess=0,state='loading',expanded=null,refetch=true,resync=false,resizeFrame=0;
   let sourcePreference='',newestFirst=false,readingBack=false,lastScrollTop=out.scrollTop;
   try{
     const prefs=JSON.parse(localStorage.getItem(LOG_PREFS)||'{}');
@@ -20511,11 +20511,12 @@ RENDER.logs=async()=>{
   const pull=async()=>{
     if(!current()||pending||paused||document.hidden||state==='unauthorized'||state==='forbidden')return;
     const requestGeneration=generation,reset=refetch,controller=new AbortController();
-    const cursor=reset?0:since,requestedLevel=level.value;
+    const snapshot=reset||resync||state==='reconnecting';
+    const cursor=snapshot?0:since,requestedLevel=level.value;
     LOG_ABORT=controller;pending=true;
     const timeout=setTimeout(()=>controller.abort(),10000);
     try{
-      // Initial snapshots stay small; incremental polls can recover the entire retained ring.
+      // The initial view stays small. Recovery needs the entire retained ring.
       const limit=reset?200:1000;
       const response=await fetch('/api/v1/log/tail?since='+cursor+'&level='+encodeURIComponent(requestedLevel)+'&limit='+limit,{signal:controller.signal,cache:'no-store'});
       if(!current()||generation!==requestGeneration)return;
@@ -20523,16 +20524,22 @@ RENDER.logs=async()=>{
       const data=await response.json();
       if(!current()||generation!==requestGeneration)return;
       if(!Array.isArray(data?.items)||!Number.isSafeInteger(data.latest)||data.latest<0)throw new Error('Invalid log response');
-      if(!reset&&data.latest<since){refetch=true;setStatus('reconnecting');return;}
+      if(!snapshot&&data.latest<since){resync=true;setStatus('reconnecting');return;}
       const incoming=data.items.filter(r=>Number.isSafeInteger(r?.seq)&&r.seq>cursor&&r.seq<=data.latest&&
         typeof r.at==='string'&&typeof r.level==='string'&&typeof r.name==='string'&&typeof r.message==='string');
       if(incoming.length!==data.items.length)throw new Error('Invalid log record');
-      if(reset){records=[];trapped.clear();rowsEl.replaceChildren();expanded=null;}
-      const byId=new Map(records.map(r=>[r.seq,r]));
+      const previous=new Map(records.map(r=>[r.seq,r]));
+      // Sequence numbers can be reused after a restart, even if the new cursor is ahead.
+      const restarted=snapshot&&!reset&&(data.latest<since||incoming.some(r=>{
+        const prior=previous.get(r.seq);
+        return prior&&(r.at!==prior.at||r.level!==prior.level||r.name!==prior.name||r.message!==prior.message);
+      }));
+      if(reset||restarted){trapped.clear();rowsEl.replaceChildren();expanded=null;}
+      const byId=snapshot?new Map():previous;
       for(const r of incoming)byId.set(r.seq,{...r,timestamp:_parseUtc(r.at)?.getTime()??0});
       records=[...byId.values()].sort((a,b)=>a.seq-b.seq).slice(-1000);
-      since=data.latest;refetch=false;loaded=true;lastSuccess=Date.now();setStatus('live');
-      if(reset||incoming.length||!rowsEl.childNodes.length)render();
+      since=data.latest;refetch=false;resync=false;loaded=true;lastSuccess=Date.now();setStatus('live');
+      if(snapshot||incoming.length||!rowsEl.childNodes.length)render();
     }catch(_){
       if(current()&&generation===requestGeneration){setStatus('reconnecting');if(!loaded)render();}
     }finally{
@@ -20562,6 +20569,7 @@ RENDER.logs=async()=>{
   pause.onclick=()=>{
     paused=!paused;pausedAt=paused?Date.now():0;
     if(paused)cancel();
+    else resync=loaded;
     setStatus(state);if(!paused)pull();
   };
   $('#lg-reset').onclick=()=>{
@@ -20586,7 +20594,10 @@ RENDER.logs=async()=>{
     catch{toast('Select the text and copy it');}
     refreshLayout();
   };
-  const visible=()=>{if(!document.hidden){refreshLayout();pull();}};
+  const visible=()=>{
+    if(document.hidden){cancel();return;}
+    resync=loaded;refreshLayout();pull();
+  };
   const observer=typeof ResizeObserver==='function'?new ResizeObserver(refreshLayout):null;
   observer?.observe(card.querySelector('.logs-heading'));observer?.observe(card.querySelector('.logs-filters'));observer?.observe(card.querySelector('.logs-toolbar'));observer?.observe(feedback);
   if(topBar)observer?.observe(topBar);

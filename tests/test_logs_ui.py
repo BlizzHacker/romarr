@@ -262,8 +262,8 @@ def test_logs_preserve_visible_record_after_buffer_eviction(managed_chromium):
     page.close()
 
 
-def test_logs_incremental_poll_recovers_burst(managed_chromium):
-    """Keep initial load at 200; read all still-retained records added between polls."""
+def test_logs_resume_loads_retained_buffer(managed_chromium):
+    """Keep initial load at 200 and refresh the retained buffer when polling resumes."""
     pw, browser = managed_chromium
     page = browser.new_page()
     state = _serve(page)
@@ -279,10 +279,29 @@ def test_logs_incremental_poll_recovers_burst(managed_chromium):
         ring.add("INFO", "romarr.app", f"Burst {n}")
     page.clock.run_for(4400)
     page.locator("#lg-pause").click()
-    pw.expect(page.locator(".logs-row")).to_have_count(550)
-    assert state["requests"][-1] == (350, "INFO", 1000)
+    pw.expect(page.locator(".logs-row")).to_have_count(700)
+    assert state["requests"][-1] == (0, "INFO", 1000)
     pw.expect(page.locator(".logs-row[data-seq='351']")).to_contain_text("Burst 0")
     pw.expect(page.locator(".logs-row[data-seq='700']")).to_contain_text("Burst 349")
+    page.close()
+
+
+def test_logs_resume_recovers_from_reused_sequence_numbers(managed_chromium):
+    """Discard the old server's rows even when its replacement is already ahead."""
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page)
+    page.goto("http://romarr.test/#logs")
+    pw.expect(page.locator(".logs-row")).to_have_count(4)
+    page.locator("#lg-pause").click()
+    ring = state["ring"] = LogRing()
+    for i in range(12):
+        ring.add("INFO", "romarr.app", f"Replacement server {i}")
+    page.locator("#lg-pause").click()
+    pw.expect(page.locator(".logs-row")).to_have_count(12)
+    pw.expect(page.locator(".logs-row[data-seq='2']")).to_contain_text("Replacement server 1")
+    pw.expect(page.get_by_text("Library ready.", exact=True)).to_have_count(0)
+    assert state["requests"][-1] == (0, "INFO", 1000)
     page.close()
 
 
