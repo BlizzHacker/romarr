@@ -5091,6 +5091,7 @@ class ROMarr:
         # game's ("Dragon Quest VI - Maboroshi no Daichi" for "Dragon Quest
         # VI"); the hash check decides what is imported.
         aliases = self._title_aliases(game, platform) + replacement.release_titles(wanted_names)
+        keep_chd = bool(replaced) and disc_convert.wants_chd(platform.slug, replaced, retroachievements.DISCS)
 
         def choose(pool):
             def best(rows):
@@ -5102,7 +5103,22 @@ class ROMarr:
             if not replaced:
                 return best(pool)
             named, kept = replacement.prefer_releases(pool, replaced=replaced, names=wanted_names)
-            pick = best(named) if named else None
+
+            def chd(rows):
+                return [r for r in rows if replacement.is_chd_release(
+                    r.title, getattr(r, "torrent_file_path", "") or "")]
+
+            def rank(rows):
+                # A disc keeps the library's format: replacing a CHD, each step
+                # tries the releases that say they are CHDs first. A cue/bin
+                # taken after them is converted to CHD before it is filed.
+                first = chd(rows) if keep_chd else []
+                return (best(first) if first else None) or best(rows)
+
+            if keep_chd:
+                first = chd(named)
+                named = first + [r for r in named if r not in first]
+            pick = rank(named) if named else None
             if pick is None:
                 # The exact release the repair named is taken even when scoring
                 # rejects its tags: "Lunar Chase (USA) (Proto 2)" is a prototype,
@@ -5114,7 +5130,7 @@ class ROMarr:
             # Otherwise a plain release before one with extra bracketed tags:
             # "(E) (M6)" before "(E) (M6) [sound_restoration_v2_1_eu_...]".
             plain = [r for r in kept if not replacement.has_extra_tags(r.title)]
-            return pick or (best(plain) if plain else None) or best(kept)
+            return pick or (rank(plain) if plain else None) or rank(kept)
 
         # Like Sonarr and Radarr, an indexer backing off after refusing a grab
         # is not picked from until its backoff ends.

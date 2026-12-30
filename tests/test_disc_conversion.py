@@ -251,3 +251,13 @@ def test_a_cue_bin_replacing_a_cue_bin_is_not_converted(service):
     item, results = _sweep(svc, _download(tmp, "cue"))
     assert item.state == "imported", results
     assert chdman.calls == [] and not [k for k, _ in _events(svc) if k == "convert"]
+
+
+def test_a_release_says_it_is_a_chd_by_a_word_in_its_name_or_file():
+    from romarr.replacement import is_chd_release
+    for title in ("Dino Crisis (USA) [CHD]", "Dino Crisis (USA) (CHD).zip", "Dino Crisis (USA).chd",
+                  "Dino Crisis (USA) CHD"):
+        assert is_chd_release(title), title
+    assert is_chd_release("Redump PSX pack", "Dino Crisis (USA)/Dino Crisis (USA).chd")
+    for title in ("Dino Crisis (USA).7z", "Dino Crisis (USA) [CUE+BIN]", "Archd Rivals (USA).zip"):
+        assert not is_chd_release(title), title

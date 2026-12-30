@@ -243,7 +243,11 @@ case's `key` and the release's `hash`):
   hash that no patch fits is blocked by that hash, so a later request that
   wants the same base (another release made from it) lifts the block.
 - **A disc keeps the library's format.** When the file being replaced is a
-  CHD and the release arrives as a cue sheet with its tracks, the set is
+  CHD, the search tries releases that say they are CHDs first (`[CHD]`,
+  `(CHD)`, or a `.chd` file in the name or in the file a torrent names), at
+  each step: the releases the repair names, then the others. A release that
+  says nothing about its format is tried after them. When the release
+  arrives as a cue sheet with its tracks, the set is
   checked by hash, then converted to CHD where it was staged, before anything
   is published. The conversion runs on your
   [Compressatorium](CONVERSION.md) (chdman's `createcd`), through the same
