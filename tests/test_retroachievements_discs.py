@@ -133,7 +133,13 @@ def test_the_rule_now_covers_playstation(service, monkeypatch):
     assert "not a supported release" in results[0]["reason"]
 
 
-def test_a_playstation_chd_in_the_library_becomes_a_repair_case(tmp_path, monkeypatch):
+@pytest.mark.parametrize("names, offered", [
+    (["Dino Crisis (USA)"], ["Dino Crisis (USA)"]),
+    (["Dino Crisis (Japan) (Disc 1)", "Dino Crisis (Japan) (Disc 2)", "Dino Crisis (USA)"], ["Dino Crisis (USA)"]),
+    (["Dino Crisis (Japan) (Disc 1)", "Dino Crisis (Japan) (Disc 2)"], []),
+])
+def test_a_playstation_chd_in_the_library_becomes_a_repair_case(tmp_path, monkeypatch, names, offered):
+    """One disc is never replaced with one disc of several, which would leave the game incomplete."""
     monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
     root = tmp_path / "roms"
     (root / "psx").mkdir(parents=True)
@@ -154,12 +160,12 @@ def test_a_playstation_chd_in_the_library_becomes_a_repair_case(tmp_path, monkey
     monkeypatch.setattr(ra.Catalogue, "title", lambda _s, p, k, gid: "Dino Crisis")
     monkeypatch.setattr(ra.Catalogue, "releases", lambda _s, p, k, gid: {
         "status": "available", "game_id": gid, "title": "Dino Crisis",
-        "releases": [{"name": "Dino Crisis (USA)", "hash": "d" * 32, "labels": [], "patch_url": "",
-                      "english": True}]})
+        "releases": [{"name": name, "hash": f"{n:032x}", "labels": [], "patch_url": "",
+                      "english": True} for n, name in enumerate(names, 1)]})
     cases = svc.repair_cases()["cases"]
     assert ("psx", DISC_HASH) in seen, "the CHD was hashed as a disc"
-    assert [(c["platform"], c["current_name"]) for c in cases] == [("psx", owned.name)], cases
-    assert [c["name"] for c in cases[0]["candidates"]] == ["Dino Crisis (USA)"]
+    assert ("psx", owned.name) in [(c["platform"], c["current_name"]) for c in cases] or not offered, cases
+    assert [c["name"] for case in cases for c in case["candidates"]] == offered
 
 
 def test_a_verified_disc_replaces_the_old_one(service):
@@ -176,3 +182,17 @@ def test_a_verified_disc_replaces_the_old_one(service):
     assert not old.exists() and (lib / "psx" / "Dino Crisis (USA).chd").is_file()
     events = [(e["kind"], e["detail"]) for e in svc.store.history(50) if e["game"] == "Dino Crisis"]
     assert any(kind == "replaced" and str(old.resolve()) in detail for kind, detail in events), events
+
+
+def test_a_set_title_keeps_a_version_number_that_looks_like_a_suffix():
+    """"Colin McRae Rally 2.0" is a title, not a file named "Colin McRae Rally 2" with suffix ".0"."""
+    assert ra._title_key("Colin McRae Rally 2.0") == ra._title_key(
+        "Colin McRae Rally 2.0 (Europe) (En,Fr,De,Es,It) (Rev 2).chd") == "colin mcrae rally 2 0"
+    assert ra._title_key("Alien 3 (USA).zip") == ra._title_key("Alien 3 (USA).sfc") == "alien 3"
+    assert ra._title_key("Dr. Mario (USA).nes") == "dr mario"
+
+
+def test_multi_disc_releases_are_kept_for_cartridges_names_only_on_discs():
+    rows = [{"name": "Game (Disc 1)"}, {"name": "Game (USA)"}]
+    assert ra.single_discs("psx", rows) == [{"name": "Game (USA)"}]
+    assert ra.single_discs("snes", rows) == rows

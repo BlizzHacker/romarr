@@ -8401,7 +8401,7 @@ class ROMarr:
                 summary["skipped"] += 1
                 continue
             kept, _ = retroachievements.rank_releases(
-                listed["releases"],
+                retroachievements.single_discs(slug, listed["releases"]),
                 other_languages=settings.get("retroachievements_other_languages", True),
                 prefer=settings.get("retroachievements_prefer", "retail"),
                 tagged=settings.get("retroachievements_tagged_releases", True),
@@ -8529,10 +8529,12 @@ class ROMarr:
         settings = self.store.settings
         rows = [{"name": c.name, "hash": c.hash, "labels": [], "patch_url": c.patch_url,
                  "english": c.english, "patch_base_hash": c.patch_base_hash} for c in case.candidates]
-        return retroachievements.rank_releases(
-            rows, other_languages=settings.get("retroachievements_other_languages", True),
+        single = retroachievements.single_discs(case.platform, rows)
+        kept, hidden = retroachievements.rank_releases(
+            single, other_languages=settings.get("retroachievements_other_languages", True),
             prefer=settings.get("retroachievements_prefer", "retail"),
             tagged=settings.get("retroachievements_tagged_releases", True), owned=case.current_name)
+        return kept, hidden + len(rows) - len(single)
 
     def repair_cases(self) -> dict:
         """Every repair case: ROMarr's own check plus the stored RAChecker handoff.

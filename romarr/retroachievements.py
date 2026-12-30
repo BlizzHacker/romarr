@@ -696,14 +696,36 @@ def rank_releases(releases, *, other_languages=True, prefer="retail", tagged=Tru
     return sorted(kept, key=order), len(releases) - len(kept)
 
 
+_DISC_OF_SET = re.compile(r"\(Disc [0-9A-Z]+\)", re.IGNORECASE)
+
+
+def single_discs(platform, releases):
+    """The releases a single disc can be replaced with: on a disc platform, not one disc of several.
+
+    A "(Disc 1)" release is half a game; until multi-disc sets are repaired
+    as a whole, replacing one disc with it would leave the game incomplete.
+    """
+    if platform not in DISCS:
+        return list(releases)
+    return [row for row in releases if not _DISC_OF_SET.search(row["name"])]
+
+
 def _tagged_set(title):
     """A subset or a tagged set such as ~Hack~ rather than the main achievement set."""
     return title.startswith("~") or "[Subset" in title
 
 
+#: Suffixes a file name may end with, which are not part of its title.
+_FILE_SUFFIXES = {suffix for formats in FORMATS.values() for suffix in formats} | {
+    ".zip", ".7z", ".rar", ".m3u"}
+
+
 def _title_key(name):
     """Fold a No-Intro file name or a set title to comparable words."""
-    stem = re.sub(r"\.[A-Za-z0-9]{1,4}$", "", str(name or ""))
+    stem = str(name or "")
+    # Only a real file suffix: a title such as "Colin McRae Rally 2.0" keeps its ".0".
+    if Path(stem).suffix.lower() in _FILE_SUFFIXES:
+        stem = stem[:-len(Path(stem).suffix)]
     stem = re.sub(r"\([^()]*\)|\[[^\[\]]*\]|~[^~]*~", " ", stem).strip()
     stem = re.sub(r"^(.*), (The|A|An)\b", r"\2 \1", stem)
     return " ".join(re.findall(r"[a-z0-9]+", stem.lower()))
