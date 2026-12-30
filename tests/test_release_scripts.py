@@ -96,8 +96,9 @@ def test_prereleases_are_flagged():
 def test_the_real_sources_name_one_version():
     """The release PR bumps both together; drift here is what the guard exists to catch."""
     project = versions.csproj_version((ROOT / versions.CSPROJ).read_text(encoding="utf-8"))
-    name, code = versions.gradle_defaults((ROOT / versions.GRADLE).read_text(encoding="utf-8"))
-    assert project and project == name
+    assert project
+    checked = versions.check_versions(ROOT, project)
+    code = checked["version_code"]
     assert isinstance(code, int) and code > 0
 
 

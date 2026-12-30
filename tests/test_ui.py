@@ -94,8 +94,14 @@ def test_plugin_install_errors_are_displayed_in_the_hub():
 # it: a structural check that always runs, and a real `node --check` wherever
 # node exists (CI and any dev machine; skipped rather than failed elsewhere).
 
-def _inline_scripts() -> list[str]:
-    return re.findall(r"<script>(.*?)</script>", page(), re.S)
+def _inline_scripts(html: str) -> list[str]:
+    """Extract inline script bodies regardless of HTML tag casing."""
+    return re.findall(r"<script>(.*?)</script>", html, re.S | re.I)
+
+
+def test_inline_script_extraction_accepts_mixed_case_tags():
+    html = "<script>first();</script><SCRIPT>second();</SCRIPT><ScRiPt>third();</sCrIpT>"
+    assert _inline_scripts(html) == ["first();", "second();", "third();"]
 
 
 def test_no_invalid_js_line_continuations_in_the_inline_scripts():
@@ -104,7 +110,9 @@ def test_no_invalid_js_line_continuations_in_the_inline_scripts():
     literal. JS allows a bare line break before `+`, so the backslash was
     never needed -- and it made the browser refuse the whole script."""
     offenders = []
-    for n, script in enumerate(_inline_scripts()):
+    scripts = _inline_scripts(page())
+    assert scripts, "the page has no inline scripts"
+    for n, script in enumerate(scripts):
         for i, line in enumerate(script.splitlines(), 1):
             stripped = line.rstrip()
             if stripped.endswith("'\\") or stripped.endswith('"\\'):
@@ -121,7 +129,9 @@ def test_the_inline_scripts_pass_node_syntax_check():
     if not node:
         import pytest
         pytest.skip("node is not installed; the structural test above covers it")
-    for n, script in enumerate(_inline_scripts()):
+    scripts = _inline_scripts(page())
+    assert scripts, "the page has no inline scripts"
+    for n, script in enumerate(scripts):
         assert script.strip(), f"script block {n} is empty"
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
                                          encoding="utf-8", newline="\n") as f:
