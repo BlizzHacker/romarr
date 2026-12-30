@@ -1,0 +1,262 @@
+"""Repair a multi-disc game as a whole: its discs, its playlist, its folder.
+
+A multi-disc game sits in the library as one folder: `Shenmue (USA)/` with
+`Shenmue (USA) (Disc 1).chd` ... `(Disc 3).chd` and the `.m3u` playlist that
+ties them together. RetroAchievements lists each disc of a supported release
+as its own release with its own hash: `Shenmue (Europe) (En,Fr,De,Es) (Disc 1)`
+and so on. Replacing one disc with one disc of another set leaves a game that
+is two releases at once, so a set is repaired only with a complete set:
+
+* `set_discs` reads the discs of a library folder, in playlist order.
+* `release_sets` groups RetroAchievements' releases into complete Disc 1..N
+  sets; a bonus disc without a number is not part of one.
+* `file_set` publishes verified discs as one new folder with a playlist,
+  all at once, after checking every disc's hash again where it was copied.
+* `retire_folder` deletes the folder the new set replaces, and everything in
+  it, never following a symlink and never touching a file just filed.
+
+Nothing here searches, downloads or decides which release to take.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+import tempfile
+from pathlib import Path
+from typing import Callable, Iterable, Mapping, Sequence
+
+from .replacement import Retired, _inside_a_root, _same_file, without_suffix
+
+PLAYLIST = ".m3u"
+_DISC = re.compile(r"\s*\(Disc ([0-9]{1,2})\)", re.IGNORECASE)
+#: Characters a folder name may not carry; replaced, so a release name always makes one.
+_UNSAFE = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
+
+
+def disc_of(name: str) -> tuple[str, int] | None:
+    """`Game (Europe) (Disc 2).chd` -> ("Game (Europe)", 2); None without exactly one disc number."""
+    stem = without_suffix(str(name or ""))
+    found = list(_DISC.finditer(stem))
+    if len(found) != 1 or int(found[0].group(1)) < 1:
+        return None
+    title = " ".join((stem[:found[0].start()] + stem[found[0].end():]).split())
+    return (title, int(found[0].group(1))) if title else None
+
+
+def release_sets(releases: Iterable[Mapping]) -> list[dict]:
+    """RetroAchievements' releases of one game grouped into complete multi-disc sets.
+
+    A set is every release named `<title> (Disc n)` for one title, numbered
+    1 to N without a gap, N at least 2, with one hash per disc. Each set is
+    a release row of its own: disc 1's row named after the set, with `discs`
+    listing every disc in order. Its `hash` is disc 1's, which identifies
+    the set among the game's releases. A disc listed under two hashes, a
+    patched disc, or a set with a gap is left out: ROMarr could not say
+    which set it is filing.
+    """
+    groups: dict[str, dict[int, list[Mapping]]] = {}
+    for row in releases:
+        if not isinstance(row, Mapping):
+            continue
+        found = disc_of(str(row.get("name") or ""))
+        if found is not None:
+            groups.setdefault(found[0], {}).setdefault(found[1], []).append(row)
+    sets = []
+    for title, discs in groups.items():
+        numbers = sorted(discs)
+        if len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1)):
+            continue
+        if any(len({str(r.get("hash") or "") for r in discs[n]}) != 1 for n in numbers):
+            continue
+        rows = [discs[n][0] for n in numbers]
+        if any(r.get("patch_url") for r in rows) or not all(r.get("hash") for r in rows):
+            continue
+        sets.append({**rows[0], "name": title, "hash": str(rows[0]["hash"]),
+                     "patch_url": "", "patch_base_hash": "",
+                     "discs": [{"disc": n, "name": str(r["name"]), "hash": str(r["hash"])}
+                               for n, r in zip(numbers, rows)]})
+    return sets
+
+
+def _playlist_entries(text: str) -> list[str]:
+    entries = []
+    for line in text.splitlines():
+        line = line.strip().lstrip("﻿")
+        if line and not line.startswith("#"):
+            entries.append(line[2:] if line.startswith("./") else line)
+    return entries
+
+
+def set_discs(folder: Path, suffixes: Iterable[str]) -> list[Path]:
+    """The discs of the multi-disc game in `folder`, in order, or ValueError saying why not.
+
+    With one `.m3u` in the folder, its entries in its order: each a file
+    beside it, never a path out of the folder. Without one, the files named
+    `(Disc 1)` to `(Disc N)` with one of `suffixes`. Anything less certain
+    is not read as a set.
+    """
+    folder = Path(folder)
+    allowed = {s.lower() for s in suffixes}
+    files = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
+    playlists = [p for p in files if p.suffix.lower() == PLAYLIST]
+    if len(playlists) > 1:
+        raise ValueError("the folder holds more than one .m3u playlist")
+    if playlists:
+        discs = []
+        for entry in _playlist_entries(playlists[0].read_text(encoding="utf-8", errors="replace")):
+            if "/" in entry or "\\" in entry or entry in (".", ".."):
+                raise ValueError(f"the playlist names {entry!r}, which is not beside it")
+            disc = folder / entry
+            if not disc.is_file() or disc.is_symlink():
+                raise ValueError(f"the playlist names {entry}, which is not in the folder")
+            if disc.suffix.lower() not in allowed:
+                raise ValueError(f"the playlist names {entry}, which is not a disc image ROMarr can hash")
+            if disc in discs:
+                raise ValueError(f"the playlist names {entry} twice")
+            discs.append(disc)
+        if len(discs) < 2:
+            raise ValueError("the playlist names fewer than two discs")
+        return discs
+    numbered: dict[int, list[Path]] = {}
+    for path in files:
+        found = disc_of(path.name) if path.suffix.lower() in allowed else None
+        if found is not None:
+            numbered.setdefault(found[1], []).append(path)
+    numbers = sorted(numbered)
+    if (len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1))
+            or any(len(numbered[n]) != 1 for n in numbers)):
+        raise ValueError("the folder has no playlist and no complete run of numbered discs")
+    return [numbered[n][0] for n in numbers]
+
+
+def folder_name(title: str) -> str:
+    """A folder name for a set: its release title, without characters a path cannot hold."""
+    name = _UNSAFE.sub("_", str(title or "")).strip().strip(".")[:180].strip()
+    if not name:
+        raise ValueError("the set has no usable name")
+    return name
+
+
+def folder_target(current: str, roots: Iterable[Path]) -> Path:
+    """Resolve the folder of a multi-disc game that may be retired, or raise ValueError.
+
+    An absolute path to a real folder (never a symlink) at least two levels
+    inside a library root, as `<root>/<platform>/<game>/` is: never a root
+    or a platform folder.
+    """
+    text = str(current or "")
+    if not text or not os.path.isabs(text):
+        raise ValueError("the folder must be given by an absolute path")
+    raw = Path(text)
+    if raw.name in ("", ".", ".."):
+        raise ValueError("not a folder")
+    try:
+        target = raw.parent.resolve(strict=True) / raw.name
+        mode = os.lstat(target).st_mode
+    except OSError as exc:
+        raise ValueError("the folder does not exist") from exc
+    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+        raise ValueError("only a real folder can be replaced as a set")
+    resolved = [Path(r).resolve() for r in roots]
+    inside = [r for r in resolved if _inside_a_root(target, [r])]
+    if not inside:
+        raise ValueError("the folder is not inside a library root")
+    if len(target.relative_to(max(inside, key=lambda r: len(r.parts))).parts) < 2:
+        raise ValueError("a platform folder is never replaced")
+    return target
+
+
+def playlist_text(names: Sequence[str]) -> str:
+    """An `.m3u` listing the discs beside it, one per line, as the library's playlists are."""
+    return "".join(f"{name}\n" for name in names)
+
+
+def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
+             check: Callable[[Path], str | None]) -> Path:
+    """Publish verified discs as `parent/<title>/`, with a playlist; return the folder.
+
+    `held` is each disc in order, with the hash it must have. Each is copied
+    into a private staging folder inside `parent`, and its hash is checked
+    there again, since those are the bytes that will be filed. Only then is
+    the playlist written and the staging folder renamed into place, so the
+    library sees the whole set at once or nothing. Raises FileExistsError
+    when the folder already exists, ValueError when a disc fails its check;
+    the staging folder is removed either way, and `held` is left as it was.
+    """
+    name = folder_name(title)
+    target = Path(parent) / name
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"{target} already exists")
+    staging = Path(tempfile.mkdtemp(prefix=".romarr-import-", dir=parent))
+    try:
+        names = []
+        for source, expected in held:
+            source = Path(source)
+            dest = staging / source.name
+            if dest.exists():
+                raise ValueError(f"two discs are both named {source.name}")
+            shutil.copyfile(source, dest)
+            found = check(dest)
+            if found != expected:
+                raise ValueError(f"{source.name} has RetroAchievements hash {found}, "
+                                 f"not {expected}, where it was copied; nothing was filed")
+            names.append(dest.name)
+        (staging / f"{name}{PLAYLIST}").write_text(playlist_text(names), encoding="utf-8")
+        # A private staging folder is made 0700; the filed one is like its neighbours.
+        os.chmod(staging, stat.S_IMODE(os.stat(parent).st_mode))
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"{target} already exists")
+        os.rename(staging, target)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return target
+
+
+def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()) -> Retired:
+    """Delete a replaced set's folder: every file in it, then the folder. Never raises.
+
+    The folder must still be one `folder_target` accepts, hold only regular
+    files (a subfolder or a symlink keeps it all), and hold none of `keep`,
+    the files just filed. Every other file goes with it: its discs, its
+    playlist, and anything another frontend left there, such as OnionOS's
+    `.m3u.onion.bak`. Each file is removed through the folder opened without
+    following symlinks, so a folder swapped for a link deletes nothing.
+    """
+    shown = str(folder)
+    roots = list(roots)
+    try:
+        target = folder_target(shown, roots)
+    except ValueError as exc:
+        return Retired(False, shown, f"not retired: {exc}")
+    kept = [Path(k) for k in keep]
+    flags = (getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        names = sorted(os.listdir(target))
+        for name in names:
+            entry = target / name
+            mode = os.lstat(entry).st_mode
+            if not stat.S_ISREG(mode):
+                return Retired(False, shown, f"not retired: it holds {name}, which is not a plain file")
+            if any(_same_file(entry, k) for k in kept):
+                return Retired(False, shown, f"not retired: it holds {name}, which was just filed")
+        if os.supports_dir_fd >= {os.open, os.stat, os.unlink} and hasattr(os, "O_NOFOLLOW"):
+            fd = os.open(target, flags)
+            try:
+                for name in names:
+                    if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                        return Retired(False, shown, f"not retired: {name} changed while it was retired")
+                    os.unlink(name, dir_fd=fd)
+            finally:
+                os.close(fd)
+        else:
+            for name in names:
+                os.unlink(target / name)
+        os.rmdir(target)
+    except OSError as exc:
+        return Retired(False, shown, f"could not delete it: {exc.strerror or type(exc).__name__}")
+    return Retired(True, shown, f"replaced folder deleted with its {len(names)} file(s)")

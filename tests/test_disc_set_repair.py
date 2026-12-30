@@ -1,0 +1,194 @@
+"""Multi-disc sets: reading a library folder, grouping releases, filing and retiring a set."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from romarr import disc_set_repair as sets
+from romarr import retroachievements as ra
+from test_chd_reader import _uncompressed
+from test_retroachievements import _iso
+
+
+def disc_chd(path: Path, mark: str) -> str:
+    """A PlayStation CHD the reader accepts, whose executable reads `mark`; returns its hash."""
+    blocks, _ = _iso()
+    blocks[23][:] = (mark.encode() * 2048)[:2048]
+    path.write_bytes(_uncompressed([bytes(24) + bytes(b) + bytes(280) for b in blocks]))
+    digest = ra.rom_hash(path, "psx", path.parent)
+    assert digest is not None
+    return digest
+
+
+def owned_set(folder: Path, title: str, discs: int, *, playlist=True, extra=()) -> list[str]:
+    """A library folder holding a set, its playlist and any extra files; returns the disc hashes."""
+    folder.mkdir(parents=True)
+    hashes, names = [], []
+    for n in range(1, discs + 1):
+        name = f"{title} (Disc {n}).chd"
+        hashes.append(disc_chd(folder / name, f"{title}{n}"))
+        names.append(name)
+    if playlist:
+        (folder / f"{title}.m3u").write_text("".join(f"{n}\n" for n in names))
+    for name in extra:
+        (folder / name).write_text("left by another frontend\n")
+    return hashes
+
+
+# ------------------------------------------------------------ the names --
+
+def test_a_disc_number_is_read_from_a_name_and_left_out_of_its_title():
+    assert sets.disc_of("Shenmue (Europe) (En,Fr,De,Es) (Disc 2).chd") == ("Shenmue (Europe) (En,Fr,De,Es)", 2)
+    assert sets.disc_of("Final Fantasy VII (USA) (Disc 1) (Rev 1)") == ("Final Fantasy VII (USA) (Rev 1)", 1)
+    for name in ("Shenmue Passport (Europe)", "Game (Disc 1) (Disc 2)", "(Disc 1)", "Game (Disc 0)"):
+        assert sets.disc_of(name) is None, name
+
+
+def _rows(*names):
+    return [{"name": n, "hash": f"{i:032x}", "labels": [], "patch_url": "", "english": True}
+            for i, n in enumerate(names, 1)]
+
+
+def test_releases_group_into_complete_numbered_sets_only():
+    rows = _rows("Shenmue (Europe) (En,Fr,De,Es) (Disc 1)", "Shenmue (Europe) (En,Fr,De,Es) (Disc 2)",
+                 "Shenmue (Europe) (En,Fr,De,Es) (Disc 3)", "Shenmue Passport (Europe)",
+                 "Shenmue (Japan) (Disc 1)", "Shenmue (Japan) (Disc 3)")
+    found = sets.release_sets(rows)
+    assert [s["name"] for s in found] == ["Shenmue (Europe) (En,Fr,De,Es)"], "a gap is no set; a bonus disc is apart"
+    assert [d["disc"] for d in found[0]["discs"]] == [1, 2, 3]
+    assert found[0]["hash"] == found[0]["discs"][0]["hash"] == rows[0]["hash"]
+    assert found[0]["english"] is True and found[0]["labels"] == []
+
+
+def test_a_disc_with_two_hashes_or_a_patch_leaves_its_set_out():
+    two = _rows("Game (USA) (Disc 1)", "Game (USA) (Disc 2)", "Game (USA) (Disc 2)")
+    assert sets.release_sets(two) == []
+    patched = _rows("Game (USA) (Disc 1)", "Game (USA) (Disc 2)")
+    patched[1]["patch_url"] = "https://example.invalid/p.zip"
+    assert sets.release_sets(patched) == []
+    assert sets.release_sets(_rows("Game (USA) (Disc 1)")) == [], "one disc is not a set"
+
+
+# ----------------------------------------------------------- the folder --
+
+def test_a_folder_is_read_through_its_playlist_in_order(tmp_path):
+    folder = tmp_path / "Shenmue (USA)"
+    owned_set(folder, "Shenmue (USA)", 3, extra=["Shenmue (USA).m3u.onion.bak"])
+    found = sets.set_discs(folder, {".chd"})
+    assert [p.name for p in found] == [f"Shenmue (USA) (Disc {n}).chd" for n in (1, 2, 3)]
+    (folder / "Shenmue (USA).m3u").write_text("./Shenmue (USA) (Disc 2).chd\nShenmue (USA) (Disc 1).chd\n")
+    assert [p.name for p in sets.set_discs(folder, {".chd"})] == [
+        "Shenmue (USA) (Disc 2).chd", "Shenmue (USA) (Disc 1).chd"], "the playlist's order"
+
+
+@pytest.mark.parametrize("playlist, why", [
+    ("../elsewhere.chd\nGame (Disc 2).chd\n", "not beside it"),
+    ("Game (Disc 1).chd\nGame (Disc 9).chd\n", "not in the folder"),
+    ("Game (Disc 1).chd\n", "fewer than two"),
+    ("Game (Disc 1).chd\nGame (Disc 1).chd\n", "twice"),
+])
+def test_a_playlist_that_does_not_name_its_discs_is_no_set(tmp_path, playlist, why):
+    folder = tmp_path / "Game"
+    owned_set(folder, "Game", 2, playlist=False)
+    (folder / "Game.m3u").write_text(playlist)
+    with pytest.raises(ValueError, match=why):
+        sets.set_discs(folder, {".chd"})
+
+
+def test_without_a_playlist_a_complete_run_of_numbered_discs_is_a_set(tmp_path):
+    folder = tmp_path / "Game"
+    owned_set(folder, "Game", 2, playlist=False)
+    assert len(sets.set_discs(folder, {".chd"})) == 2
+    (folder / "Game (Disc 2).chd").rename(folder / "Game (Disc 3).chd")
+    with pytest.raises(ValueError, match="numbered discs"):
+        sets.set_discs(folder, {".chd"})
+
+
+def test_only_a_game_folder_inside_a_platform_folder_can_be_replaced(tmp_path):
+    root = tmp_path / "roms"
+    game = root / "psx" / "Game"
+    game.mkdir(parents=True)
+    assert sets.folder_target(str(game), [root]) == game.resolve()
+    for path, why in ((root / "psx", "platform folder"), (tmp_path, "not inside"),
+                      (root / "psx" / "Missing", "does not exist"), ("psx/Game", "absolute")):
+        with pytest.raises(ValueError, match=why):
+            sets.folder_target(str(path), [root])
+    link = root / "psx" / "Link"
+    link.symlink_to(game)
+    with pytest.raises(ValueError, match="real folder"):
+        sets.folder_target(str(link), [root])
+
+
+# ----------------------------------------------------------- filing --
+
+def _held(tmp_path, title, count):
+    hold = tmp_path / "held"
+    hold.mkdir()
+    out = []
+    for n in range(1, count + 1):
+        path = hold / f"{title} (Disc {n}).chd"
+        out.append((path, disc_chd(path, f"new{n}")))
+    return out
+
+
+def _hash(path):
+    return ra.rom_hash(path, "psx", path.parent)
+
+
+def test_a_verified_set_is_filed_as_one_folder_with_its_playlist(tmp_path):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    held = _held(tmp_path, "Shenmue (Europe) (En,Fr,De,Es)", 3)
+    folder = sets.file_set(held, parent, "Shenmue (Europe) (En,Fr,De,Es)", _hash)
+    assert folder == parent / "Shenmue (Europe) (En,Fr,De,Es)"
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        [p.name for p, _ in held] + ["Shenmue (Europe) (En,Fr,De,Es).m3u"])
+    assert [_hash(p) for p in sets.set_discs(folder, {".chd"})] == [h for _, h in held]
+    assert [p.name for p in parent.iterdir()] == [folder.name], "no staging is left"
+    assert all(p.is_file() for p, _ in held), "the held discs are the caller's to remove"
+
+
+def test_a_disc_that_changed_since_it_was_held_files_nothing(tmp_path):
+    parent = tmp_path / "psx"
+    parent.mkdir()
+    held = _held(tmp_path, "Game", 2)
+    held[1] = (held[1][0], "f" * 32)
+    with pytest.raises(ValueError, match="nothing was filed"):
+        sets.file_set(held, parent, "Game", _hash)
+    assert list(parent.iterdir()) == []
+
+
+def test_a_set_is_never_filed_over_a_folder_that_exists(tmp_path):
+    parent = tmp_path / "psx"
+    (parent / "Game").mkdir(parents=True)
+    with pytest.raises(FileExistsError):
+        sets.file_set(_held(tmp_path, "Game", 2), parent, "Game", _hash)
+    assert [p.name for p in parent.iterdir()] == ["Game"]
+
+
+# ---------------------------------------------------------- retiring --
+
+def test_the_old_folder_goes_with_everything_in_it(tmp_path):
+    root = tmp_path / "roms"
+    old = root / "psx" / "Parasite Eve (USA)"
+    owned_set(old, "Parasite Eve (USA)", 2, extra=["Parasite Eve (USA).m3u.onion.bak"])
+    done = sets.retire_folder(old, [root])
+    assert done.ok and "4 file(s)" in done.detail, done
+    assert not old.exists() and (root / "psx").is_dir()
+
+
+def test_a_folder_holding_a_subfolder_a_link_or_a_new_file_is_kept(tmp_path):
+    root = tmp_path / "roms"
+    old = root / "psx" / "Game"
+    owned_set(old, "Game", 2)
+    (old / "Imgs").mkdir()
+    assert not sets.retire_folder(old, [root]).ok and len(list(old.iterdir())) == 4
+    os.rmdir(old / "Imgs")
+    (old / "link.chd").symlink_to(old / "Game (Disc 1).chd")
+    done = sets.retire_folder(old, [root])
+    assert not done.ok and "not a plain file" in done.detail
+    (old / "link.chd").unlink()
+    done = sets.retire_folder(old, [root], keep=[old / "Game (Disc 2).chd"])
+    assert not done.ok and "just filed" in done.detail
+    assert len(list(old.iterdir())) == 3, "nothing was deleted"
