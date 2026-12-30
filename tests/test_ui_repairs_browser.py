@@ -544,3 +544,22 @@ def test_a_refusal_stays_through_polls_until_the_repair_moves_on(managed_chromiu
     page.clock.run_for(8_500)  # now they have moved on
     pw.expect(card.locator(".repair-state")).to_have_text("In Progress")
     pw.expect(card.locator('[data-step="download"]')).to_have_attribute("aria-pressed", "true")
+
+
+def test_a_poll_keeps_the_page_where_it_was_scrolled(managed_chromium):
+    """Polls redraw the filter chips; a chip clicked earlier must not pull the page back to it."""
+    pw, browser = managed_chromium
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    cases = [{**CASE, "key": f"gba:{n}", "title": f"Game {n}"} for n in range(12)]
+    cases[0] = {**cases[0], "state": "requested", "history": FAILED_SEARCH[1:]}  # keeps the page polling
+    _serve(page, cases=cases)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    page.locator('[data-rview="all"]').click()  # the chip keeps focus, as after any click
+    page.locator(".repair-case").last.scroll_into_view_if_needed()
+    before = page.evaluate("scrollY")
+    assert before > 1000, "the test needs the page scrolled well past the chips"
+    for _ in range(3):
+        page.clock.run_for(8_500)
+        assert page.evaluate("scrollY") == before, "a poll moved the page"
+    assert page.evaluate("document.activeElement.dataset.rview") == "all", "the chip keeps its focus"
