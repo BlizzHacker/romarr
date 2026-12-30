@@ -129,19 +129,24 @@ def test_the_previous_release_is_the_newest_older_stable_tag():
     assert versions.previous_stable_tag(tags, "1.9.0") is None
 
 
+def git_in(root, *args):
+    """Run Git only in a test fixture repository, with a test-only identity."""
+    executable = shutil.which("git")
+    assert executable is not None
+    return subprocess.run([executable, "-C", str(root), "-c", "user.email=test@example.invalid", "-c",
+                           "user.name=Test", *args], check=True, capture_output=True, text=True).stdout
+
+
 def test_git_helpers_read_the_tagged_files(tmp_path):
-    def git(*args):
-        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=a@b.c", "-c", "user.name=t", *args],
-                       check=True, capture_output=True)
-    git("init", "-q")
+    git_in(tmp_path, "init", "-q")
     source_tree(tmp_path, "1.0.0", 5)
-    git("add", "-A")
-    git("commit", "-qm", "one")
-    git("tag", "v1.0.0")
+    git_in(tmp_path, "add", "-A")
+    git_in(tmp_path, "commit", "-qm", "one")
+    git_in(tmp_path, "tag", "v1.0.0")
     source_tree(tmp_path, "1.1.0", 6)
-    git("add", "-A")
-    git("commit", "-qm", "two")
-    git("tag", "v1.1.0")
+    git_in(tmp_path, "add", "-A")
+    git_in(tmp_path, "commit", "-qm", "two")
+    git_in(tmp_path, "tag", "v1.1.0")
     assert versions.git_tags(tmp_path) == ["v1.0.0", "v1.1.0"]
     assert versions.gradle_defaults(versions.git_show(tmp_path, "v1.0.0", versions.GRADLE)) == ("1.0.0", 5)
     assert versions.git_show(tmp_path, "v1.0.0", "no/such/file") is None
@@ -532,6 +537,105 @@ def test_candidate_source_tag_requires_matching_version_files(
     (tmp_path / versions.GRADLE).write_text(GRADLE % (100, "1.0.0"), encoding="utf-8")
     assert main(["source-tag", "--root", str(tmp_path)]) == 1
     assert "Version mismatch" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("version", "code", "ok"), [
+    ("1.4.0", 14, True),
+    ("1.4.0", 13, False),
+    ("1.3.0", 13, True),
+    ("1.3.0", 12, False),
+    ("1.2.0", 14, False),
+])
+def test_official_resolve_uses_authoritative_release_history(tmp_path, monkeypatch, capsys, version, code, ok):
+    """Resolve a release candidate without trusting the fork's local tags."""
+    import release_cli
+
+    source_tree(tmp_path, version, code)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    calls = []
+    def tags(root, remote):
+        assert root == tmp_path
+        assert remote == "https://github.com/BlizzHacker/romarr.git"
+        return ["v1.2.0", "v1.3.0"]
+    def gradle(root, remote, tag):
+        assert root == tmp_path
+        assert remote == "https://github.com/BlizzHacker/romarr.git"
+        calls.append(tag)
+        return GRADLE % ({"v1.2.0": 12, "v1.3.0": 13}[tag], tag[1:])
+    monkeypatch.setattr(release_cli, "remote_tags", tags)
+    monkeypatch.setattr(release_cli, "fetch_tag_gradle", gradle)
+    monkeypatch.setattr(versions, "git_tags", lambda *_: pytest.fail("consulted local tags"))
+    result = release_cli.main(["resolve", "--root", str(tmp_path), "--tag", "v" + version, "--official-tags"])
+    assert (result == 0) is ok
+    assert calls[0] == "v1.3.0"
+    captured = capsys.readouterr()
+    if ok:
+        assert f"output: version_code={code}" in captured.out
+        assert calls == (["v1.3.0", "v1.2.0"] if version == "1.3.0" else ["v1.3.0"])
+    else:
+        assert "Version mismatch" in captured.err
+
+
+@pytest.mark.parametrize(("tags", "metadata", "message"), [
+    ([], None, "cannot verify the latest official stable release"),
+    (["v1.3.0"], None, "cannot verify Android version metadata"),
+    (["v1.3.0"], "invalid Gradle file", "cannot verify Android version metadata"),
+    (["v1.3.0"], GRADLE % (13, "1.2.0"), "cannot verify Android version metadata"),
+])
+def test_official_resolve_fails_closed_on_unverified_history(tmp_path, monkeypatch, capsys, tags, metadata, message):
+    """A missing or unusable upstream version record cannot be treated as absent."""
+    import release_cli
+
+    source_tree(tmp_path, "1.4.0", 14)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(release_cli, "remote_tags", lambda *_: tags)
+    monkeypatch.setattr(release_cli, "fetch_tag_gradle", lambda *_: metadata)
+    assert release_cli.main(["resolve", "--root", str(tmp_path), "--tag", "v1.4.0", "--official-tags"]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_official_resolve_does_not_fall_back_when_tag_lookup_fails(tmp_path, monkeypatch, capsys):
+    """An unavailable official tag listing must not make local fork tags authoritative."""
+    import release_cli
+
+    source_tree(tmp_path, "1.4.0", 14)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    def unavailable(*_):
+        raise ReleaseError("cannot list release tags on selected remote")
+    monkeypatch.setattr(release_cli, "remote_tags", unavailable)
+    monkeypatch.setattr(versions, "git_tags", lambda *_: pytest.fail("consulted local tags"))
+    assert release_cli.main(["resolve", "--root", str(tmp_path), "--tag", "v1.4.0", "--official-tags"]) == 1
+    assert "cannot list release tags on selected remote" in capsys.readouterr().err
+
+
+def test_official_tag_fetch_preserves_conflicting_local_tag(tmp_path, monkeypatch, capsys):
+    """Exercise actual Git with a fork tag that points at different source."""
+    import release_cli
+
+    official = tmp_path / "official"
+    fork = tmp_path / "fork"
+    for root in (official, fork):
+        root.mkdir()
+        git_in(root, "init", "-q")
+    def commit(root, version, code):
+        source_tree(root, version, code)
+        git_in(root, "add", ".")
+        git_in(root, "commit", "-qm", version)
+    commit(official, "1.3.0", 13)
+    git_in(official, "tag", "v1.3.0")
+    commit(fork, "1.3.0", 2)
+    git_in(fork, "tag", "v1.3.0")
+    original_tag = git_in(fork, "rev-parse", "v1.3.0")
+    commit(fork, "1.4.0", 13)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(release_cli, "OFFICIAL_TAG_REMOTE", str(official))
+    args = ["resolve", "--root", str(fork), "--tag", "v1.4.0"]
+    assert release_cli.main(args) == 0
+    assert release_cli.main([*args, "--official-tags"]) == 1
+    assert "versionCode" in capsys.readouterr().err
+    commit(fork, "1.4.0", 14)
+    assert release_cli.main([*args, "--official-tags"]) == 0
+    assert git_in(fork, "rev-parse", "v1.3.0") == original_tag
 
 
 def test_unpublished_candidate_rehearses_its_exact_packaging_version(packaging_tree):

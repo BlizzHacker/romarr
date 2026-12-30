@@ -25,6 +25,17 @@ certification, and public rollout follow each store's process.
 4. Check the `release-pipeline` run for store and package submission results.
    If the repository uses a reviewer gate, approve the `release` deployment.
 
+### Android release rehearsal in a fork
+
+A public fork in the official ROMarr fork network can open a same-repository
+`chore/prepare-romarr-X.Y.Z` pull request against its default branch or an
+isolated `validation/` branch. The Android release preflight verifies the
+repository and exact PR head and base, checks version metadata against the
+official release tags, and builds the unsigned AAB and universal APK. The
+short-lived fork rehearsal artifacts are clearly named separately from the
+official preflight artifacts. No signing keys, store secrets, or publishing
+permissions are available to the rehearsal.
+
 ## What runs, and when
 
 Jobs using the release environment wait for a reviewer only when that environment has reviewers configured.

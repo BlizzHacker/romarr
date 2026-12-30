@@ -1,17 +1,21 @@
 name: Android release preflight
 on:
   pull_request:
-    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 jobs:
   build:
     if: >-
-      github.repository == 'BlizzHacker/romarr' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == 'main' &&
-      startsWith(github.head_ref, 'chore/prepare-romarr-')
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id &&
+      startsWith(github.head_ref, 'chore/prepare-romarr-') &&
+      ((github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' &&
+        github.event.pull_request.base.ref == 'main') ||
+       (github.event.repository.fork &&
+        (github.event.pull_request.base.ref == github.event.repository.default_branch ||
+         startsWith(github.event.pull_request.base.ref, 'validation/'))))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -29,13 +33,26 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
+      - name: Verify repository and exact candidate source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_EVIDENCE_PR: ${{ github.event.pull_request.number }}
+          CI_EVIDENCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_EVIDENCE_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CI_EVIDENCE_BASE" =~ ^[0-9a-f]{40}$ ]]
+          git show "$CI_EVIDENCE_BASE:scripts/ci_evidence.py" > "$RUNNER_TEMP/preflight-source-check.py"
+          python -I "$RUNNER_TEMP/preflight-source-check.py" pin --root . \
+            --private "$RUNNER_TEMP/preflight-source" --public "$RUNNER_TEMP/preflight-public"
       - name: Validate release metadata from the exact PR head
         id: release
         shell: bash
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_BRANCH" =~ ^chore/prepare-romarr-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          python scripts/release/release_cli.py resolve --tag "v${CANDIDATE_BRANCH#chore/prepare-romarr-}" --root .
+          python scripts/release/release_cli.py resolve --tag "v${CANDIDATE_BRANCH#chore/prepare-romarr-}" --root . --official-tags
       - name: Build and validate unsigned AAB and universal APK
         env:
           ROMARR_ANDROID_VERSION: ${{ steps.release.outputs.version }}
@@ -86,10 +103,10 @@ jobs:
           mkdir preflight
           cp "$aab" preflight/ROMarr-android-unsigned.aab
           cp "$apk" preflight/ROMarr-android-universal-unsigned.apk
-          (cd preflight && sha256sum *.aab *.apk > SHA256SUMS.txt)
+          (cd preflight && sha256sum -- *.aab *.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: android-release-preflight-${{ steps.release.outputs.version }}-${{ github.event.pull_request.head.sha }}
+          name: ${{ github.repository_id == '1314859463' && 'android-release-preflight' || format('android-fork-rehearsal-{0}', github.repository_id) }}-${{ steps.release.outputs.version }}-${{ github.event.pull_request.head.sha }}
           path: preflight/
           if-no-files-found: error
           retention-days: 3
