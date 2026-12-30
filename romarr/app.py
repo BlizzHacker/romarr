@@ -18411,11 +18411,13 @@ class ROMarr:
     MAX_DAMAGED_FETCHES = 2
 
     def _settle_damaged_import(self, queue_item, client, path, outcomes) -> None:
-        """Damage the preview could not see (a member failing its CRC while it is
-        copied) is handled as a damaged download, when nothing of it imported."""
+        """Damage the preview could not see (a member failing its CRC, or cut off,
+        while it is copied) is handled as a damaged download, when nothing of it
+        imported. The importer marks such an outcome `damaged` from the failure
+        itself; its reason text decides nothing."""
         if any(o.ok for o in outcomes):
             return
-        damage = next((o.reason for o in outcomes if _damaged_archive(o.reason)), None)
+        damage = next((o.reason for o in outcomes if getattr(o, "damaged", False)), None)
         if damage is None:
             return
         queue_item.detail = f"could not import: {damage}"
@@ -19608,6 +19610,11 @@ class ROMarr:
                 if all_ok:
                     queue_item.imported_at = now_iso()
                     self._note_import_success(queue_item.game, queue_item.platform)
+                    if (getattr(queue_item, "damaged_fetches", 0)
+                            and str(queue_item.detail or "").startswith("the download arrived damaged")):
+                        # The fresh copy imported: the row no longer says it is
+                        # fetching again. The count of fresh copies stays.
+                        queue_item.detail = ""
                     marker = getattr(source_client, "mark_imported", None)
                     done_id = str(queue_item.download_id or torrent.get("id") or "").strip()
                     with self._lock:
@@ -19778,31 +19785,9 @@ class ROMarr:
 # -- HTTP ------------------------------------------------------------------
 
 def _damaged_archive(failure) -> bool:
-    """Whether an import failure (an exception, or an outcome's reason) says the archive is damaged.
-
-    Only a zip, 7z or RAR that is cut off or fails its checks: never an
-    archive ROMarr cannot open by design (a missing tool, an unsupported
-    format or nesting). A file name never decides it, so quoted names are
-    dropped before the text is read, and a tool's own diagnostics are read
-    instead of its command line.
-    """
-    import subprocess
-    import zipfile
-    import zlib
-    from .library import MissingArchiveTool, UnsupportedNestedArchive
-    if isinstance(failure, (MissingArchiveTool, UnsupportedNestedArchive)):
-        return False
-    if isinstance(failure, (zipfile.BadZipFile, EOFError, zlib.error)):
-        return True
-    text = str(failure)
-    if isinstance(failure, subprocess.CalledProcessError):
-        said = failure.stderr or failure.output or ""
-        text = said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
-    text = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text).casefold()
-    return any(sign in text for sign in (
-        "end-of-central-directory", "end of central directory", "truncated", "unexpected end",
-        "unexpected eof", "bad crc", "crc error", "crc failed", "crc mismatch", "data error",
-        "damaged archive", "corrupt archive", "corrupted archive", "archive is corrupt"))
+    """Whether an import failure says the archive is damaged; see `library.archive_damaged`."""
+    from .library import archive_damaged
+    return archive_damaged(failure)
 
 
 def _patched_release_name(listed: str, staged: Path) -> str:
