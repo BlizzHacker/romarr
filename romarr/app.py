@@ -18249,6 +18249,17 @@ class ROMarr:
     #: Times one row's direct download is fetched again after arriving damaged.
     MAX_DAMAGED_FETCHES = 2
 
+    def _settle_damaged_import(self, queue_item, client, path, outcomes) -> None:
+        """Damage the preview could not see (a member failing its CRC while it is
+        copied) is handled as a damaged download, when nothing of it imported."""
+        if any(o.ok for o in outcomes):
+            return
+        damage = next((o.reason for o in outcomes if _damaged_archive(o.reason)), None)
+        if damage is None:
+            return
+        queue_item.detail = f"could not import: {damage}"
+        self._settle_damaged_download(queue_item, client, path, damage)
+
     def _settle_damaged_download(self, queue_item, client, path, exc) -> None:
         """Decide what a download that arrived as a damaged archive means.
 
@@ -19432,13 +19443,7 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
-                if (not all_ok and not any(o.ok for o in outcomes)
-                        and any(_damaged_archive(o.reason) for o in outcomes)):
-                    # Damage the preview could not see (a member failing its CRC
-                    # while it is copied): handled as a damaged download.
-                    damage = next(o.reason for o in outcomes if _damaged_archive(o.reason))
-                    queue_item.detail = f"could not import: {damage}"
-                    self._settle_damaged_download(queue_item, source_client, path, damage)
+                self._settle_damaged_import(queue_item, source_client, path, outcomes)
                 if all_ok:
                     queue_item.imported_at = now_iso()
                     self._note_import_success(queue_item.game, queue_item.platform)
