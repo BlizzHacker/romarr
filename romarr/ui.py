@@ -6058,13 +6058,27 @@ function repairSteps(c,pick){
 function drawRepairSteps(card,c){
   const box=card.querySelector('.repair-progress');
   if(!box)return;
+  // The latest case, for a step picked later: a quiet poll may not redraw.
+  card._repairCase=c;
   const pick=card.dataset.step;
-  box.innerHTML=repairSteps(c,pick===undefined?undefined:pick);
+  const html=repairSteps(c,pick===undefined?undefined:pick);
+  // Each poll draws every card again. Steps that read the same are left as
+  // they are, so an expanded record stays open and a focused step keeps focus.
+  if(box._drawn===html)return;
+  const shown=()=>(box.querySelector('[data-step][aria-pressed="true"]')||{dataset:{}}).dataset.step;
+  const before=shown(), raw=box.querySelector('.repair-raw');
+  const open=!!(raw&&raw.open);
+  const focused=box.contains(document.activeElement)?document.activeElement.dataset.step:undefined;
+  box.innerHTML=html;
+  box._drawn=html;
+  // The same step's record, drawn again with newer text, stays open.
+  if(open&&shown()===before){const again=box.querySelector('.repair-raw');if(again)again.open=true;}
+  if(focused!==undefined){const again=box.querySelector(`[data-step="${CSS.escape(focused)}"]`);if(again)again.focus({preventScroll:true});}
   box.querySelectorAll('[data-step]').forEach(btn=>btn.onclick=()=>{
     const id=btn.dataset.step;
     card.dataset.step=btn.getAttribute('aria-pressed')==='true'?'':id;
     card.dataset.picked='1';
-    drawRepairSteps(card,c);
+    drawRepairSteps(card,card._repairCase);
     const again=box.querySelector(`[data-step="${id}"]`);
     if(again)again.focus();
   });
