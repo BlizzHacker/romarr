@@ -262,3 +262,21 @@ def test_a_vanished_file_check_never_overwrites_a_retry(tmp_path):
     assert hub.completed() == []
     [now] = json.loads(ledger.read_text())
     assert now["state"] == "failed", "a file that vanished without a retry still fails the row"
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="the stand-in tool is a shell script")
+def test_a_member_named_like_a_password_problem_is_still_damage(tmp_path):
+    from romarr.library import _BsdtarSource, archive_damaged
+    tool = tmp_path / "7z"
+    tool.write_text("#!/bin/sh\necho 'Encrypted Adventure (USA).sfc : Error : CRC Failed' >&2\nexit 2\n")
+    tool.chmod(0o755)
+    source = _BsdtarSource(tmp_path / "Password Quest.7z", str(tool))
+    with pytest.raises(__import__("subprocess").CalledProcessError) as caught:
+        source.copy("Encrypted Adventure (USA).sfc", tmp_path / "out.bin", max_bytes=1 << 20)
+    assert b"Encrypted" not in caught.value.stderr and archive_damaged(caught.value)
+    wrong = tmp_path / "7z-wrong"
+    wrong.write_text("#!/bin/sh\necho 'ERROR: Wrong password : Game.sfc' >&2\nexit 2\n")
+    wrong.chmod(0o755)
+    with pytest.raises(__import__("subprocess").CalledProcessError) as caught:
+        _BsdtarSource(tmp_path / "Game.7z", str(wrong)).copy("Game.sfc", tmp_path / "out.bin")
+    assert not archive_damaged(caught.value), "a real password message is still not damage"

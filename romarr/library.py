@@ -704,13 +704,22 @@ class _BsdtarSource(_Source):
     #: How much of a tool's diagnostics a failed copy keeps.
     _DIAGNOSTICS = 4096
 
-    def _failed(self, proc_args, returncode: int, errors) -> subprocess.CalledProcessError:
-        """The failure of a copy, carrying what the tool said, so damage can be told apart."""
+    def _failed(self, proc_args, returncode: int, errors, name: str) -> subprocess.CalledProcessError:
+        """The failure of a copy, carrying what the tool said, so damage can be told apart.
+
+        Tools print member and archive names unquoted beside their errors
+        (`Encrypted Adventure.sfc : Error : CRC Failed`), so both are taken
+        out of the diagnostics first: a name never decides what they mean.
+        """
         said = b""
         with contextlib.suppress(OSError):
             errors.seek(0)
             said = errors.read(self._DIAGNOSTICS)
-        return subprocess.CalledProcessError(returncode, proc_args, stderr=said)
+        text = said.decode("utf-8", "replace")
+        for known in sorted({str(self.path), self.path.name, name, PurePosixPath(name).name} - {""},
+                            key=len, reverse=True):
+            text = text.replace(known, "<name>")
+        return subprocess.CalledProcessError(returncode, proc_args, stderr=text.encode("utf-8"))
 
     def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
         # The tool's diagnostics go to a temporary file, never a pipe, so a
@@ -726,7 +735,7 @@ class _BsdtarSource(_Source):
             if done.returncode:
                 with contextlib.suppress(OSError):
                     Path(destination).unlink(missing_ok=True)
-                raise self._failed(done.args, done.returncode, errors)
+                raise self._failed(done.args, done.returncode, errors, name)
             written = Path(destination).stat().st_size
             self._check_size(name, written)
             return written
@@ -795,7 +804,7 @@ class _BsdtarSource(_Source):
         if proc.returncode:
             with contextlib.suppress(OSError):
                 Path(destination).unlink(missing_ok=True)
-            raise self._failed(proc.args, proc.returncode, errors)
+            raise self._failed(proc.args, proc.returncode, errors, name)
         self._check_size(name, written)
         return written
 
