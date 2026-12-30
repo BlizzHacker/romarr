@@ -8583,11 +8583,17 @@ class ROMarr:
                        # The platform as ROMarr names it, for searching: a handoff
                        # may say `sfc` where ROMarr says `snes`. "" when unknown.
                        search_platform=known.slug if known is not None else "",
+                       platform_label=known.name if known is not None else case.platform,
                        also_at=also_at.get((case.platform, case.current_hash), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
                                                 requested=requested),
                        candidates=[self._repair_candidate(case, c, bases) for c in ranked],
-                       history=self._repair_history(recent, case, title))
+                       history=self._repair_history(recent, case, title),
+                       cover=self._repair_cover(bases.get((case.platform, case.current_hash))))
+            # The steps read further back than the log shows, to find the attempt's start.
+            row["progress"] = repairs.progress(
+                self._repair_history(recent, case, title, limit=20), state=row["state"],
+                patched=bool(ranked and ranked[0].get("patch_url")))
             out.append(row)
         return {"retroachievements": "available" if key else "disabled", "summary": summary,
                 "handoff": handoff, "cases": out}
@@ -8950,9 +8956,19 @@ class ROMarr:
                        f"{search.get('error') or 'nothing matched'}. It stays on Wanted and is searched again.")
         return 200, {**out, "action": action, "found": bool(search.get("ok")), "message": message}
 
+    def _repair_cover(self, game) -> str:
+        """The cover the library shows for a case's file, or "" when it has none yet."""
+        if game is None:
+            return ""
+        try:
+            return str(getattr(game, "cover", "") or self.folder_cover_url(game) or "")
+        except (OSError, ValueError, AttributeError):
+            return ""
+
     @staticmethod
-    def _repair_history(events: list[dict], case: "repairs.Case", title: str) -> list[dict]:
-        """A case's log: recent History naming its file, or its game by either title."""
+    def _repair_history(events: list[dict], case: "repairs.Case", title: str, *,
+                        limit: int = 5) -> list[dict]:
+        """A case's log: recent History naming its file, or its game by either title, newest first."""
         titles = {title_key(name) for name in (title, case.title, Path(case.current_name).stem) if name}
 
         def slug(name: str) -> str:
@@ -8962,7 +8978,13 @@ class ROMarr:
         wanted = slug(case.platform)
         found = [e for e in events if slug(e.get("platform", "")) == wanted
                  and (case.current_name in str(e.get("detail") or "") or title_key(e.get("game")) in titles)]
-        return [{k: e.get(k, "") for k in ("kind", "at", "release", "detail")} for e in found[:5]]
+        rows = []
+        for e in found[:limit]:
+            row = {k: e.get(k, "") for k in ("kind", "at", "release", "detail")}
+            if e.get("indexer"):
+                row["indexer"] = e["indexer"]
+            rows.append(row)
+        return rows
 
     def save_repairs_handoff(self, data) -> tuple[int, dict]:
         """Keep a RAChecker handoff for the repairs page, after checking it reads."""

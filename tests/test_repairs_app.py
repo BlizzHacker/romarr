@@ -123,6 +123,18 @@ def test_a_requested_replacement_shows_on_its_case(library):
     [alien] = svc.repair_cases()["cases"]
     assert alien["state"] == "requested"
     assert any(e["kind"] == "wanted" for e in alien["history"]), "the case log is the game's History"
+    steps = {s["id"]: s["status"] for s in alien["progress"]["stages"]}
+    assert steps["request"] == "done" and steps["find"] == "active", "the steps come from the same History"
+    assert alien["platform_label"] == "Super Nintendo"
+    assert alien["cover"] == "", "no cover is known for a fixture file, and the page never waits on one"
+
+
+def test_a_case_shows_the_cover_its_file_has_in_the_library(library):
+    svc, root, rev1, base, old_ct = library
+    svc.folder_cover_url = lambda game: "/api/v1/library/cover?key=k&v=1"
+    [alien] = svc.repair_cases()["cases"]
+    assert alien["cover"] == "/api/v1/library/cover?key=k&v=1"
+    assert alien["progress"]["current"] == "" and alien["state"] == "open"
 
 
 def test_without_a_key_only_the_handoff_gives_cases(library):

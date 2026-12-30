@@ -450,8 +450,9 @@ def test_the_page_follows_a_repair_without_a_reload():
     body = JS[start:JS.index("let MISSING_VIEW", start)]
     assert "go('repairs')" not in body.split("$('#page').querySelectorAll('[data-repair-act]')")[1], \
         "a repair no longer reloads the page"
-    assert "watch()" in body and "repair-status" in body and "Repaired." in body
-    assert "function repairStatus(c)" in JS and "Downloading" in JS
+    assert "watch(" in body and "Repaired." in body
+    # The steps, drawn again in place, carry the status line.
+    assert "function repairSteps(c,pick)" in JS and "repair-status" in JS and "drawRepairSteps" in body
 
 
 def test_the_page_says_when_the_library_is_still_being_read(library):

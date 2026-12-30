@@ -5883,16 +5883,80 @@ async function gameJournal(d,current){
 }
 // Repairs: library files RetroAchievements does not support, each with the
 // supported releases that would replace it (docs/RETROACHIEVEMENTS.md).
-// What a repair is doing now, in words, from its case's newest History event.
-const REPAIR_STEP={wanted:'Requested; searching for the release',grabbed:'Downloading',patched:'Patched the clean base',
-  imported:'Imported',replaced:'Replaced the old file',cleaned:'Tidied RomM',failed:'Not repaired yet',ignored:'Skipped'};
-function repairStatus(c){
-  const e=(c.history||[])[0];
-  if(!e)return '';
-  let text=REPAIR_STEP[e.kind]||e.kind;
-  if(e.kind==='grabbed'&&e.release)text+=' '+e.release;
-  if((e.kind==='failed'||e.kind==='ignored')&&e.detail)text+=': '+e.detail;
-  return `${esc(text)} <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span>`;
+// A case's steps come from the server, read from its History
+// (repairs.progress); the page draws them and says where a repair stopped.
+const REPAIR_ICON={done:'✓',active:'',failed:'✕',warn:'!',pending:'',skipped:'–'};
+const REPAIR_WORD={done:'Done',active:'In progress',failed:'Stopped here',warn:'Needs a look',pending:'Not started',skipped:'Not needed'};
+// Where a case stands, in a word or two, coloured like Queue's pills.
+function repairPill(c){
+  const o=(c.progress||{}).outcome;
+  if(c.state==='confirmed')return ['Repaired','imported'];
+  if(c.state==='missing')return ['Not in This Library',''];
+  if(c.state==='both-present')return ['Supported Copy Present','queued'];
+  if(o&&o.status==='failed')return ['Needs Attention','failed'];
+  if(o&&o.status==='warn')return ['Retrying','queued'];
+  if(c.state==='requested')return ['In Progress','grabbed'];
+  return ['Open',''];
+}
+function setRepairPill(card,c){
+  const pill=card.querySelector('.repair-state');
+  if(!pill)return;
+  const [text,tone]=repairPill(c);
+  pill.className='pill repair-state'+(tone?' '+tone:'');
+  pill.textContent=text;
+}
+// The steps as boxes, and the text behind the selected one. `pick` is the
+// selected step's id; undefined selects the one that stopped or is running.
+function repairSteps(c,pick){
+  const p=c.progress||{stages:[]};
+  const chosen=pick===undefined?(p.current||''):pick;
+  const boxes=(p.stages||[]).map((s,n)=>`<li class="repair-step is-${esc(s.status)}"><button type="button" data-step="${esc(s.id)}" aria-pressed="${s.id===chosen}"
+      aria-label="Step ${n+1}, ${esc(s.label)}: ${esc(REPAIR_WORD[s.status]||s.status)}${s.summary?', '+esc(s.summary):''}">
+      <span class="repair-step-head"><span class="repair-step-icon" aria-hidden="true">${REPAIR_ICON[s.status]||n+1}</span>${esc(s.label)}</span>
+      <span class="repair-step-sum">${esc(s.summary||REPAIR_WORD[s.status]||'')}</span></button></li>`).join('');
+  const s=(p.stages||[]).find(x=>x.id===chosen), o=p.outcome;
+  const panel=s?`<div class="repair-step-detail is-${esc(s.status)}">
+      <div class="repair-step-title"><b>${esc(s.label)}</b><span>${esc(REPAIR_WORD[s.status]||s.status)}</span>${s.at?`<span class="repair-when">${esc(fmtDate(s.at))}</span>`:''}</div>
+      <p>${esc(s.detail)}</p>
+      ${o&&o.stage===s.id&&o.hint?`<p class="repair-hint">${esc(o.hint)}</p>`:''}
+      ${s.raw&&s.raw!==s.detail?`<details class="repair-raw"><summary>As Recorded in History</summary><code>${esc(s.raw)}</code></details>`:''}</div>`:'';
+  return `<ol class="repair-steps" aria-label="Repair steps">${boxes}</ol><div class="repair-status" role="status" aria-live="polite">${panel}</div>`;
+}
+// Draw a card's steps again, keeping the step the user selected.
+function drawRepairSteps(card,c){
+  const box=card.querySelector('.repair-progress');
+  if(!box)return;
+  const pick=card.dataset.step;
+  box.innerHTML=repairSteps(c,pick===undefined?undefined:pick);
+  box.querySelectorAll('[data-step]').forEach(btn=>btn.onclick=()=>{
+    const id=btn.dataset.step;
+    card.dataset.step=btn.getAttribute('aria-pressed')==='true'?'':id;
+    card.dataset.picked='1';
+    drawRepairSteps(card,c);
+    const again=box.querySelector(`[data-step="${id}"]`);
+    if(again)again.focus();
+  });
+}
+// A request the server refused never reaches History: show it on a step.
+function repairRefused(c,stage,message,hint){
+  const p=JSON.parse(JSON.stringify(c.progress||{stages:[]}));
+  const at=new Date().toISOString();
+  let seen=false;
+  (p.stages||[]).forEach(s=>{
+    if(s.id===stage){seen=true;Object.assign(s,{status:'failed',summary:'Refused',detail:message,raw:'',at});}
+    else if(seen&&s.status!=='skipped')Object.assign(s,{status:'pending',summary:'',at:''});
+  });
+  p.outcome={stage,status:'failed',message,hint:hint||''};
+  p.current=stage;
+  return {...c,progress:p};
+}
+// Every step done: the supported release is in, the old file gone.
+function repairDone(c,detail){
+  const p=JSON.parse(JSON.stringify(c.progress||{stages:[]}));
+  (p.stages||[]).forEach(s=>{if(s.status!=='skipped')Object.assign(s,{status:'done',summary:s.status==='done'?s.summary:'Done'});});
+  const last=(p.stages||[])[p.stages.length-1];
+  if(last)Object.assign(last,{summary:'Repaired',detail,raw:''});
+  return {...c,state:'confirmed',progress:{...p,outcome:null,current:last?last.id:''}};
 }
 let REPAIR_WATCH=null;
 RENDER.repairs=async()=>{
@@ -5905,8 +5969,8 @@ RENDER.repairs=async()=>{
     return;
   }
   if(!d||!Array.isArray(d.cases)){$('#page').innerHTML='<div class="empty">Repairs could not be loaded. Try again.</div>';return;}
-  const STATE={open:'Open',requested:'Requested','both-present':'A supported copy is already in the library',confirmed:'Confirmed',missing:'Not in this library'};
   const ENGLISH={explicit:'English (tagged)',region:'English (region)'};
+  const FROM={romarr:'Found by ROMarr',handoff:'From a RAChecker handoff'};
   const h=d.handoff||{};
   const handoff=h.loaded?`RAChecker handoff: ${esc(fmt(h.items))} file(s)${h.skipped?`, ${esc(fmt(h.skipped))} skipped`:''}, saved ${esc(fmtDate(h.saved_at))}.`
     :(h.error?esc(h.error):'');
@@ -5914,42 +5978,55 @@ RENDER.repairs=async()=>{
   const ra=d.retroachievements==='available'
     ?`${esc(fmt(s.files||0))} file(s) checked${s.deferred?`; ${esc(fmt(s.deferred))} more on the next visit`:''}.`
     :'RetroAchievements is not configured on the server, so only a saved handoff gives cases.';
+  // The case's state wins over a step: a case can be open again after an old attempt.
+  const count=(want)=>d.cases.filter(c=>repairPill(c)[0]===want).length;
+  const tally=[['Needs Attention','failed'],['Retrying','queued'],['In Progress','grabbed'],['Supported Copy Present','queued'],['Open','']]
+    .map(([name,tone])=>[name,tone,count(name)]).filter(x=>x[2])
+    .map(([name,tone,n])=>`<span class="pill${tone?' '+tone:''}">${esc(fmt(n))} ${esc(name)}</span>`).join('');
   const card=(c,i)=>{
     // Any state with the old file still present can be acted on.
     const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
-    // Both on every case where they apply, including one whose releases your criteria all hide.
+    const [pill,tone]=repairPill(c);
     const remove=c.state==='both-present'?'<button class="btn ghost" data-repair-remove title="A release RetroAchievements supports is already in this library">Remove the Unsupported Copy</button>':'';
     const releases='<button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>';
-    const picks=c.candidates.map((x,k)=>`<label class="repair-candidate" style="display:block;margin:3px 0">
+    const picks=c.candidates.map((x,k)=>`<label class="repair-candidate">
         <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
-        ${esc(x.name)} <span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
+        <span class="repair-candidate-body"><span class="repair-candidate-name">${esc(x.name)}</span>
+        <span class="repair-candidate-tags"><span class="pill">${esc(ENGLISH[x.english]||'Other language')}</span>
         ${x.patch_url?`<span class="pill" title="${esc(x.patch_url)}">Patch</span>`:''}
         ${x.patch_base?'<span class="pill queued" title="The clean base is in the library">Base in library</span>'
           :(x.patch_url&&(x.bases||[]).length?`<span class="pill" title="${esc('Downloads '+x.bases.map(b=>b.name||b.hash).join(' or ')+', then applies the patch')}">Built from the clean base</span>`:'')}
-        <code style="color:var(--dim)">${esc(x.hash)}</code></label>`).join('');
+        <code class="repair-hash" title="RetroAchievements hash">${esc(x.hash)}</code></span></span></label>`).join('');
     const log=(c.history||[]).map(e=>`<li><b>${esc(e.kind)}</b> <span style="color:var(--dim)">${esc(fmtDate(e.at))}</span> ${esc(e.detail)}</li>`).join('');
-    return `<div class="card repair-case" data-repair="${i}" data-key="${esc(c.key)}" style="margin-bottom:12px">
-      <div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(c.title||c.current_name)}</b>
-        <span class="pill repair-state${c.state==='confirmed'?'':' queued'}">${esc(STATE[c.state]||c.state)}</span>
-        <span class="help" style="margin:0">${esc(c.platform)} · ${esc((c.sources||[]).join(' + '))}</span></div>
-      <p class="help">Current file: <code>${esc(c.current_file||c.current_name)}</code> · RetroAchievements hash <code>${esc(c.current_hash)}</code></p>
-      <p class="help repair-status" role="status" aria-live="polite">${live?repairStatus(c):''}</p>
-      ${(c.also_at||[]).length?`<p class="help">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
-      ${picks||'<p class="help">Your release criteria hide every supported release for this file.</p>'}
+    const name=c.title||c.current_name;
+    const plat=c.platform_label||c.platform;
+    return `<div class="card repair-case" data-repair="${i}" data-key="${esc(c.key)}">
+      <div class="repair-head">
+        <div class="repair-art${c.cover?'':' empty'}"${c.cover?` style="background-image:url('${esc(c.cover)}')"`:''} role="img" aria-label="${esc(c.cover?'Cover of '+name:'No cover for '+name)}">${c.cover?'':`<span title="${esc(plat)}">${esc(String(c.search_platform||c.platform||'').toUpperCase())}</span>`}</div>
+        <div class="repair-main">
+          <div class="repair-title-row"><h4 class="repair-title">${esc(name)}</h4>
+            <span class="pill repair-state${tone?' '+tone:''}">${esc(pill)}</span></div>
+          <div class="repair-meta">${esc(plat)} · ${esc((c.sources||[]).map(x=>FROM[x]||x).join(' and '))}</div>
+          <div class="repair-file"><span class="repair-label">Current File</span> <code>${esc(c.current_name||c.current_file)}</code></div>
+          <div class="repair-file"><span class="repair-label">RetroAchievements Hash</span> <code class="repair-hash">${esc(c.current_hash)}</code> <span class="repair-nomatch">not supported</span></div>
+          ${(c.also_at||[]).length?`<p class="help repair-also">The same file is also at ${c.also_at.map(p=>'<code>'+esc(p)+'</code>').join(', ')}. Only the copy above is replaced.</p>`:''}
+        </div>
+      </div>
+      ${picks?`<div class="repair-label repair-section">Replace With</div><div class="repair-candidates" role="radiogroup" aria-label="Supported releases for ${esc(name)}">${picks}</div>`
+        :'<p class="help">Your release criteria hide every supported release for this file.</p>'}
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
-      ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
-        <button class="btn" data-repair-act="repair">Repair With This Release</button>
-        ${remove}
-        ${releases}
-        <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
-        <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
-        <p class="help repair-result" role="status"></p>`:`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">${remove}${releases}</div>
-        ${c.state==='both-present'?'<p class="help repair-result" role="status"></p>':''}`}
-      ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
+      <div class="row repair-actions">
+        ${live&&picks?'<button class="btn" data-repair-act="repair">Repair With This Release</button>':''}
+        ${remove}${releases}</div>
+      ${live&&picks?`<details class="disclosure repair-staged-box"><summary>Import a Staged File Instead</summary>
+        <p class="help">A file you already have on the server. It is filed only if it has the selected release's exact hash.</p>
+        <div class="row"><input class="repair-staged" placeholder="Path of a staged file on the server" aria-label="Path of a staged file on the server">
+        <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div></details>`:''}
+      <div class="repair-progress"></div>
+      ${log?`<details class="repair-log"><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
   };
-  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
-    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
-      <span class="help" style="margin:0">${ra} ${handoff}</span></div>
+  $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash. The steps at the bottom of each case show how far a repair got; select one for the details.</p>
+    <div class="row repair-summary"><span class="help" style="margin:0">${ra} ${handoff}</span>${tally}</div>
     ${d.library_reading?'<p class="panel-note">ROMarr is still reading the library, so some cases may be missing. Reopen Repairs in a minute.</p>':''}
     <details class="repair-handoff"${h.loaded?' open':''} style="margin-bottom:12px"><summary>Add Cases from a RAChecker Report (Optional)</summary>
       <p class="help">ROMarr finds cases by itself. A RAChecker handoff JSON can add files it reports, matched to the library by RetroAchievements hash.</p>
@@ -5957,6 +6034,21 @@ RENDER.repairs=async()=>{
       <label class="btn ghost" style="cursor:pointer">Import a RAChecker Handoff<input type="file" id="repair-handoff" accept="application/json,.json" hidden></label>
       ${h.loaded?'<button class="btn ghost" id="repair-handoff-clear">Forget the Handoff</button>':''}</div></details>
     ${d.cases.length?d.cases.map(card).join(''):'<div class="empty">Nothing to repair.</div>'}`;
+  // Each card's case as last drawn: the poller and the actions update it.
+  const shown=new Map(d.cases.map(c=>[c.key,c]));
+  document.querySelectorAll('.repair-case[data-key]').forEach(el=>{
+    const c=shown.get(el.dataset.key);
+    el.dataset.current=(c.progress||{}).current||'';
+    drawRepairSteps(el,c);
+  });
+  const caseOf=box=>shown.get(box.dataset.key);
+  const redraw=(box,c)=>{
+    // When the repair moves on, follow it, unless a step was picked since it last moved.
+    const now=(c.progress||{}).current||'';
+    if(box.dataset.current!==undefined&&box.dataset.current!==now&&!box.dataset.picked)delete box.dataset.step;
+    box.dataset.current=now;
+    shown.set(c.key,c);setRepairPill(box,c);drawRepairSteps(box,c);
+  };
   // Whether the user is still on this visit to Repairs, after an await.
   const here=()=>activePage==='repairs'&&version===pageVersion;
   const send=async(url,body)=>{
@@ -5978,7 +6070,7 @@ RENDER.repairs=async()=>{
   // Interactive Search for the case's game, to tell a source with no fitting
   // release from a release ROMarr turned down.
   $('#page').querySelectorAll('[data-repair-releases]').forEach(btn=>btn.onclick=()=>{
-    const c=d.cases[Number(btn.closest('[data-repair]').dataset.repair)];
+    const c=caseOf(btn.closest('[data-repair]'));
     go('search');
     // Interactive Search shows a notice instead of its form when downloads are off.
     if(!$('#s-name')||!$('#s-plat')||!$('#s-go'))return;
@@ -5992,33 +6084,37 @@ RENDER.repairs=async()=>{
     $('#s-plat').dispatchEvent(new Event('change'));
     $('#s-go').click();
   });
+  const finish=(box,c,detail)=>{
+    box.dataset.done='1';
+    delete box.dataset.step;
+    redraw(box,repairDone(c,detail));
+    box.querySelectorAll('.repair-actions button,.repair-candidates input,.repair-staged-box button,.repair-staged-box input').forEach(el=>el.disabled=true);
+    setTimeout(()=>box.remove(),8000);
+  };
   // A supported copy is already beside this file: delete only this one, after asking.
   const wireRemove=btn=>btn.onclick=async()=>{
-    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
+    const box=btn.closest('[data-repair]'), c=caseOf(box);
     if(!confirm('Delete '+c.current_name+'?\n\nA release RetroAchievements supports is already in this library and stays.'))return;
-    const out=box.querySelector('.repair-result');
     btn.disabled=true;
     let r;
     try{r=await send('/api/v1/repairs/remove-copy',{key:c.key});}
     catch(_){r={ok:false,message:'The request failed. Try again.'};}
     if(!here())return;
     btn.disabled=false;
-    if(out)out.textContent=r.ok?(r.message||'Removed.'):(r.message||'Refused.');
-    if(r.ok){
-      box.dataset.done='1';
-      box.querySelectorAll('button,input').forEach(el=>el.disabled=true);
-      setTimeout(()=>box.remove(),8000);
-    }
+    delete box.dataset.step;delete box.dataset.picked;
+    if(r.ok)finish(box,c,r.message||'Removed. The supported copy stays in the library.');
+    else redraw(box,repairRefused(c,'replace',r.message||'Refused.'));
   };
   $('#page').querySelectorAll('[data-repair-remove]').forEach(wireRemove);
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
-    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
-    const pick=c.candidates[Number((box.querySelector('input[type=radio]:checked')||{}).value||0)];
-    const out=box.querySelector('.repair-result');
+    const box=btn.closest('[data-repair]'), c=caseOf(box);
+    const pick=c.candidates[Number((box.querySelector('.repair-candidates input[type=radio]:checked')||{}).value||0)];
+    const staged=btn.dataset.repairAct!=='repair';
     let r;
-    btn.disabled=true;out.textContent='Working…';
+    btn.disabled=true;
+    btn.setAttribute('aria-busy','true');
     try{
-      if(btn.dataset.repairAct==='repair'){
+      if(!staged){
         r=await send('/api/v1/repairs/repair',{key:c.key,hash:pick.hash});
       }else{
         const path=box.querySelector('.repair-staged').value.trim();
@@ -6027,25 +6123,36 @@ RENDER.repairs=async()=>{
           expected_retroachievements_hash:pick.hash,replaces:c.current_file});
       }
     }catch(_){r={ok:false,message:'The request failed. Try again.'};}
-    finally{btn.disabled=false;}
-    out.textContent=r.ok?(r.message||'Done.'):(r.message||'Refused.');
-    if(r.ok){
-      const pill=box.querySelector('.repair-state');
-      if(pill)pill.textContent=STATE.requested;
-      watch();
+    finally{btn.disabled=false;btn.removeAttribute('aria-busy');}
+    if(!here())return;
+    delete box.dataset.step;delete box.dataset.picked;
+    if(!r.ok){
+      redraw(box,repairRefused(c,staged?'verify':'request',r.message||'Refused.',
+        staged?'Check the path, and that the file is the selected release.':''));
+      return;
     }
+    // The answer is the Request step's detail until History catches up.
+    const p=JSON.parse(JSON.stringify(c.progress||{stages:[]}));
+    (p.stages||[]).forEach((s,n)=>{
+      if(s.id==='request')Object.assign(s,{status:'done',summary:'Approved',detail:r.message||'Approved.',raw:'',at:new Date().toISOString()});
+      else if(n===1&&!staged)Object.assign(s,{status:'active',summary:'Searching'});
+      else Object.assign(s,{status:'pending',summary:'',raw:'',at:''});
+    });
+    redraw(box,{...c,state:'requested',progress:{...p,outcome:null,current:staged?'request':'find'}});
+    watch(true);
   });
   // While a repair runs, check every few seconds and update each card in
   // place: a finished one says so and leaves the list, no reload needed, and
   // a choice or path being typed elsewhere on the page is kept. Each visit
   // owns its timer; a timer left from an earlier visit is stopped.
-  function watch(){
-    if(!here()||(REPAIR_WATCH&&REPAIR_WATCH.version===version))return;
+  function watch(soon){
+    if(!here())return;
+    if(REPAIR_WATCH&&REPAIR_WATCH.version===version){if(soon)REPAIR_WATCH.poll();return;}
     if(REPAIR_WATCH)clearInterval(REPAIR_WATCH.timer);
     let rounds=0;
     const mine={version};
     const stop=()=>{clearInterval(mine.timer);if(REPAIR_WATCH===mine)REPAIR_WATCH=null;};
-    mine.timer=setInterval(async()=>{
+    mine.poll=async()=>{
       if(!here()||++rounds>225){stop();return;}
       const now=await j('/api/v1/repairs').catch(()=>null);
       if(!here()){stop();return;}
@@ -6058,42 +6165,33 @@ RENDER.repairs=async()=>{
       const complete=!now.library_reading&&now.retroachievements==='available'&&!sum.skipped&&!sum.deferred;
       const byKey=new Map(now.cases.map(x=>[x.key,x]));
       let busy=false;
-      document.querySelectorAll('.repair-case[data-key]').forEach(card=>{
-        if(card.dataset.done)return;
-        const c=byKey.get(card.dataset.key), status=card.querySelector('.repair-status');
+      document.querySelectorAll('.repair-case[data-key]').forEach(box=>{
+        if(box.dataset.done)return;
+        const c=byKey.get(box.dataset.key);
         if(!c&&!complete){busy=true;return;}
         if(!c||c.state==='confirmed'){
-          card.dataset.done='1';
-          if(status)status.innerHTML='<b>Repaired.</b> The supported release is in the library and the old file is gone.';
-          card.querySelectorAll('button,input').forEach(el=>el.disabled=true);
-          setTimeout(()=>card.remove(),8000);
+          finish(box,c||caseOf(box),'Repaired. The supported release is in the library and the old file is gone.');
           return;
         }
-        if(status)status.innerHTML=repairStatus(c);
-        const pill=card.querySelector('.repair-state');
-        if(pill)pill.textContent=STATE[c.state]||c.state;
+        redraw(box,c);
         // A supported copy arrived while the page was open: offer to remove this one.
-        const shows=card.querySelector('[data-repair-releases]');
-        if(c.state==='both-present'&&shows&&!card.querySelector('[data-repair-remove]')){
+        const shows=box.querySelector('[data-repair-releases]');
+        if(c.state==='both-present'&&shows&&!box.querySelector('[data-repair-remove]')){
           const btn=document.createElement('button');
           btn.className='btn ghost';
           btn.dataset.repairRemove='';
           btn.title='A release RetroAchievements supports is already in this library';
           btn.textContent='Remove the Unsupported Copy';
           shows.before(btn);
-          if(!card.querySelector('.repair-result')){
-            const out=document.createElement('p');
-            out.className='help repair-result';
-            out.setAttribute('role','status');
-            shows.parentElement.after(out);
-          }
           wireRemove(btn);
         }
         if(c.state==='requested')busy=true;
       });
       if(!busy)stop();
-    },8000);
+    };
+    mine.timer=setInterval(mine.poll,8000);
     REPAIR_WATCH=mine;
+    if(soon)mine.poll();
   }
   if(d.cases.some(c=>c.state==='requested'))watch();
 };
@@ -21188,6 +21286,141 @@ def _release_announcement() -> str:
         'target="_blank" rel="noopener noreferrer">Star us on GitHub</a>'
         '<button class="btn ghost" autofocus>Close</button></div></form></dialog>'
     )
+
+
+CSS += """
+/* ---- Repairs -----------------------------------------------------------------
+   A case reads top to bottom: the game's cover beside the file that is wrong,
+   the releases that would fix it, the actions, then the steps a repair moves
+   through. Each step is coloured by its status, and the selected one opens
+   below the row with what happened and what to do next. The steps sit in a
+   size container, so they stack whenever the card is narrow, whatever the
+   viewport or sidebar. */
+.repair-head{display:flex;gap:16px;align-items:flex-start;margin-bottom:14px}
+.repair-art{flex:none;width:76px;aspect-ratio:3/4;border-radius:var(--r-sm);
+  background-color:var(--art);background-size:cover;background-position:center;
+  background-repeat:no-repeat;border:1px solid var(--line-soft);
+  box-shadow:var(--shadow-1);display:flex;align-items:center;justify-content:center;
+  overflow:hidden}
+.repair-art.empty span{font-size:12px;font-weight:700;letter-spacing:.06em;color:var(--dim);
+  text-align:center;padding:4px;line-height:1.25}
+.repair-main{flex:1;min-width:0}
+.repair-title-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:2px}
+.repair-title{font-size:16px;font-weight:650;letter-spacing:-.01em;margin:0;
+  color:var(--fg);overflow-wrap:anywhere}
+.repair-meta{color:var(--dim);font-size:13px;margin-bottom:8px}
+.repair-file{font-size:13px;color:var(--fg-2);margin:3px 0;overflow-wrap:anywhere}
+.repair-file code{font-size:12.5px}
+.repair-label{color:var(--dim);font-size:11px;font-weight:600;
+  text-transform:uppercase;letter-spacing:.06em;margin-right:6px}
+.repair-section{display:block;margin:2px 0 7px}
+.repair-hash{color:var(--dim);font-size:12px;overflow-wrap:anywhere}
+.repair-nomatch{color:var(--bad);font-size:12px;white-space:nowrap}
+#page p.help.repair-also{margin:6px 0 0}
+.repair-candidates{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.repair-candidate{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;
+  border:1px solid var(--line-soft);border-radius:var(--r-md);background:var(--bg);
+  cursor:pointer;transition:border-color var(--t),background var(--t)}
+.repair-candidate:hover{border-color:var(--line)}
+.repair-candidate:has(input:checked){border-color:var(--accent-line);
+  background:var(--accent-softer)}
+.repair-candidate:has(input:disabled){cursor:default}
+.repair-candidate input{flex:none;width:auto;margin:4px 0 0;accent-color:var(--accent)}
+.repair-candidate-body{display:flex;flex-direction:column;gap:5px;min-width:0}
+.repair-candidate-name{font-size:14px;color:var(--fg);overflow-wrap:anywhere}
+.repair-candidate-tags{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.repair-actions{margin:0}
+.repair-staged-box .row input{flex:1 1 220px;min-width:0;width:auto}
+.repair-progress{margin-top:16px;padding-top:14px;border-top:1px solid var(--line-soft);
+  container-type:inline-size}
+.repair-steps{list-style:none;margin:0;padding:0;display:grid;
+  grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.repair-step{position:relative;min-width:0;display:flex}
+/* The line to the next step: green once the step is behind the repair. */
+.repair-step:not(:last-child)::after{content:"";position:absolute;top:50%;right:-10px;
+  width:10px;height:2px;background:var(--line)}
+.repair-step.is-done:not(:last-child)::after,
+.repair-step.is-skipped:not(:last-child)::after{background:color-mix(in srgb,var(--ok) 55%,transparent)}
+.repair-step button{--tone:var(--line);flex:1;min-width:0;text-align:left;display:flex;
+  flex-direction:column;gap:4px;padding:9px 11px;border:1px solid var(--line-soft);
+  border-top:3px solid var(--tone);border-radius:var(--r-sm);background:var(--bg);
+  color:var(--fg-2);cursor:pointer;font:inherit;
+  transition:border-color var(--t),background var(--t),box-shadow var(--t)}
+.repair-step.is-done button{--tone:var(--ok)}
+.repair-step.is-active button{--tone:var(--info)}
+.repair-step.is-failed button{--tone:var(--bad);background:color-mix(in srgb,var(--bad) 8%,var(--bg))}
+.repair-step.is-warn button{--tone:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--bg))}
+.repair-step.is-skipped button{--tone:var(--line);border-style:dashed;border-top-style:dashed}
+.repair-step button:hover{border-color:var(--line);border-top-color:var(--tone)}
+.repair-step button[aria-pressed="true"]{border-color:var(--tone);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--tone) 30%,transparent)}
+.repair-step.is-pending button[aria-pressed="true"],
+.repair-step.is-skipped button[aria-pressed="true"]{--tone:var(--dim)}
+.repair-step button:focus-visible{outline:none;box-shadow:var(--ring)}
+.repair-step-head{display:flex;align-items:center;gap:7px;font-size:13px;
+  font-weight:650;color:var(--fg);line-height:1.3}
+.repair-step.is-pending .repair-step-head,.repair-step.is-skipped .repair-step-head{color:var(--fg-2)}
+.repair-step-icon{flex:none;width:20px;height:20px;border-radius:50%;
+  display:inline-flex;align-items:center;justify-content:center;font-size:11px;
+  font-weight:700;line-height:1;color:var(--dim);border:1px solid var(--line);
+  background:var(--surface)}
+.repair-step.is-done .repair-step-icon{background:var(--ok);border-color:var(--ok);color:var(--bg)}
+.repair-step.is-failed .repair-step-icon{background:var(--bad);border-color:var(--bad);color:var(--bg)}
+.repair-step.is-warn .repair-step-icon{background:var(--warn);border-color:var(--warn);color:var(--bg)}
+.repair-step.is-active .repair-step-icon{border-color:var(--info);color:var(--info);
+  background:color-mix(in srgb,var(--info) 15%,var(--surface));
+  animation:repair-pulse 1.8s ease-in-out infinite}
+@keyframes repair-pulse{
+  0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--info) 45%,transparent)}
+  50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--info) 0%,transparent)}}
+@media(prefers-reduced-motion:reduce){.repair-step.is-active .repair-step-icon{animation:none}}
+.repair-step-sum{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:100%}
+.repair-step.is-failed .repair-step-sum{color:var(--bad)}
+.repair-step.is-warn .repair-step-sum{color:var(--warn)}
+.repair-step.is-active .repair-step-sum{color:var(--info)}
+.repair-step-detail{--tone:var(--dim);margin-top:10px;padding:11px 13px;
+  border:1px solid color-mix(in srgb,var(--tone) 32%,transparent);
+  border-left:3px solid var(--tone);border-radius:var(--r-sm);
+  background:color-mix(in srgb,var(--tone) 8%,transparent);color:var(--fg-2);
+  font-size:13.5px;line-height:1.55}
+.repair-step-detail.is-done{--tone:var(--ok)}
+.repair-step-detail.is-active{--tone:var(--info)}
+.repair-step-detail.is-failed{--tone:var(--bad)}
+.repair-step-detail.is-warn{--tone:var(--warn)}
+.repair-step-title{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.repair-step-title b{color:var(--fg)}
+.repair-step-title span{color:var(--tone);font-size:12px;font-weight:600}
+.repair-step-title .repair-when{color:var(--dim);font-weight:400;margin-left:auto}
+.repair-step-detail p{margin:0;overflow-wrap:anywhere}
+.repair-step-detail p.repair-hint{margin-top:6px;color:var(--fg)}
+.repair-raw{margin-top:8px}
+.repair-raw summary{cursor:pointer;font-size:12px;color:var(--dim)}
+.repair-raw code{display:block;margin-top:4px;font-size:12px;white-space:pre-wrap;
+  overflow-wrap:anywhere;color:var(--fg-2)}
+.repair-log{margin-top:10px}
+.repair-log summary{cursor:pointer;font-size:12.5px;color:var(--dim)}
+.repair-log>summary,.repair-raw>summary{list-style:none;display:flex;align-items:center;gap:6px}
+.repair-log>summary::-webkit-details-marker,.repair-raw>summary::-webkit-details-marker{display:none}
+.repair-log>summary::before,.repair-raw>summary::before{content:"▸";font-size:11px;
+  color:var(--accent-text);transition:transform var(--t)}
+.repair-log[open]>summary::before,.repair-raw[open]>summary::before{transform:rotate(90deg)}
+.repair-summary{margin-bottom:12px}
+/* A narrow card: the steps become a list, each line its label and summary. */
+@container (max-width:620px){
+  .repair-steps{grid-template-columns:1fr;gap:6px}
+  .repair-step:not(:last-child)::after{top:auto;bottom:-6px;right:auto;left:20px;width:2px;height:6px}
+  .repair-step button{flex-direction:row;align-items:center;justify-content:space-between;
+    gap:10px;border-top-width:1px;border-top-style:solid;border-left:3px solid var(--tone)}
+  .repair-step.is-skipped button{border-style:dashed}
+  .repair-step-sum{text-align:right;max-width:55%}
+}
+@media(max-width:540px){
+  .repair-head{gap:12px}
+  .repair-art{width:56px}
+  .repair-step-title .repair-when{margin-left:0;flex-basis:100%}
+}
+"""
 
 
 RELEASE_ANNOUNCEMENT_JS = """
