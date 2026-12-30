@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import struct
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -317,6 +318,88 @@ def _read_inventory_descriptor(base: Path, path: Path, expected: os.stat_result,
                 raise ValueError("Descriptor changed during inventory")
             pins.validate()
             return data
+
+
+_INTEGRITY_EXTS = frozenset({".nsp", ".nsz", ".xci", ".chd", ".7z", ".rar", ".zip"})
+_METADATA_EXTS = frozenset({
+    ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".json",
+    ".db", ".sqlite", ".srm", ".sav", ".state", ".cfg", ".ini", ".md", ".pdf",
+})
+_DISC_PLAYABILITY_PLATFORMS = frozenset({
+    "psx", "ps2", "ps3", "psp", "dc", "saturn", "segacd", "neo-geo-cd", "3do",
+    "ngc", "wii", "wiiu", "xbox", "xbox360", "turbografx-cd",
+    "turbografx-16-slash-pc-engine-cd", "pc-fx", "amiga-cd32", "jaguar-cd",
+})
+_ARCHIVE_EXTS = frozenset({".7z", ".rar", ".zip"})
+_NON_ARCADE_PACKED = frozenset({".7z", ".rar"})
+_ARCADE_PLATFORMS = frozenset({"arcade", "mame", "fbneo", "neogeoaes", "neogeomvs"})
+_SWITCH_NEEDS_CONV = frozenset({".nsz", ".xcz"})
+_HEADER_PROBE_BYTES = 512
+
+
+def _read_inventory_head(base: Path, path: Path, expected: os.stat_result,
+                         identity: tuple[int, int], max_bytes: int = _HEADER_PROBE_BYTES) -> bytes:
+    """Read only the leading bytes of an inventoried regular file safely."""
+    with _PinnedLibrary(base, expected=identity) as pins:
+        location = pins.parent(path.relative_to(base).as_posix())
+        with pins.open(location) as stream:
+            opened = os.fstat(stream.fileno())
+            if (_linked(opened) or not os.path.samestat(opened, expected)
+                    or (opened.st_size, opened.st_mtime_ns) != (expected.st_size, expected.st_mtime_ns)):
+                raise ValueError("File changed since inventory")
+            data = stream.read(max_bytes)
+            pins.validate()
+            return data
+
+
+def _inspect_rom_header(ext: str, size: int, head: bytes) -> str | None:
+    """Validate leading container magic and catch HTML/error stubs masquerading as ROMs."""
+    low = head[:128].lstrip().lower()
+    if low.startswith((b"<!doctype html", b"<html", b'{"error"', b"404 not found", b"403 forbidden")):
+        return "HTML/error response saved instead of a ROM"
+    if ext == ".nsp":
+        if not head.startswith(b"PFS0"):
+            return "Invalid NSP header (missing PFS0 magic)"
+        if len(head) >= 16:
+            num_files, str_len = struct.unpack_from("<II", head, 4)
+            if num_files == 0 or num_files > 5000:
+                return f"Corrupt NSP table ({num_files} entries)"
+            if 16 + num_files * 24 + str_len > size:
+                return "Truncated NSP header table"
+    elif ext == ".nsz":
+        if not head.startswith(b"PFS0"):
+            return "Invalid NSZ header (missing PFS0 magic)"
+    elif ext == ".xci":
+        if len(head) < 0x104 or head[0x100:0x104] != b"HEAD":
+            return "Invalid XCI header (missing HEAD magic)"
+    elif ext == ".chd":
+        if not head.startswith(b"MComprHD"):
+            return "Invalid CHD header (missing MComprHD magic)"
+    elif ext == ".7z":
+        if not head.startswith(b"7z\xbc\xaf\x27\x1c"):
+            return "Invalid 7z archive header"
+    elif ext == ".rar":
+        if not head.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")):
+            return "Invalid RAR archive header"
+    elif ext == ".zip":
+        if not head.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+            return "Invalid ZIP archive header"
+    return None
+
+
+def _needs_conversion_reason(platform: str, ext: str) -> str | None:
+    """Return a short reason when a ROM is stored in a format that needs extraction or conversion to play."""
+    if platform == "switch":
+        if ext in _SWITCH_NEEDS_CONV:
+            return "Compressed Switch archive (decompress to .nsp/.xci for broad emulator support)"
+        if ext in _ARCHIVE_EXTS:
+            return "Archived Switch image (extract to .nsp/.xci)"
+    elif platform in _DISC_PLAYABILITY_PLATFORMS:
+        if ext in _ARCHIVE_EXTS:
+            return "Archived disc image (extract or convert to .chd/.rvz/.iso to play)"
+    elif platform not in _ARCADE_PLATFORMS and ext in _NON_ARCADE_PACKED:
+        return "Packed archive (extract or re-zip for direct emulator playback)"
+    return None
 
 
 def _contained_track(base: Path, parent: Path, name: str, identity: tuple[int, int],
@@ -697,6 +780,11 @@ def scan_library_health(
     empty_files: list[str] = []
     broken_cues: list[dict] = []
     broken_descriptors: list[dict] = []
+    corrupt_files: list[dict] = []
+    needs_conversion_files: list[dict] = []
+    playable_files = 0
+    needs_conversion_count = 0
+    corrupt_count = 0
     # (platform, dedup_key) -> {unit_key: (representative_rel, total_size)}
     # Files inside the same nested game folder share one unit_key so multi-file
     # game folders (e.g. .a0/.20 cartridge blocks or multi-track .bin discs)
@@ -872,6 +960,37 @@ def scan_library_health(
                     empty_files.append(rel)
                 continue
 
+            if counted and ext not in parsers and ext not in _METADATA_EXTS:
+                bad_reason: str | None = None
+                if ext in _INTEGRITY_EXTS:
+                    try:
+                        head = _read_inventory_head(base, fpath, st, identity)
+                        bad_reason = _inspect_rom_header(ext, size, head)
+                    except (OSError, ValueError):
+                        bad_reason = None
+                if bad_reason:
+                    corrupt_count += 1
+                    if len(corrupt_files) < 200:
+                        corrupt_files.append({
+                            "path": rel,
+                            "platform": platform,
+                            "size_bytes": size,
+                            "reason": bad_reason,
+                        })
+                else:
+                    conv_reason = _needs_conversion_reason(platform, ext)
+                    if conv_reason:
+                        needs_conversion_count += 1
+                        if len(needs_conversion_files) < 200:
+                            needs_conversion_files.append({
+                                "path": rel,
+                                "platform": platform,
+                                "size_bytes": size,
+                                "reason": conv_reason,
+                            })
+                    else:
+                        playable_files += 1
+
             if ext not in parsers and ext not in (".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
                 subparts_lower = {part.lower() for part in rel_dir.parts[1:]}
                 is_extra_folder = bool(subparts_lower & {
@@ -933,11 +1052,16 @@ def scan_library_health(
             "broken_cues": len(broken_cues),
             "broken_descriptors": len(broken_descriptors),
             "empty_files": len(empty_files),
+            "corrupt_files": corrupt_count,
+            "playable_files": playable_files,
+            "needs_conversion_files": needs_conversion_count,
             **estimates,
         },
         "broken_cues": broken_cues[:200],
         "broken_descriptors": broken_descriptors[:200],
         "empty_files": empty_files[:200],
+        "corrupt_files": corrupt_files[:200],
+        "needs_conversion_files": needs_conversion_files[:200],
         "duplicate_groups": duplicate_groups,
         "compressible_discs": compressible_files,
         "compression_review_files": review_files,
@@ -1012,12 +1136,18 @@ def scan_configured_libraries(
     empty = []
     broken = []
     other_broken = []
+    corrupt = []
+    needs_conv = []
     for root, report in results:
         empty.extend(str(root / path) for path in report["empty_files"][:200 - len(empty)])
         broken.extend({**row, "cue": str(root / row["cue"])}
                       for row in report["broken_cues"][:200 - len(broken)])
         other_broken.extend({**row, "descriptor": str(root / row["descriptor"])}
                             for row in report["broken_descriptors"][:200 - len(other_broken)])
+        corrupt.extend({**row, "path": str(root / row["path"])}
+                       for row in report.get("corrupt_files", [])[:200 - len(corrupt)])
+        needs_conv.extend({**row, "path": str(root / row["path"])}
+                          for row in report.get("needs_conversion_files", [])[:200 - len(needs_conv)])
     estimates, duplicates, discs, review_files, complete = _complete_estimates(budget, units_by_library, complete)
     summary.update(estimates)
     incomplete_roots = {next((root for root in path.parents if root in selected), None)
@@ -1033,6 +1163,7 @@ def scan_configured_libraries(
         "total_bytes": sum(report["total_bytes"] for _, report in results),
         "truncated": truncated, "coverage_complete": complete,
         "summary": summary, "empty_files": empty, "broken_cues": broken,
-        "broken_descriptors": other_broken, "duplicate_groups": duplicates, "compressible_discs": discs,
+        "broken_descriptors": other_broken, "corrupt_files": corrupt,
+        "needs_conversion_files": needs_conv, "duplicate_groups": duplicates, "compressible_discs": discs,
         "compression_review_files": review_files,
     }
