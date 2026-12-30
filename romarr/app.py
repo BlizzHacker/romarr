@@ -8525,7 +8525,11 @@ class ROMarr:
         return preferred, others
 
     def _repair_candidates(self, case: "repairs.Case") -> tuple[list[dict], int]:
-        """A case's candidates ranked by the release criteria, the owned region first among equals."""
+        """A case's candidates ranked by the release criteria, the owned region first among equals.
+
+        Returns them with how many the criteria hid. On a disc platform, one
+        disc of several is never a candidate (see `_multi_disc_releases`).
+        """
         settings = self.store.settings
         rows = [{"name": c.name, "hash": c.hash, "labels": [], "patch_url": c.patch_url,
                  "english": c.english, "patch_base_hash": c.patch_base_hash} for c in case.candidates]
@@ -8534,7 +8538,14 @@ class ROMarr:
             single, other_languages=settings.get("retroachievements_other_languages", True),
             prefer=settings.get("retroachievements_prefer", "retail"),
             tagged=settings.get("retroachievements_tagged_releases", True), owned=case.current_name)
-        return kept, hidden + len(rows) - len(single)
+        return kept, hidden
+
+    @staticmethod
+    def _multi_disc_releases(case: "repairs.Case") -> int:
+        """How many of a case's releases are one disc of several, which one disc cannot be replaced with."""
+        candidates: tuple["repairs.Candidate", ...] = case.candidates
+        rows = [{"name": c.name} for c in candidates]
+        return len(rows) - len(retroachievements.single_discs(case.platform, rows))
 
     def repair_cases(self) -> dict:
         """Every repair case: ROMarr's own check plus the stored RAChecker handoff.
@@ -8609,7 +8620,7 @@ class ROMarr:
             ranked, hidden = self._repair_candidates(case)
             row = case.to_dict()
             known = resolve(case.platform)
-            row.update(title=title, hidden=hidden,
+            row.update(title=title, hidden=hidden, multi_disc=self._multi_disc_releases(case),
                        # Every supported release, including any your criteria hide.
                        supported_hashes=[c.hash for c in case.candidates],
                        # The platform as ROMarr names it, for searching: a handoff

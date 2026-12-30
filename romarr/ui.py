@@ -6159,8 +6159,10 @@ RENDER.repairs=async()=>{
         </div>
       </div>
       ${picks?`<div class="repair-label repair-section">Replace With</div><div class="repair-candidates" role="radiogroup" aria-label="Supported releases for ${esc(name)}">${picks}</div>`
-        :'<p class="help">Your release criteria hide every supported release for this file.</p>'}
+        :(c.multi_disc&&!c.hidden?'<p class="help">RetroAchievements supports this game only as a multi-disc release. ROMarr cannot yet replace one disc with part of a set.</p>'
+          :'<p class="help">Your release criteria hide every supported release for this file.</p>')}
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
+      ${c.multi_disc&&(picks||c.hidden)?`<p class="help">${esc(fmt(c.multi_disc))} multi-disc release(s) left out: ROMarr cannot yet replace one disc with part of a set.</p>`:''}
       <div class="row repair-actions">
         ${live&&picks?'<button class="btn" data-repair-act="repair">Repair With This Release</button>':''}
         ${remove}${releases}</div>

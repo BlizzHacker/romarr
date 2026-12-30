@@ -164,8 +164,11 @@ def test_a_playstation_chd_in_the_library_becomes_a_repair_case(tmp_path, monkey
                       "english": True} for n, name in enumerate(names, 1)]})
     cases = svc.repair_cases()["cases"]
     assert ("psx", DISC_HASH) in seen, "the CHD was hashed as a disc"
-    assert ("psx", owned.name) in [(c["platform"], c["current_name"]) for c in cases] or not offered, cases
+    # Still a case when every release is one disc of several: the card says why none is offered.
+    assert [(c["platform"], c["current_name"]) for c in cases] == [("psx", owned.name)], cases
     assert [c["name"] for case in cases for c in case["candidates"]] == offered
+    assert [(case["hidden"], case["multi_disc"]) for case in cases] == [(0, len(names) - len(offered))], \
+        "a disc of several is not a release the criteria hid"
 
 
 def test_a_verified_disc_replaces_the_old_one(service):
