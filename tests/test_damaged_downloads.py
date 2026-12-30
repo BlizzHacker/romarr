@@ -95,11 +95,11 @@ def sweep(tmp_path):
     (tmp_path / "dl").mkdir()
     damaged = _truncated_zip(tmp_path / "dl" / "Star Ocean (Japan).zip")
 
-    def run(protocol, item=None, kind=_Client):
+    def run(protocol, item=None, kind=_Client, path=None):
         item = item or QueueItem(game="Star Ocean", platform="snes", release="Star Ocean (Japan)",
                                  indexer="hub:archive-org", seeders=1, state="grabbed",
                                  download_id="abc", download_client="fake-1")
-        client = kind(damaged, protocol)
+        client = kind(path or damaged, protocol)
         svc.queue = [item]
         svc.clients = [client]
         svc._import_finished()
@@ -127,3 +127,51 @@ def test_a_damaged_torrent_is_the_upload_and_the_releases_fault(sweep):
 def test_a_damaged_download_from_any_other_client_stays_a_failed_import(sweep):
     item, _ = sweep("", kind=_PlainClient)
     assert item.state == "import-failed" and item.release_fault is False, item
+
+
+def test_a_tools_own_diagnostics_decide_not_its_command_line():
+    import subprocess
+    for said in ("Truncated 7-Zip file body", b"Unexpected end of archive"):
+        failure = subprocess.CalledProcessError(1, ["bsdtar", "-tf", "Game.7z"], stderr=said)
+        assert _damaged_archive(failure), said
+    wrong = subprocess.CalledProcessError(1, ["bsdtar", "-tf", "Truncated Tales.7z"], stderr=b"Wrong password")
+    assert not _damaged_archive(wrong), "the file name on the command line never decides it"
+
+
+def test_a_missing_tool_or_a_file_name_is_never_damage():
+    from romarr.library import MissingArchiveTool, UnsupportedNestedArchive
+    assert not _damaged_archive(MissingArchiveTool("bsdtar is needed for Metroid Prime 3 Corruption.7z"))
+    assert not _damaged_archive(UnsupportedNestedArchive("nested archive in Truncated.zip"))
+    assert not _damaged_archive("could not read 'Corrupt Archive Adventure (USA).zip'")
+
+
+def _bad_crc_zip(path):
+    """A zip whose structure is whole but whose member fails its CRC32 when read."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("Star Ocean (Japan).sfc", ROM)
+    data = bytearray(buffer.getvalue())
+    at = data.index(ROM[:64]) + 100
+    data[at] ^= 0xFF
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_damage_that_only_shows_while_copying_is_handled_too(sweep, tmp_path):
+    """The preview reads the zip's directory; only the copy finds the member failing its CRC."""
+    damaged = _bad_crc_zip(tmp_path / "Star Ocean (Japan) (copy).zip")
+    item, client = sweep("hub", path=damaged)
+    assert client.again == [str(damaged)], (item.state, item.detail)
+    assert item.state == "grabbed" and item.damaged_fetches == 1, item
+    assert "could not import" in item.detail or "fetching it again" in item.detail
+
+
+def test_a_job_whose_damaged_copy_cannot_be_removed_is_not_counted_as_fetched_again(tmp_path):
+    hub = _hub(tmp_path)
+    folder = tmp_path / "hub" / "Disc Game (USA)"
+    folder.mkdir()
+    ledger = tmp_path / "hub" / hub.LEDGER
+    ledger.write_text(json.dumps([{"id": "a", "url": "hub://x", "state": "done", "file": str(folder)}]))
+    assert hub.fetch_again(str(folder), "x") is False
+    assert json.loads(ledger.read_text())[0]["state"] == "done", "left as it was"
+    assert folder.is_dir()

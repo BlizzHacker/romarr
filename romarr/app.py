@@ -19432,6 +19432,13 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                if (not all_ok and not any(o.ok for o in outcomes)
+                        and any(_damaged_archive(o.reason) for o in outcomes)):
+                    # Damage the preview could not see (a member failing its CRC
+                    # while it is copied): handled as a damaged download.
+                    damage = next(o.reason for o in outcomes if _damaged_archive(o.reason))
+                    queue_item.detail = f"could not import: {damage}"
+                    self._settle_damaged_download(queue_item, source_client, path, damage)
                 if all_ok:
                     queue_item.imported_at = now_iso()
                     self._note_import_success(queue_item.game, queue_item.platform)
@@ -19604,20 +19611,32 @@ class ROMarr:
 
 # -- HTTP ------------------------------------------------------------------
 
-def _damaged_archive(exc: BaseException) -> bool:
-    """Whether an import failure says the archive's bytes are damaged or cut off.
+def _damaged_archive(failure) -> bool:
+    """Whether an import failure (an exception, or an outcome's reason) says the archive is damaged.
 
-    Not an archive ROMarr cannot open by design (an unsupported format or
-    nesting): only a zip, 7z or RAR that is truncated or fails its checks.
+    Only a zip, 7z or RAR that is cut off or fails its checks: never an
+    archive ROMarr cannot open by design (a missing tool, an unsupported
+    format or nesting). A file name never decides it, so quoted names are
+    dropped before the text is read, and a tool's own diagnostics are read
+    instead of its command line.
     """
+    import subprocess
     import zipfile
     import zlib
-    if isinstance(exc, (zipfile.BadZipFile, EOFError, zlib.error)):
+    from .library import MissingArchiveTool, UnsupportedNestedArchive
+    if isinstance(failure, (MissingArchiveTool, UnsupportedNestedArchive)):
+        return False
+    if isinstance(failure, (zipfile.BadZipFile, EOFError, zlib.error)):
         return True
-    text = str(exc).casefold()
+    text = str(failure)
+    if isinstance(failure, subprocess.CalledProcessError):
+        said = failure.stderr or failure.output or ""
+        text = said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text).casefold()
     return any(sign in text for sign in (
-        "end-of-central-directory", "end of central directory", "truncated",
-        "unexpected end", "bad crc", "crc error", "crc failed", "corrupt"))
+        "end-of-central-directory", "end of central directory", "truncated", "unexpected end",
+        "unexpected eof", "bad crc", "crc error", "crc failed", "crc mismatch", "data error",
+        "damaged archive", "corrupt archive", "corrupted archive", "archive is corrupt"))
 
 
 def _patched_release_name(listed: str, staged: Path) -> str:
