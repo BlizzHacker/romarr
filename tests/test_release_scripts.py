@@ -96,8 +96,9 @@ def test_prereleases_are_flagged():
 def test_the_real_sources_name_one_version():
     """The release PR bumps both together; drift here is what the guard exists to catch."""
     project = versions.csproj_version((ROOT / versions.CSPROJ).read_text(encoding="utf-8"))
-    name, code = versions.gradle_defaults((ROOT / versions.GRADLE).read_text(encoding="utf-8"))
-    assert project and project == name
+    assert project
+    checked = versions.check_versions(ROOT, project)
+    code = checked["version_code"]
     assert isinstance(code, int) and code > 0
 
 
@@ -506,3 +507,41 @@ def test_pre_rendered_rc_still_requires_authenticated_receipt(packaging_tree, mo
     args = Namespace(tag="v1.30.0-rc.1", root=str(packaging_tree), release_dir=str(packaging_tree))
     with pytest.raises(ReleaseError, match="offline RC receipt"):
         cmd_bump(args)
+
+
+@pytest.mark.parametrize(("version", "gradle_name", "prerelease"), [
+    ("2.0.0", "2.0.0", "false"),
+    ("2.0.0-beta.1", "2.0.0", "true"),
+])
+def test_candidate_source_tag_requires_matching_version_files(
+    tmp_path, monkeypatch, capsys, version, gradle_name, prerelease,
+):
+    """The source tag preserves the full version even if Gradle names only its numeric core."""
+    from release_cli import main
+
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    source_tree(tmp_path, version, 100)
+    (tmp_path / versions.GRADLE).write_text(GRADLE % (100, gradle_name), encoding="utf-8")
+    assert main(["source-tag", "--root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"output: tag=v{version}",
+        f"output: version={version}",
+        f"output: prerelease={prerelease}",
+        "output: version_code=100",
+    ]
+    (tmp_path / versions.GRADLE).write_text(GRADLE % (100, "1.0.0"), encoding="utf-8")
+    assert main(["source-tag", "--root", str(tmp_path)]) == 1
+    assert "Version mismatch" in capsys.readouterr().err
+
+
+def test_unpublished_candidate_rehearses_its_exact_packaging_version(packaging_tree):
+    """Validate candidate packaging in scratch space without inventing release metadata."""
+    version = versions.csproj_version(versions.read(ROOT, versions.CSPROJ))
+    versions.check_versions(ROOT, version)
+    current = pkg.detect_version(packaging_tree)
+    if current == version:
+        assert pkg.verify(packaging_tree, version) == []
+    else:
+        rehearsal = facts()
+        assert pkg.bump(packaging_tree, version, rehearsal)
+        assert pkg.verify(packaging_tree, version, rehearsal) == []

@@ -109,8 +109,9 @@ def test_an_unknown_host_is_refused_and_says_which_are_allowed():
     execution with a text box in front of it."""
     got = check_source("https://evil.example/me/plugin")
     assert not got.ok
-    assert "evil.example" in got.reason
-    assert "github.com" in got.reason
+    assert got.reason.startswith("evil.example is not an allowed source. Allowed: ")
+    allowed = got.reason.split("Allowed: ", 1)[1].split(". If you host", 1)[0]
+    assert any(host == "github.com" for host in allowed.split(", "))
 
 
 def test_a_self_hosted_forge_can_be_allowed_deliberately():

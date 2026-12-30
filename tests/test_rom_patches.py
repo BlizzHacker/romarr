@@ -545,3 +545,15 @@ def test_fetch_download_failures_are_refused_without_writing(fetching, monkeypat
     with pytest.raises(rp.PatchError, match="could not be downloaded"):
         service.patch_game(request)
     assert list(original.parent.iterdir()) == [original]
+
+
+def test_source_of_reads_the_base_a_ups_patch_is_made_for():
+    import zlib
+    from romarr.rom_patches import source_of
+    patch = ups(SNES_BASE, SNES_TARGET)
+    assert source_of(patch, ".ups") == (len(SNES_BASE), zlib.crc32(SNES_BASE))
+    assert source_of(patch, ".ips") is None, "the suffix must match the format"
+    assert source_of(b"PATCH" + patch[5:], ".ips") is None, "IPS records no base"
+    damaged = bytearray(patch)
+    damaged[6] ^= 1
+    assert source_of(bytes(damaged), ".ups") is None, "a damaged patch names no base"

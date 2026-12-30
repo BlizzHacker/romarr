@@ -5917,7 +5917,8 @@ RENDER.repairs=async()=>{
   const card=(c,i)=>{
     // Any state with the old file still present can be acted on.
     const live=c.state==='open'||c.state==='requested'||c.state==='both-present';
-    // On every case, including one whose releases your criteria all hide.
+    // Both on every case where they apply, including one whose releases your criteria all hide.
+    const remove=c.state==='both-present'?'<button class="btn ghost" data-repair-remove title="A release RetroAchievements supports is already in this library">Remove the Unsupported Copy</button>':'';
     const releases='<button class="btn ghost" data-repair-releases title="Every release your indexers and sources find for this game, with the reasons for each score">Show Releases</button>';
     const picks=c.candidates.map((x,k)=>`<label class="repair-candidate" style="display:block;margin:3px 0">
         <input type="radio" name="repair-pick-${i}" value="${k}"${k===0?' checked':''}${live?'':' disabled'}>
@@ -5938,10 +5939,12 @@ RENDER.repairs=async()=>{
       ${c.hidden?`<p class="help">${esc(fmt(c.hidden))} release(s) hidden by your criteria.</p>`:''}
       ${live&&picks?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
         <button class="btn" data-repair-act="repair">Repair With This Release</button>
+        ${remove}
         ${releases}
         <input class="repair-staged" placeholder="Or the path of a staged file on the server" style="min-width:260px" aria-label="Path of a staged file on the server">
         <button class="btn ghost" data-repair-act="staged">Import the Staged File</button></div>
-        <p class="help repair-result" role="status"></p>`:`<div class="row" style="margin-top:6px">${releases}</div>`}
+        <p class="help repair-result" role="status"></p>`:`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">${remove}${releases}</div>
+        ${c.state==='both-present'?'<p class="help repair-result" role="status"></p>':''}`}
       ${log?`<details><summary>History</summary><ul class="health-detail-list">${log}</ul></details>`:''}</div>`;
   };
   $('#page').innerHTML=`<p class="help">Each case is a library file RetroAchievements does not support, with the supported releases your criteria rank first. <b>Repair With This Release</b> approves that replacement. It searches for the release, or, for a patched one, uses the clean base (from your library or a download) and applies the patch RetroAchievements lists. The old file is deleted only after the new one has the release's exact hash.</p>
@@ -5977,10 +5980,35 @@ RENDER.repairs=async()=>{
   $('#page').querySelectorAll('[data-repair-releases]').forEach(btn=>btn.onclick=()=>{
     const c=d.cases[Number(btn.closest('[data-repair]').dataset.repair)];
     go('search');
+    // Interactive Search shows a notice instead of its form when downloads are off.
+    if(!$('#s-name')||!$('#s-plat')||!$('#s-go'))return;
     $('#s-name').value=c.title;
-    $('#s-plat').value=c.platform;
+    $('#s-plat').value=c.search_platform||'';
+    if(!c.search_platform||$('#s-plat').value!==c.search_platform){
+      // Never quietly widen the search to every platform.
+      toast('ROMarr does not know the platform "'+c.platform+'". Choose one, then search.');
+      return;
+    }
     $('#s-plat').dispatchEvent(new Event('change'));
     $('#s-go').click();
+  });
+  // A supported copy is already beside this file: delete only this one, after asking.
+  $('#page').querySelectorAll('[data-repair-remove]').forEach(btn=>btn.onclick=async()=>{
+    const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
+    if(!confirm('Delete '+c.current_name+'?\n\nA release RetroAchievements supports is already in this library and stays.'))return;
+    const out=box.querySelector('.repair-result');
+    btn.disabled=true;
+    let r;
+    try{r=await send('/api/v1/repairs/remove-copy',{key:c.key});}
+    catch(_){r={ok:false,message:'The request failed. Try again.'};}
+    if(!here())return;
+    btn.disabled=false;
+    if(out)out.textContent=r.ok?(r.message||'Removed.'):(r.message||'Refused.');
+    if(r.ok){
+      box.dataset.done='1';
+      box.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+      setTimeout(()=>box.remove(),8000);
+    }
   });
   $('#page').querySelectorAll('[data-repair-act]').forEach(btn=>btn.onclick=async()=>{
     const box=btn.closest('[data-repair]'), c=d.cases[Number(box.dataset.repair)];
@@ -6136,32 +6164,48 @@ RENDER.missing=async()=>{
   const searchFailed=$('#w-failed'), searchPicked=$('#w-bulk-search');
   if(searchFailed) searchFailed.onclick=()=>startBulkSearch('missing',{scope:'wanted-failed'});
   if(searchPicked) searchPicked.onclick=()=>{
-    const items=selBoxes.filter(cb=>cb.checked).map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
-    if(!items.length) return;
+    const limit=5000;
     const picked=selBoxes.filter(cb=>cb.checked);
+    if(!picked.length) return;
+    const batchBoxes=picked.slice(0,limit);
+    const items=batchBoxes.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
     // Kept until ROMarr takes the job, so a refusal costs nobody their ticks.
     return startBulkSearch('missing',{scope:'wanted-selected',items},()=>{
-      picked.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+      batchBoxes.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+      const remaining=selBoxes.filter(cb=>cb.checked).length;
+      if(remaining>0) toast(`Started search for the first ${limit} selected games (${remaining} remain ticked)`);
     });
   };
   if(typeof showBulkSearch==='function') showBulkSearch('missing');
   if(bulkDrop) bulkDrop.onclick=async()=>{
+    const limit=5000;
     const picked=selBoxes.filter(cb=>cb.checked);
     if(!picked.length) return;
     const scope=MISSING_VIEW==='wishlist'?'Wishlist':MISSING_VIEW==='monitored'?'Monitored':'Wanted';
     if(!confirm(`Remove ${picked.length} selected game(s) from ${scope}?`)) return;
     bulkDrop.disabled=true; bulkDrop.textContent='Removing…';
     const items=picked.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
-    let r=null;
-    try{
-      r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
-        headers:{'content-type':'application/json'},body:JSON.stringify({items})});
-    }catch(_err){
-      r=null;
+    let totalDeleted=0, errMsg='';
+    for(let off=0; off<items.length; off+=limit){
+      const chunk=items.slice(off,off+limit);
+      if(items.length>limit) bulkDrop.textContent=`Removing… (${off}/${items.length})`;
+      let r=null;
+      try{
+        r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
+          headers:{'content-type':'application/json'},body:JSON.stringify({items:chunk})});
+      }catch(_err){
+        r=null;
+      }
+      if(r&&r.ok){ totalDeleted+=(r.deleted??chunk.length); }
+      else { errMsg=(r&&r.error)||'Could not remove selected items'; break; }
     }
+    if(totalDeleted>0) refreshCounts();
+    if(!errMsg) toast(`Removed ${totalDeleted} game(s)`);
+    else if(totalDeleted>0) toast(`Removed ${totalDeleted} game(s) before error: ${errMsg}`);
+    else toast(errMsg);
     if(version!==pageVersion||activePage!=='missing')return;
-    if(r&&r.ok){ toast(`Removed ${r.deleted??picked.length} game(s)`); go('missing'); refreshCounts(); }
-    else { bulkDrop.disabled=false; syncSel(); toast((r&&r.error)||'Could not remove selected items'); }
+    if(!errMsg||totalDeleted>0) go('missing');
+    else { bulkDrop.disabled=false; syncSel(); }
   };
   const b=$('#w-all'); if(b) b.onclick=async()=>{
     // The bulk search's status must not enable this again while it runs.
