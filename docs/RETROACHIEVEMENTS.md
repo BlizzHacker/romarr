@@ -57,6 +57,7 @@ And discs, hashed as rcheevos hashes them:
 | PlayStation | `.chd`, ISO9660 `.iso`, ordinary track-one `.bin`, `.cue`/BIN | the boot executable's name and bytes |
 | Dreamcast | `.chd` only | IP.BIN's first 256 bytes, then the boot file it names |
 | Sega CD | `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the first 512 bytes of the disc, its volume and ROM headers |
+| TurboGrafx-CD / PC Engine CD | `.chd` only | the boot header's title, then the boot program it points to |
 
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
@@ -64,8 +65,12 @@ sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
 checks the CRC of each hunk it reads. A CHD with a parent or another codec
 has no hash, nor has one whose map or a hunk the hash reads is damaged.
 Only those hunks are read, so a hash does not show the rest of the disc is
-intact. A Dreamcast cue/bin or GDI download cannot be checked yet, so a
-repair refuses it. Famicom Disk
+intact. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
+download, cannot be checked yet, so a repair refuses it rather than file it
+unchecked. A TurboGrafx-CD CHD whose data track has a pregap
+the image does not store, or a GameExpress disc, has no hash, since RAHasher
+gives it none. RomM's platform name `turbografx-cd` is read as TurboGrafx-CD,
+and its games are filed in RomM's `turbografx-cd` folder. Famicom Disk
 System `.fds` files are not hashed. RomM's platform name `genesis` is read as Genesis / Mega Drive. A zip is read in memory, never extracted, and has no hash when
 it holds no ROM or several, or its ROM is encrypted, damaged, or larger than
 64 MiB. A multi-disc game in a folder of its own is checked disc by disc, for
