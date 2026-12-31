@@ -8,8 +8,9 @@ hunks that hold the sectors asked for. Nothing is extracted to disk and no
 external tool is needed.
 
 This covers what `chdman createcd` writes: CHD version 5, an uncompressed or
-Huffman-coded map, and the `cdlz` (LZMA), `cdzl` (deflate) and `cdfl` (FLAC)
-codecs, plus uncompressed hunks and hunks that repeat an earlier one. A CHD
+Huffman-coded map, and the `cdlz` (LZMA), `cdzl` (deflate), `cdzs` (Zstandard)
+and `cdfl` (FLAC) codecs, plus uncompressed hunks and hunks that repeat an
+earlier one. `cdzs` needs Python 3.14's `compression.zstd`. A CHD
 with a parent, or another codec, is refused with ValueError, as is any hunk
 whose CRC does not match the map's. Formats follow MAME's `chd.cpp`,
 `huffman.cpp` and `cdrom.cpp`, and libchdr's `chd.c`.
@@ -22,6 +23,11 @@ import lzma
 import struct
 import zlib
 from collections import OrderedDict
+
+try:
+    from compression import zstd
+except ImportError:  # Python before 3.14: a cdzs CHD has no hash
+    zstd = None
 
 from .flac_reader import decode_frames
 
@@ -358,7 +364,7 @@ class ChdCd:
             base, used = decode_frames(data, sectors // 4, 2, big_endian=True)
             subcode = _inflate(data[used:], frames * SUBCODE)
             return _interleave(base, subcode, frames)
-        if codec not in (b"cdlz", b"cdzl"):
+        if codec not in (b"cdlz", b"cdzl", b"cdzs"):
             raise ValueError(f"Unsupported CHD codec {codec.decode('latin-1')!r}")
         ecc = (frames + 7) // 8
         wide = 3 if self.hunk_bytes >= 65536 else 2
@@ -370,9 +376,15 @@ class ChdCd:
         body = data[ecc + wide:split]
         if codec == b"cdlz":
             base = _unlzma(body, sectors, _lzma_dictionary(self.hunk_bytes))
+        elif codec == b"cdzs":
+            base = _unzstd(body, sectors)
         else:
             base = _inflate(body, sectors)
-        subcode = _inflate(data[split:], frames * SUBCODE)
+        # cdzs compresses the subcode with Zstandard too; cdlz and cdzl with deflate.
+        if codec == b"cdzs":
+            subcode = _unzstd(data[split:], frames * SUBCODE)
+        else:
+            subcode = _inflate(data[split:], frames * SUBCODE)
         hunk = bytearray(_interleave(base, subcode, frames))
         for frame in range(frames):
             if data[frame // 8] & (1 << (frame % 8)):
@@ -403,6 +415,19 @@ def _inflate(data, size):
     except zlib.error:
         raise ValueError("Damaged CHD hunk") from None
     if len(out) != size:
+        raise ValueError("Damaged CHD hunk")
+    return out
+
+
+def _unzstd(data, size):
+    if zstd is None:
+        raise ValueError("Unsupported CHD codec 'cdzs': this Python has no Zstandard")
+    decoder = zstd.ZstdDecompressor()
+    try:
+        out = decoder.decompress(data, size + 1)  # room to read the frame's end
+    except zstd.ZstdError:
+        raise ValueError("Damaged CHD hunk") from None
+    if len(out) != size or not decoder.eof:
         raise ValueError("Damaged CHD hunk")
     return out
 

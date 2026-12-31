@@ -6,7 +6,8 @@ MODE2/2352 sectors with valid EDC and ECC, track 2 is 40 frames of two sine
 waves (`_audio()`), and track 3 is 56 silent frames. chdman stored the data
 hunks as `cdlz` with every sector's ECC dropped for regeneration, the audio as
 `cdfl`, and the silent hunks as references to the first. `psx_disc_cdzl.chd`
-is track 1 alone, made with `-c cdzl`.
+is track 1 alone, made with `-c cdzl`; `psx_disc_cdzs.chd` is the same track
+made with `-c cdzs`, as the Zstandard sets of Redump CHDs are.
 """
 import math
 import struct
@@ -21,6 +22,9 @@ from test_retroachievements import _iso
 
 FIXTURES = Path(__file__).parent / "fixtures"
 DISC, CDZL = FIXTURES / "psx_disc.chd", FIXTURES / "psx_disc_cdzl.chd"
+CDZS = FIXTURES / "psx_disc_cdzs.chd"
+#: Python 3.14 brought Zstandard into the standard library; without it a cdzs CHD has no hash.
+NEEDS_ZSTD = pytest.mark.skipif(chd.zstd is None, reason="cdzs needs compression.zstd (Python 3.14)")
 
 
 def _audio():
@@ -33,7 +37,7 @@ def _open(path):
     return chd.ChdCd(path.open("rb"))
 
 
-@pytest.mark.parametrize("fixture", [DISC, CDZL])
+@pytest.mark.parametrize("fixture", [DISC, CDZL, pytest.param(CDZS, marks=NEEDS_ZSTD)])
 def test_a_chd_hashes_like_the_same_disc_as_an_iso(tmp_path, fixture):
     """Both fixtures hold `_iso()`'s disc, so they hash to its boot executable's hash."""
     image = tmp_path / fixture.name
@@ -47,6 +51,8 @@ def test_the_fixtures_cover_every_codec_and_hunk_kind():
     used = {disc.codecs[kind] if kind < 4 else kind for kind, *_ in disc.map}
     assert used == {b"cdlz", b"cdfl", 5}
     assert {cdzl.codecs[kind] for kind, *_ in cdzl.map} == {b"cdzl"}
+    cdzs = _open(CDZS)
+    assert {cdzs.codecs[kind] for kind, *_ in cdzs.map} == {b"cdzs"}
     assert [(t["type"], t["start"], t["frames"]) for t in disc.tracks] == [
         ("MODE2_RAW", 0, 32), ("AUDIO", 32, 40), ("AUDIO", 72, 56)]
 
@@ -169,6 +175,33 @@ def test_bits_past_the_end_read_as_zero():
     bits = chd._Bits(b"\xa5")
     assert bits.read(4) == 0xA and bits.read(8) == 0x50 and bits.read(3) == 0
     assert bits.overflowed()
+
+
+@NEEDS_ZSTD
+def test_zstandard_hunks_decode_exactly_like_deflate_ones():
+    cdzl, cdzs = _open(CDZL), _open(CDZS)
+    assert [cdzs.hunk(n) for n in range(4)] == [cdzl.hunk(n) for n in range(4)]
+
+
+def test_a_damaged_zstandard_hunk_has_no_hash(tmp_path):
+    data = bytearray(CDZS.read_bytes())
+    kind, length, offset, _ = _open(CDZS).map[2]  # sector 16, where the hash starts
+    for at in range(offset + 4, offset + length):  # past the ECC flags and length
+        data[at] ^= 0x5A
+    path = tmp_path / "game.chd"
+    path.write_bytes(bytes(data))
+    with pytest.raises(ValueError):
+        _open(path).hunk(2)
+    assert ra.rom_hash(path, "psx", tmp_path) is None
+
+
+def test_without_zstandard_a_cdzs_chd_has_no_hash(tmp_path, monkeypatch):
+    monkeypatch.setattr(chd, "zstd", None)
+    image = tmp_path / CDZS.name
+    image.write_bytes(CDZS.read_bytes())
+    with pytest.raises(ValueError, match="cdzs"):
+        _open(image).hunk(0)
+    assert ra.rom_hash(image, "psx", tmp_path) is None
 
 
 def test_an_oversubscribed_huffman_tree_is_refused():

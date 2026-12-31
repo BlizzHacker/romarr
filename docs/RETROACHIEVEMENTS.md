@@ -58,7 +58,8 @@ Dreamcast cue/bin or GDI download cannot be checked yet, so a repair refuses
 it rather than file it unchecked.
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
-`cdlz`, `cdzl` and `cdfl` codecs) and checks each hunk's CRC. A CHD with a
+`cdlz`, `cdzl`, `cdzs` and `cdfl` codecs; `cdzs` needs Python 3.14's
+`compression.zstd`) and checks each hunk's CRC. A CHD with a
 parent, another codec, or a damaged hunk has no hash. Famicom Disk
 System `.fds` files are not hashed. RomM's platform name `genesis` is read as Genesis / Mega Drive. A zip is read in memory, never extracted, and has no hash when
 it holds no ROM or several, or its ROM is encrypted, damaged, or larger than
