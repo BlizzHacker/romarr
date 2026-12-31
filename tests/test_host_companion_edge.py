@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import time
 import urllib.request
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,6 +15,36 @@ from test_host_companion_consumer import pins
 from romarr import romm_on_demand as demand, romm_on_demand_host as host
 from romarr.libraries import Game
 from test_host_companion_http import web
+
+
+def _wait_for_devtools_port(marker):
+    """Wait until Edge's startup marker is readable and complete."""
+    last_error = None
+    for _ in range(120):
+        try:
+            lines = marker.read_text(encoding="utf-8").splitlines()
+            if len(lines) >= 2 and lines[1]:
+                port = int(lines[0])
+                if 0 < port <= 65535:
+                    return port
+        except (FileNotFoundError, PermissionError, ValueError) as exc:
+            last_error = exc
+        time.sleep(.1)
+
+    raise AssertionError("Edge did not publish a readable DevTools port") from last_error
+
+
+def test_edge_devtools_port_waits_for_a_readable_complete_marker():
+    marker = Mock(spec=Path)
+    marker.read_text.side_effect = [
+        FileNotFoundError(),
+        PermissionError(),
+        "9222\n",
+        "9222\n/devtools/browser/fixture",
+    ]
+
+    assert _wait_for_devtools_port(marker) == 9222
+    assert marker.read_text.call_count == 4
 
 
 def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
@@ -51,12 +82,7 @@ def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     sock = None
     try:
-        for _ in range(120):
-            marker = profile / "DevToolsActivePort"
-            if marker.is_file() and marker.stat().st_size:
-                break
-            time.sleep(.1)
-        port = int(marker.read_text().splitlines()[0])
+        port = _wait_for_devtools_port(profile / "DevToolsActivePort")
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=4) as response:
             target = next(r for r in json.load(response) if r["type"] == "page")
         sock = ws.create_connection(target["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
