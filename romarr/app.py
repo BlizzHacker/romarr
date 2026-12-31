@@ -25890,7 +25890,17 @@ def make_handler(service: ROMarr):
                 return self._json(200, updated)
             return self._json(404, {"error": "not found"})
 
-        def log_message(self, fmt, *args):
+        def log_request(self, code="-", size="-"):
+            # Successful log polling remains in the access log without feeding
+            # the same live buffer that the poll reads.
+            if (code == 200 and self.command == "GET"
+                    and urlparse(self.path).path == "/api/v1/log/tail"):
+                self.log_message('"%s" %s %s', self.requestline, code, size,
+                                 skip_live_log=True)
+                return
+            super().log_request(code, size)
+
+        def log_message(self, fmt, *args, skip_live_log=False):
             if getattr(self, "_health_operation", None):
                 # The bounded outcome replaces this raw access line for Health.
                 return
@@ -25903,7 +25913,8 @@ def make_handler(service: ROMarr):
                 # An authorization code and its state are credentials too.
                 message = re.sub(r"(/api/v1/cloud/oauth/callback)\?[^\s\"]*",
                                  r"\1?[REDACTED]", message)
-            log.info("%s %s", self.address_string(), message)
+            log.info("%s %s", self.address_string(), message,
+                     extra={"romarr_skip_live_log": skip_live_log})
 
     return Handler
 
