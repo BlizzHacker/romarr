@@ -53,3 +53,16 @@ jobs:
           if len(cases) != int(sys.argv[2]) or any(len(case) for case in cases):
               raise SystemExit("Every selected browser integration test must pass")
           PY
+      - name: Test the System Logs page
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/logs-browser-results.xml"
+          python -m pytest -q -rA --junitxml="$report" tests/test_logs_ui.py
+          python - "$report" <<'PYTEST_RESULT'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if not cases or any(len(case) for case in cases):
+              raise SystemExit("Every System Logs browser test must pass")
+          PYTEST_RESULT
