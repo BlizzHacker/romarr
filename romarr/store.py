@@ -525,6 +525,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "lancache_address": "",   # lancache.py: the cache's IP, for the DNS check; "" = any private address
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
+    "watch_import_folder": "",
+    "watch_import_move": False,
     "overwrite_existing": False,
     # Profile: for ROMs the meaningful axis is region and revision, not
     # bitrate -- this is the games equivalent of a quality profile.

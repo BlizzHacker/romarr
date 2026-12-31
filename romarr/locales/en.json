@@ -941,5 +941,7 @@
   "Skip oversized ROM/game-data files over ClamAV’s StreamMaxLength / 4 GiB limit (oversized executables/scripts are still refused)": "Skip oversized ROM/game-data files over ClamAV’s StreamMaxLength / 4 GiB limit (oversized executables/scripts are still refused)",
   "Per-platform allowed indexers & plugins": "Per-platform allowed indexers & plugins",
   "Save platform sources": "Save platform sources",
-  "Allow all sources": "Allow all sources"
+  "Allow all sources": "Allow all sources",
+  "Completed downloads watch folder (optional)": "Completed downloads watch folder (optional)",
+  "Move watched downloads into the library folder after import (removes source)": "Move watched downloads into the library folder after import (removes source)"
 }
