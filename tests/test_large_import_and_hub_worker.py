@@ -149,13 +149,13 @@ def test_directory_source_avoids_per_file_resolve_and_rejects_escaping_symlink(t
     assert resolve_calls <= 2
 
 
-def test_excessive_non_rom_download_is_blamed_even_with_stray_archive_name(tmp_path, monkeypatch):
-    """1,000+ non-ROM files with an incidental .zip/.001 still set no_rom=True (#919)."""
+def test_large_non_rom_download_sets_no_rom_quickly(tmp_path, monkeypatch):
+    """A large non-ROM download fails quickly with no_rom=True while preserving unread-archive safety (#919)."""
     from romarr import library
 
     class HugeNonRomSource:
         def names(self):
-            return [f"assets/file_{i}.txt" for i in range(1050)] + ["assets/icons.zip", "assets/data.001"]
+            return [f"assets/file_{i}.txt" for i in range(1500)]
 
         def rom_sets(self, _platform):
             return []

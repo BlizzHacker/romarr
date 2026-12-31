@@ -1222,9 +1222,9 @@ def _walk_files_within(root_dir: Path, member_paths: list[Path] | None = None) -
             if entry.is_symlink():
                 entry_path = Path(entry.path)
                 resolved = entry_path.resolve()
-                if not resolved.is_relative_to(root_resolved):
-                    raise ValueError(f"source escapes download directory: {entry_path}")
                 if resolved.is_file():
+                    if not resolved.is_relative_to(root_resolved):
+                        raise ValueError(f"source escapes download directory: {entry_path}")
                     files.append(entry_path)
             elif entry.is_dir(follow_symlinks=False):
                 subdirs.append(Path(entry.path))
@@ -2481,27 +2481,13 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             return [ImportResult(False, None, "selected import members changed; review the bundle again")]
         chosen_sets = [group for group in chosen_sets if group.primary in selected]
     if not chosen_sets:
-        # A massive non-ROM payload (1,000+ files with zero matching ROMs) is
-        # blamed even if an incidental `.zip`/`.001` sits among them, unless
-        # loose in-progress client files indicate an unfinished download (#919).
-        if len(candidates) >= 1000:
-            from .downloaders import IN_PROGRESS_SUFFIXES
-            has_in_progress = any(
-                not _came_from_archive(source, (name,))
-                and PurePosixPath(str(name)).suffix.lower() in IN_PROGRESS_SUFFIXES
-                for name in candidates
-            )
-            no_rom = not has_in_progress
-        else:
-            no_rom = bool(candidates) and not any(
-                _unread_name(str(name), unpacked=_came_from_archive(source, (name,)))
-                for name in candidates
-            )
         return [ImportResult(
             False, None,
             f"no {platform.name} ROM among {len(candidates)} file(s)",
             # A file whose contents are not known does not blame the release.
-            no_rom=no_rom)]
+            no_rom=bool(candidates) and not any(
+                _unread_name(str(name), unpacked=_came_from_archive(source, (name,)))
+                for name in candidates))]
 
     # Optional request-aware gate: deliberately NOT activated by scheduled
     # imports until app.py binds it to a durable queue/source identity. Manual
@@ -2817,6 +2803,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 destination.mkdir(parents=True, exist_ok=True)
                 if not dir_existed_before:
                     newly_created_dirs.append(destination)
+                dest_resolved = destination.resolve()
                 resolved_targets: dict[Path, str] = {}
                 resolved_ancestors: dict[Path, str] = {}
                 for name in written:
@@ -2836,9 +2823,12 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     if final.exists() and final.stat().st_size == 0:
                         raise ValueError(f"existing zero-byte destination needs inspection: {final}")
                     # Symlinked directories may make separate member names
-                    # resolve to the same file, or to a file and its child.
+                    # resolve to the same file, or to a file and its child,
+                    # or escape the destination directory altogether.
                     # Validate the full set before publishing any member.
                     target = final.resolve(strict=False)
+                    if not target.is_relative_to(dest_resolved):
+                        raise ValueError(f"unsafe destination path: {name!r}")
                     conflict = resolved_targets.get(target) or resolved_ancestors.get(target)
                     if conflict is None:
                         conflict = next((resolved_targets[parent] for parent in target.parents
