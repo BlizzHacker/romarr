@@ -17966,10 +17966,35 @@ class ROMarr:
 
     def _auto_import_summary(self) -> str:
         done = self.import_finished(retry_failed=False)
-        if not done:
+        watch_dir = str(self.store.settings.get("watch_import_folder") or "").strip()
+        watch_imported = 0
+        if watch_dir:
+            from .watch_import import import_watch_folder
+            lib_root = Path(self.store.settings.get("library_path") or self.library.root)
+            move_files = bool(self.store.settings.get("watch_import_move", False))
+            platform_folders = self.store.settings.get("platform_folders")
+            res = import_watch_folder(
+                Path(watch_dir),
+                lib_root,
+                move=move_files,
+                platform_folders=platform_folders if isinstance(platform_folders, dict) else None,
+            )
+            watch_imported = len(res.get("imported") or [])
+            if watch_imported and self.store.settings.get("rescan_after_import", True):
+                for plat in res.get("platforms") or []:
+                    try:
+                        self._trigger_rescan(plat)
+                    except Exception:
+                        pass
+        if not done and not watch_imported:
             return "nothing finished"
         ok = sum(1 for d in done if d.get("ok"))
-        return f"imported {ok} of {len(done)} finished download(s)"
+        parts = []
+        if done:
+            parts.append(f"imported {ok} of {len(done)} finished download(s)")
+        if watch_imported:
+            parts.append(f"imported {watch_imported} watch-folder file(s)")
+        return "; ".join(parts)
 
     def connect_steam(self, steam_id: str) -> dict:
         """Save a verified SteamID64 as a list, and sync it immediately.

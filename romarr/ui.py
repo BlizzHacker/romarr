@@ -12429,6 +12429,8 @@ RENDER.media=()=>settingsPage('Media Management',
   +chk('prefer_hardlinks','Prefer hardlinks; copy when unavailable (unchanged files only)',SETTINGS.prefer_hardlinks)
   +`<p class="dim">Hardlinks share file contents with the download. Editing either file changes both. Archive members are extracted normally. Shared library read permissions are required; ROMarr never changes source permissions.</p>`
   +chk('retain_downloads_after_import','Keep completed downloads for seeding after import',SETTINGS.retain_downloads_after_import)
+  +fld('watch_import_folder','Completed downloads watch folder (optional)',SETTINGS.watch_import_folder||'','text','/downloads/romarr — automatically import completed/orphaned ROMs into the matching platform folder')
+  +chk('watch_import_move','Move watched downloads into the library folder after verified import (removes source)',SETTINGS.watch_import_move)
   +chk('rescan_after_import','Tell your library server to rescan after an import',SETTINGS.rescan_after_import)
   +`<details class="adv"><summary>Advanced: Path mappings, per-platform folder overrides &amp; import rules</summary>`
   +`<div class="field"><label>Trusted DAT catalog → platform mapping (optional)</label>
