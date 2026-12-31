@@ -10,6 +10,7 @@ through Prowlarr are Prowlarr's to count: it backs off its own indexers.
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import requests
@@ -143,31 +144,39 @@ def test_both_terms_failing_at_once_count_once(tmp_path):
     assert service.indexer_status.blocked_for("Direct") == PERIODS[1]
 
 
-def test_the_second_term_is_not_sent_after_the_first_failed(tmp_path):
+def test_the_second_term_is_not_sent_after_the_first_failed(tmp_path, monkeypatch):
     """Once one term has failed on an indexer, the other term of that search skips it."""
     noted = threading.Event()
-
-    class SlowProwlarr:
-        """Prowlarr, searched first: holds the second term until the first was counted."""
-
-        def search(self, term, *, limit=100):
-            if term != "Super Metroid":
-                noted.wait(5)
-            return []
+    qualified_submitted = threading.Event()
 
     service = _romarr(tmp_path)
-    service.prowlarr = SlowProwlarr()
-    service.indexers = [_Failing("Direct", _http_error(503))]
+    service.prowlarr = _Failing("Prowlarr")
+    direct = _Failing("Direct", _http_error(503))
+    service.indexers = [direct]
     original = service._note_indexer_search
 
     def note(*args, **kw):
         original(*args, **kw)
         noted.set()
 
+    class OrderedExecutor(ThreadPoolExecutor):
+        """Let the bare-title failure be recorded before submitting the direct second term."""
+
+        def submit(self, fn, /, *args, **kwargs):
+            # Each indexer now has its own task; delaying Prowlarr cannot
+            # order a direct indexer's two requests.
+            if args == ("Super Metroid Super Nintendo", "Direct", direct):
+                assert noted.wait(5), "The first direct search did not record its failure"
+                qualified_submitted.set()
+            return super().submit(fn, *args, **kwargs)
+
+    monkeypatch.setattr("romarr.app.ThreadPoolExecutor", OrderedExecutor)
     service._note_indexer_search = note
     service._search_releases("Super Metroid", _Platform())
 
-    assert service.indexers[0].terms == ["Super Metroid"]
+    assert qualified_submitted.is_set()
+    assert direct.terms == ["Super Metroid"]
+    assert service.indexer_status.blocked_for("Direct") == PERIODS[1]
 
 
 def test_a_connection_that_never_opened_does_not_climb(tmp_path):
