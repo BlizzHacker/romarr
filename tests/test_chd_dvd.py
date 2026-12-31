@@ -114,3 +114,32 @@ def test_huffman_trees_are_read_as_mame_writes_them():
     for number, (kind, length, offset, crc) in enumerate(disc.map):
         data = disc._decode(b"huff", disc._read(offset, length))
         assert len(data) == 4096 and chd._crc16(data) == crc, number
+
+
+def _uncompressed_dvd(image):
+    """A DVD CHD with no compression, as `chdman createdvd -c none` writes one, of 2048-byte sectors."""
+    import struct
+    hunk_bytes = 4096
+    image = bytes(image) + bytes(-len(image) % 2048)
+    hunks = -(-len(image) // hunk_bytes)
+    meta_at = 124 + 4 * hunks
+    metadata = b"DVD " + b"\x01" + (1).to_bytes(3, "big") + bytes(8) + b"\0"
+    first = -(-(meta_at + len(metadata)) // hunk_bytes)
+    header = (b"MComprHD" + struct.pack(">II", 124, 5) + bytes(16)
+              + struct.pack(">QQQII", len(image), 124, meta_at, hunk_bytes, 2048) + bytes(60))
+    table = b"".join((first + n).to_bytes(4, "big") for n in range(hunks))
+    body = bytearray(header + table + metadata)
+    body += bytes(first * hunk_bytes - len(body))
+    body += image + bytes(hunks * hunk_bytes - len(image))
+    return bytes(body)
+
+
+def test_an_uncompressed_dvd_chd_reads_its_image(tmp_path):
+    image = bytes(range(256)) * 8 * 5  # five sectors, three hunks with the last half empty
+    path = tmp_path / "plain.chd"
+    path.write_bytes(_uncompressed_dvd(image))
+    disc = _open(path)
+    assert isinstance(disc, chd.ChdDvd) and disc.sectors == 5
+    assert b"".join(disc.sector(n) for n in range(5)) == image
+    assert chd.media(path) == "dvd" and chd.media(FIXTURES / "psx_disc.chd") == "cd"
+    assert chd.media(tmp_path / "missing.chd") == "" and chd.media(FIXTURES / "pce_vraw.chd") == "cd"

@@ -596,6 +596,19 @@ class DvdStream:
         return bytes(out)
 
 
+def media(path):
+    """"cd" or "dvd" for a CHD file by its header's unit size; "" for anything else or unreadable."""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(_HEADER)
+    except OSError:
+        return ""
+    if len(head) != _HEADER or head[:8] != MAGIC:
+        return ""
+    unit = int.from_bytes(head[60:64], "big")
+    return "dvd" if unit == DVD_SECTOR else "cd" if unit == FRAME else ""
+
+
 def open_chd(stream):
     """A CD or a DVD CHD, whichever `stream` holds; ValueError if neither."""
     head = stream.read(_HEADER)

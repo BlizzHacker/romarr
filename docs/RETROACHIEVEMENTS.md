@@ -58,11 +58,14 @@ And discs, hashed as rcheevos hashes them:
 | Dreamcast | `.chd` only | IP.BIN's first 256 bytes, then the boot file it names |
 | Sega CD | `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the first 512 bytes of the disc, its volume and ROM headers |
 | TurboGrafx-CD / PC Engine CD | `.chd` only | the boot header's title, then the boot program it points to |
+| PlayStation 2 | CD or DVD `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the `BOOT2` executable's name and bytes |
 
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
-`cdlz`, `cdzl`, `cdzs` and `cdfl` codecs; `cdzs` needs Python 3.14) and
-checks the CRC of each hunk it reads. A CHD with a parent or another codec
+`cdlz`, `cdzl`, `cdzs` and `cdfl` codecs; `cdzs` needs Python 3.14; or as
+`chdman createdvd` writes it, with `zlib`, `lzma`, `huff`, `flac` and `zstd`, which
+also needs Python 3.14)
+and checks the CRC of each hunk it reads. A CHD with a parent or another codec
 has no hash, nor has one whose map or a hunk the hash reads is damaged.
 Only those hunks are read, so a hash does not show the rest of the disc is
 intact. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
@@ -157,8 +160,8 @@ the catalogue, or the key is missing, the import is refused without blaming the
 release, so the download is kept for a retry. A file ROMarr cannot hash, such
 as several discs in one download, cannot meet a requirement and is refused; a
 multi-disc repair takes its discs one download at a time (see Repairs). A single
-PlayStation or Sega CD disc is checked as a CHD or ISO, or as a cue with its
-tracks; a Dreamcast disc as a CHD.
+PlayStation, PlayStation 2 or Sega CD disc is checked as a CHD or ISO, or as
+a cue with its tracks; a Dreamcast or TurboGrafx-CD disc as a CHD.
 
 A matching RetroAchievements hash satisfies DAT verification. A download for
 a request with required hashes is not held to **Refuse cartridge downloads
@@ -269,15 +272,18 @@ case's `key` and the release's `hash`):
   `(CHD)`, or a `.chd` file in the name or in the file a torrent names), at
   each step: the releases the repair names, then the others. A release that
   says nothing about its format is tried after them. When the release
-  arrives as a cue sheet with its tracks, the set is
+  arrives as a cue sheet with its tracks, or as an ISO, it is
   checked by hash, then converted to CHD where it was staged, before anything
-  is published. The conversion runs on your
-  [Compressatorium](CONVERSION.md) (chdman's `createcd`), through the same
-  run the Conversion page uses: the CHD is restored and must match the
-  cue/bin byte for byte, and its manifest is kept with the Conversion page's
-  runs. The CHD is then hashed again and filed alone, under the set's name.
-  Without Compressatorium, or when chdman is unavailable or the conversion
-  fails, the cue/bin set is filed as delivered, in its own folder. Either way
+  is published: a cue sheet to a CD CHD, an ISO to a DVD CHD when the file it
+  replaces is one or the image is too large for a CD, otherwise to a CD CHD.
+  The conversion runs on your
+  [Compressatorium](CONVERSION.md) (chdman's `createcd` or `createdvd`),
+  through the same run the Conversion page uses: the CHD is restored and must
+  match the download byte for byte, and its manifest is kept with the
+  Conversion page's runs. The CHD is then hashed again and filed alone, under
+  the release's name. Without Compressatorium, or when chdman is unavailable
+  or the conversion fails, the download is filed as delivered (a cue/bin set
+  in its own folder). Either way
   History records a `convert` event saying which, and the case's **Verify**
   step shows it. Compressatorium must see the library at the paths ROMarr
   uses and be able to write in ROMarr's staging folders (run it as ROMarr's
