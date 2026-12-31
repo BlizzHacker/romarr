@@ -921,5 +921,5 @@
   "Save platform sources": "Plattform-Quellen speichern",
   "Allow all sources": "Alle Quellen erlauben",
   "Completed downloads watch folder (optional)": "Überwachter Ordner für fertige Downloads (optional)",
-  "Move watched downloads into the library folder after verified import (removes source)": "Überwachte Downloads nach geprüftem Import in den Bibliotheksordner verschieben (entfernt Quelle)"
+  "Move watched downloads into the library folder after import (removes source)": "Überwachte Downloads nach dem Import in den Bibliotheksordner verschieben (entfernt Quelle)"
 }

@@ -943,5 +943,5 @@
   "Save platform sources": "Save platform sources",
   "Allow all sources": "Allow all sources",
   "Completed downloads watch folder (optional)": "Completed downloads watch folder (optional)",
-  "Move watched downloads into the library folder after verified import (removes source)": "Move watched downloads into the library folder after verified import (removes source)"
+  "Move watched downloads into the library folder after import (removes source)": "Move watched downloads into the library folder after import (removes source)"
 }
