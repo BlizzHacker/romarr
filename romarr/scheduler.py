@@ -86,6 +86,8 @@ class Scheduler:
         #: Asked before each job that is due; while true none starts by itself.
         self._paused = paused
         self._jobs: list[Job] = []
+        self._workers: dict[str, tuple[float, object, threading.Event]] = {}
+        self._worker_threads: list[threading.Thread] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -95,15 +97,51 @@ class Scheduler:
         self._jobs.append(job)
         return job
 
+    def add_worker(self, name: str, interval: float, run) -> None:
+        """Register an independent background worker that does not share the main loop.
+
+        Used for I/O work like fetching queued ROM Hub / Direct HTTP downloads
+        so a long MissingGameSearch or ImportCompleted run never starves them (#918).
+        """
+        self._workers[name] = (max(1.0, float(interval)), run, threading.Event())
+
+    def wake_worker(self, name: str) -> None:
+        """Wake a background worker immediately (e.g. after queueing a new job)."""
+        worker = self._workers.get(name)
+        if worker is not None:
+            worker[2].set()
+
     def start(self) -> None:
         if self._thread is not None:
             return
         self._thread = threading.Thread(
             target=self._loop, name="romarr-scheduler", daemon=True)
         self._thread.start()
+        for name, (interval, run, wake) in self._workers.items():
+            thread = threading.Thread(
+                target=self._worker_loop,
+                args=(name, interval, run, wake),
+                name=f"romarr-worker-{name}",
+                daemon=True,
+            )
+            self._worker_threads.append(thread)
+            thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        for _interval, _run, wake in self._workers.values():
+            wake.set()
+
+    def _worker_loop(self, name: str, interval: float, run, wake: threading.Event) -> None:
+        while not self._stop.is_set():
+            wake.wait(interval)
+            wake.clear()
+            if self._stop.is_set() or self._paused():
+                continue
+            try:
+                run()
+            except Exception as exc:  # noqa: BLE001 - worker must survive errors
+                log.warning("background worker %s failed: %s", name, exc)
 
     # -- the loop ------------------------------------------------------------
 

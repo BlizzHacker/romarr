@@ -1758,6 +1758,15 @@ class ROMarr:
             "SwitchCompression", "Reconcile unfinished Switch compression",
             lambda: 60 if self.store.pending_switch_compression() else 0,
             self._schedule_switch_reconciliation)
+        # Often enough that a dead grab is replaced the same evening, rarely
+        # enough that the replacement searches it triggers are not a hammering.
+        # Registered before MissingGameSearch so an import-failed release with
+        # release_fault=True is blocklisted before the next search runs (#919).
+        self.scheduler.add(
+            "FailedDownloads", "Retire dead downloads and grab a replacement",
+            lambda: (900 if self.store.settings.get(
+                "blocklist_failed_downloads", True) else 0),
+            download_job(lambda: self.retire_dead_downloads()["message"]))
         self.scheduler.add(
             "MissingGameSearch", "Search the Wanted list",
             _hours("search_missing_interval_hours"),
@@ -1766,13 +1775,6 @@ class ROMarr:
             "RssSync", "Watch indexer feeds for wanted games",
             _minutes("rss_sync_interval_minutes"),
             download_job(self.rss_sync))
-        # Often enough that a dead grab is replaced the same evening, rarely
-        # enough that the replacement searches it triggers are not a hammering.
-        self.scheduler.add(
-            "FailedDownloads", "Retire dead downloads and grab a replacement",
-            lambda: (900 if self.store.settings.get(
-                "blocklist_failed_downloads", True) else 0),
-            download_job(lambda: self.retire_dead_downloads()["message"]))
         # A set queued on the Collections page used to sit at 0% until someone
         # pressed "Run next" for every slice -- 380 presses for a 1,900-title
         # set. One slice per interval keeps the original promise (a set is
@@ -1829,6 +1831,10 @@ class ROMarr:
             "LanCachePrefill", "Prefill configured LanCache providers",
             _hours(lancache.SCHEDULE_KEY),
             download_job(self._scheduled_lancache_prefill))
+        # Fetch queued ROM Hub / Direct HTTP downloads on their own worker so a
+        # long Wanted search or import sweep never leaves them waiting (#918).
+        self.scheduler.add_worker(
+            "LedgerDownloads", 15.0, self._fetch_pending_ledger_downloads)
         self.scheduler.start()
 
         # The scheduler does not fire a daily job until a day has passed, so
@@ -1842,6 +1848,29 @@ class ROMarr:
                 self.start_hash_seed(quiet=True)
         except Exception:                          # noqa: BLE001 - never fatal
             log.debug("startup hash seed did not start", exc_info=True)
+
+    def _fetch_pending_ledger_downloads(self) -> int:
+        """Drain queued ROM Hub and Direct HTTP jobs off the main scheduler thread (#918)."""
+        if not self.downloads_allowed():
+            return 0
+        total = 0
+        while not self.scheduler._stop.is_set() and not self.store.replaced():
+            fetched_pass = 0
+            for client in list(self.clients):
+                if self.scheduler._stop.is_set() or self.store.replaced():
+                    break
+                fetcher = getattr(client, "fetch_pending", None)
+                if not callable(fetcher) or not getattr(client, "configured", True):
+                    continue
+                try:
+                    fetched_pass += int(fetcher() or 0)
+                except Exception as err:  # noqa: BLE001 - one client must not stop others
+                    log.warning("%s background fetch failed: %s",
+                                getattr(client, "name", client), err)
+            total += fetched_pass
+            if fetched_pass == 0:
+                break
+        return total
 
     def _collect_free_games(self) -> str:
         """Run the giveaway collector even when nobody has opened Lists."""
@@ -5650,6 +5679,8 @@ class ROMarr:
             fetch_started = self.indexer_status.now()
             ok, download_id = hand_off_with_id(client, pick.download_url,
                                                name=pick.title)
+            if ok and callable(getattr(client, "fetch_pending", None)):
+                self.scheduler.wake_worker("LedgerDownloads")
             refusal = getattr(client, "last_refusal", None) if not ok else None
             if isinstance(refusal, GrabRefusal):
                 # The indexer would not hand over the NZB. Only an NZB that is
