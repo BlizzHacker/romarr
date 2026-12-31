@@ -6407,6 +6407,49 @@ class _LedgerClient:
                 self._write(rows)
             return rows
 
+    def fetch_pending(self) -> int:
+        """Fetch up to `max_active` pending jobs not already in flight.
+
+        Safe to call from a dedicated background worker while `ImportCompleted`
+        or `MissingGameSearch` is busy, because `_LEDGER_IN_FLIGHT` under
+        `_ledger_lock()` prevents two callers from fetching the same row (#918).
+        Returns the number of jobs fetched in this batch.
+        """
+        if not self.configured:
+            return 0
+        limit = max(1, int(getattr(self._config, "max_active", 1) or 1))
+        picked: list[dict] = []
+        with self._ledger_lock():
+            rows = self._read()
+            for row in rows:
+                if len(picked) >= limit:
+                    break
+                key = _ledger_key(row)
+                if row.get("state") != "pending" or key in _LEDGER_IN_FLIGHT:
+                    continue
+                _LEDGER_IN_FLIGHT.add(key)
+                picked.append(dict(row))
+        if not picked:
+            return 0
+        updates: dict[tuple, dict] = {}
+        try:
+            for job in picked:
+                _LEDGER_FETCHING.add(_ledger_key(job))
+                try:
+                    self._run(job)
+                finally:
+                    _LEDGER_FETCHING.discard(_ledger_key(job))
+                updates[_ledger_key(job)] = {
+                    k: job[k] for k in ("state", "detail", "file") if k in job}
+        finally:
+            try:
+                self._merge(updates)
+            finally:
+                with self._ledger_lock():
+                    for job in picked:
+                        _LEDGER_IN_FLIGHT.discard(_ledger_key(job))
+        return len(picked)
+
     def completed(self, *, fetch=True) -> list[dict]:
         """Fetch what is pending, then report everything already here.
 
@@ -6416,36 +6459,10 @@ class _LedgerClient:
         """
         if not self.configured:
             return []
-        picked: list[dict] = []
+        if fetch:
+            self.fetch_pending()
         with self._ledger_lock():
             rows = self._read()
-            if fetch:
-                for row in rows:
-                    if len(picked) >= self._config.max_active:
-                        break
-                    key = _ledger_key(row)
-                    if row.get("state") != "pending" or key in _LEDGER_IN_FLIGHT:
-                        continue
-                    _LEDGER_IN_FLIGHT.add(key)
-                    picked.append(dict(row))
-        if picked:
-            updates: dict[tuple, dict] = {}
-            try:
-                for job in picked:
-                    _LEDGER_FETCHING.add(_ledger_key(job))
-                    try:
-                        self._run(job)
-                    finally:
-                        _LEDGER_FETCHING.discard(_ledger_key(job))
-                    updates[_ledger_key(job)] = {
-                        k: job[k] for k in ("state", "detail", "file") if k in job}
-            finally:
-                try:
-                    rows = self._merge(updates)
-                finally:
-                    with self._ledger_lock():
-                        for job in picked:
-                            _LEDGER_IN_FLIGHT.discard(_ledger_key(job))
         out = []
         vanished: dict[tuple, dict] = {}
         for row in rows:
@@ -7590,6 +7607,8 @@ CLIENT_TYPES = {
             FIELD("delay", "Seconds between requests", "int", 5,
                   help="A site's own robots.txt crawl-delay wins when it "
                        "asks for longer"),
+            FIELD("max_active", "Files per sweep", "int", 1,
+                  help="How many queued downloads to fetch per sweep"),
         ],
     },
     "hub": {
@@ -7601,6 +7620,8 @@ CLIENT_TYPES = {
             FIELD("enable", "Enable", "bool", True),
             FIELD("save_path", "Save Path", default="/downloads/hub",
                   help="Where plugin fetches land; the importer reads here"),
+            FIELD("max_active", "Files per sweep", "int", 1,
+                  help="How many queued plugin downloads to fetch per sweep"),
         ],
     },
     "browser": {
@@ -7627,6 +7648,8 @@ CLIENT_TYPES = {
                        "containers can see the same directory. Translated "
                        "with the remote path mappings."),
             FIELD("delay", "Seconds between requests", "int", 5),
+            FIELD("max_active", "Files per sweep", "int", 1,
+                  help="How many queued browser downloads to fetch per sweep"),
         ],
     },
     "mdm_torrent": {
@@ -7818,7 +7841,8 @@ def build_client(cfg: dict, *, data_dir: str = ""):
             password=cfg.get("password", ""), category=category))
     elif kind == "hub":
         client = HubDownloader(HubConfig(
-            save_path=cfg.get("save_path", "")))
+            save_path=cfg.get("save_path", ""),
+            max_active=max(1, int(cfg.get("max_active") or 1))))
     elif kind in ("direct", "browser"):
         # A blank host means "launch one here", so an unset host must not be
         # assembled into `ws://localhost:3000` -- that would point the driver
@@ -7836,7 +7860,8 @@ def build_client(cfg: dict, *, data_dir: str = ""):
             mode=kind,
             base_url=endpoint,
             remote_download_dir=cfg.get("remote_download_dir", ""),
-            delay=float(cfg.get("delay") or SITE_DELAY)))
+            delay=float(cfg.get("delay") or SITE_DELAY),
+            max_active=max(1, int(cfg.get("max_active") or 1))))
     elif kind == "mdm_torrent":
         client = MdmTorrentClient(MdmTorrentConfig(
             mode=str(cfg.get("mode") or "cli"),

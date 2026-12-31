@@ -416,18 +416,37 @@ def archive_damaged(failure) -> bool:
     return any(sign in text for sign in _DAMAGE_SIGNS)
 
 
-def is_safe_name(name: str, root: Path) -> bool:
+def is_safe_name(name: str, root: Path | None = None) -> bool:
     """Whether extracting `name` under `root` stays under `root`.
 
     Applied to every format, not only zip. The check used to live inside the
     zip reader, so adding 7z and rar would have added two formats with no
     zip-slip protection at all -- and the format an attacker chooses is the one
     with the gap.
+
+    Checked lexically without touching the filesystem so listing an archive
+    with tens of thousands of entries on a network share or bind mount does not
+    stat/resolve every entry on disk (#919).
     """
-    if not name or name.endswith(("/", "\\")) or name.lstrip().startswith("-"):
+    if not name or "\x00" in name or name.endswith(("/", "\\")) or name.lstrip().startswith("-"):
         return False
-    root_resolved = root.resolve()
-    return (root_resolved / name).resolve().is_relative_to(root_resolved)
+    normalized = name.replace("\\", "/")
+    if normalized.startswith("/"):
+        return False
+    parts = normalized.split("/")
+    if parts and len(parts[0]) >= 2 and parts[0][1] == ":":
+        return False
+    depth = 0
+    for part in parts:
+        if not part or part == ".":
+            continue
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return False
+        else:
+            depth += 1
+    return depth > 0
 
 
 #: File and folder names archivers and NAS boxes leave beside the payload.
@@ -537,6 +556,7 @@ class _ZipSource(_Source):
         self.transfers = {}
         self._archive = None
         self._sessions = 0
+        self._cached_names: list[str] | None = None
 
     @contextlib.contextmanager
     def session(self):
@@ -570,8 +590,10 @@ class _ZipSource(_Source):
             archive.close()
 
     def names(self):
-        with self._reader() as archive:
-            return safe_members(archive, self.path.parent)
+        if self._cached_names is None:
+            with self._reader() as archive:
+                self._cached_names = safe_members(archive, self.path.parent)
+        return list(self._cached_names)
 
     def all_member_names(self) -> list[str]:
         """Every file entry, including any `names()` refuses as unsafe."""
@@ -661,6 +683,7 @@ class _BsdtarSource(_Source):
     def __init__(self, path: Path, tool: str):
         self.path = path
         self.tool = tool
+        self._cached_names: list[str] | None = None
 
     def _run(self, args: list[str], **kw):
         return subprocess.run(args, capture_output=True, check=True,
@@ -689,9 +712,13 @@ class _BsdtarSource(_Source):
     _list_encoding: str | None = None
 
     def names(self):
-        out = self._run(self._list_command(), text=True, encoding=self._list_encoding)
-        return [n for n in self._list(out.stdout)
-                if n and not n.endswith("/") and is_safe_name(n, self.path.parent)]
+        if self._cached_names is None:
+            out = self._run(self._list_command(), text=True, encoding=self._list_encoding)
+            self._cached_names = [
+                n for n in self._list(out.stdout)
+                if n and not n.endswith("/") and is_safe_name(n, self.path.parent)
+            ]
+        return list(self._cached_names)
 
     def read(self, name):
         data = self._run(self._extract_command(name)).stdout
@@ -1158,6 +1185,56 @@ def _companion_volumes_for(download: Path, member_paths=None) -> tuple[list[Path
     return [download], ""
 
 
+def _walk_files_within(root_dir: Path, member_paths: list[Path] | None = None) -> list[Path]:
+    """List regular files inside `root_dir`, rejecting symlinks that escape it.
+
+    Resolves `root_dir` once and walks with `os.scandir` so non-symlink files
+    in non-symlink directories never pay a per-file `resolve()` syscall (#919).
+    """
+    root_resolved = root_dir.resolve()
+    if member_paths is not None:
+        verified_parents: dict[Path, bool] = {}
+
+        def _parent_inside(parent: Path) -> bool:
+            cached = verified_parents.get(parent)
+            if cached is not None:
+                return cached
+            inside = parent.resolve().is_relative_to(root_resolved)
+            verified_parents[parent] = inside
+            return inside
+
+        for entry in member_paths:
+            if entry.is_symlink():
+                if not entry.resolve().is_relative_to(root_resolved):
+                    raise ValueError(f"source escapes download directory: {entry}")
+            elif not _parent_inside(entry.parent):
+                raise ValueError(f"source escapes download directory: {entry}")
+        return list(member_paths)
+
+    files: list[Path] = []
+    stack: list[Path] = [root_dir]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        subdirs: list[Path] = []
+        for entry in entries:
+            if entry.is_symlink():
+                entry_path = Path(entry.path)
+                resolved = entry_path.resolve()
+                if resolved.is_file():
+                    if not resolved.is_relative_to(root_resolved):
+                        raise ValueError(f"source escapes download directory: {entry_path}")
+                    files.append(entry_path)
+            elif entry.is_dir(follow_symlinks=False):
+                subdirs.append(Path(entry.path))
+            elif entry.is_file(follow_symlinks=False):
+                files.append(Path(entry.path))
+        # Push subdirs in reverse so popping visits them in sorted order.
+        stack.extend(reversed(subdirs))
+    return files
+
+
 class _PathSource(_Source):
     """A bare ROM file, or a directory the download client already unpacked."""
 
@@ -1167,13 +1244,16 @@ class _PathSource(_Source):
         self.prefer_hardlinks = False
         self.last_transfer = ("copy", "")
         self.transfers = {}
+        self._cached_names: list[str] | None = None
 
     def names(self):
-        if self.path.is_file():
-            return [self.path.name]
-        files = (self.member_paths if self.member_paths is not None
-                 else (p for p in self.path.rglob("*") if p.is_file()))
-        return [str(p.relative_to(self.path)).replace("\\", "/") for p in files]
+        if self._cached_names is None:
+            if self.path.is_file():
+                self._cached_names = [self.path.name]
+            else:
+                files = _walk_files_within(self.path, self.member_paths)
+                self._cached_names = [str(p.relative_to(self.path)).replace("\\", "/") for p in files]
+        return list(self._cached_names)
 
     def read(self, name):
         target = self.path if self.path.is_file() else self.path / name
@@ -1422,14 +1502,9 @@ class _DirectorySource(_PathSource):
 
     def _index_sources(self, path):
         """Index a directory while sharing one temporary-staging budget."""
-        root = path.resolve()
-        files = (self.member_paths if self.member_paths is not None
-                 else [entry for entry in sorted(path.rglob("*")) if entry.is_file()])
         # Every file passes the escape check before any is opened: grouping
         # reads the first bytes of a .001, and a set's tool reads all its volumes.
-        for entry in files:
-            if not entry.resolve().is_relative_to(root):
-                raise ValueError(f"source escapes download directory: {entry}")
+        files = _walk_files_within(path, self.member_paths)
         volume_sets, later_volumes = rar_sets(files)
         split_sets, split_later = split_archive_sets(files)
         later_volumes = later_volumes | split_later
@@ -1816,8 +1891,7 @@ def _source_for(download: Path, platform: Platform | None = None, *,
         # Digital (PC) and archive-as-ROM (Arcade/DOS/Vita) downloads from Usenet
         # or scene releases frequently arrive as directories of bundled/split
         # archives (.rar/.r00/.7z.001/.zip.001 + .par2/.nfo) with no bare ROM yet.
-        dir_files = (member_paths if member_paths is not None
-                     else [p for p in download.rglob("*") if p.is_file()])
+        dir_files = _walk_files_within(download, member_paths)
         has_direct_rom = any(
             any(p.name.lower().endswith(ext) for ext in platform.extensions)
             for p in dir_files
@@ -2729,6 +2803,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 destination.mkdir(parents=True, exist_ok=True)
                 if not dir_existed_before:
                     newly_created_dirs.append(destination)
+                dest_resolved = destination.resolve()
                 resolved_targets: dict[Path, str] = {}
                 resolved_ancestors: dict[Path, str] = {}
                 for name in written:
@@ -2748,9 +2823,12 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     if final.exists() and final.stat().st_size == 0:
                         raise ValueError(f"existing zero-byte destination needs inspection: {final}")
                     # Symlinked directories may make separate member names
-                    # resolve to the same file, or to a file and its child.
+                    # resolve to the same file, or to a file and its child,
+                    # or escape the destination directory altogether.
                     # Validate the full set before publishing any member.
                     target = final.resolve(strict=False)
+                    if not target.is_relative_to(dest_resolved):
+                        raise ValueError(f"unsafe destination path: {name!r}")
                     conflict = resolved_targets.get(target) or resolved_ancestors.get(target)
                     if conflict is None:
                         conflict = next((resolved_targets[parent] for parent in target.parents
