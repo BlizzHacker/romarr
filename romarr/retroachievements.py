@@ -18,14 +18,15 @@ from . import chd_reader
 
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
-           "genesis-slash-megadrive": 1, "dc": 40}
+           "genesis-slash-megadrive": 1, "dc": 40, "segacd": 9}
 FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "gba": {".gba"}, "nes": {".nes"},
            "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
            # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
            "genesis-slash-megadrive": {".md", ".gen", ".bin"},
            # A GD-ROM is hashed from a CHD only, for now: its high-density area
            # is a separate track a cue sheet or GDI places at sector 45000.
-           "dc": {".chd"}}
+           "dc": {".chd"},
+           "segacd": {".chd", ".cue", ".iso", ".bin"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
@@ -42,7 +43,7 @@ for _alias, _slug in ALIASES.items():
 #: a CUE with its tracks), never from bytes in memory, so patching stays
 #: cartridge-only. A Dreamcast disc is read from a CHD only: a downloaded
 #: cue/bin or GDI set cannot be checked yet, so it is refused, never filed.
-DISCS = {"psx", "dc"}
+DISCS = {"psx", "dc", "segacd"}
 #: Every platform ROMarr's RetroAchievements check covers.
 CHECKED = CARTRIDGES | DISCS
 #: The images of a disc set folder, in the order one is chosen to hash.
@@ -199,6 +200,42 @@ def _dreamcast_hash(chd):
     for i in range((size + 2047) // 2048):
         digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
     return digest.hexdigest()
+
+#: What a Sega CD's first sector opens with. rcheevos (`rc_hash_sega_cd`)
+#: accepts a Saturn's system ID as well, so ROMarr does too: a Saturn disc
+#: filed as a Sega CD gets the hash RetroAchievements gives it, which matches
+#: no Sega CD release.
+_SEGA_CD = (b"SEGADISCSYSTEM  ", b"SEGA SEGASATURN ")
+
+
+def _sega_cd_hash(head):
+    """RetroAchievements' Sega CD hash: the first 512 bytes of the disc, its volume and ROM headers."""
+    head = bytes(head[:512])
+    if len(head) < 512 or not head.startswith(_SEGA_CD):
+        return None
+    return hashlib.md5(head, usedforsecurity=False).hexdigest()  # nosec B324: public content identifier
+
+
+def _sega_cd_head(path, root):
+    """The first 512 bytes of a Sega CD's first track, from a CHD, a cue sheet, an ISO, or a bin."""
+    if path.suffix.lower() == ".chd":
+        with path.open("rb") as stream:
+            chd = chd_reader.ChdCd(stream)
+            track = chd.tracks[0]
+            offset = chd_reader.DATA_OFFSET.get(track["type"].upper())
+            if offset is None:
+                return b""
+            return chd_reader.TrackStream(chd, track).read(chd_reader.SECTOR)[offset:offset + 512]
+    image, track, layouts = _track(path, root)
+    with image.open("rb") as stream:
+        # A bare bin could be any layout; the system ID says which one it is.
+        for stride, offset in layouts:
+            stream.seek(track * stride + offset)
+            head = stream.read(512)
+            if head.startswith(_SEGA_CD):
+                return head
+    return b""
+
 
 def _boot_hash(disc):
     """RetroAchievements' PlayStation hash: the boot executable's name, then its bytes."""
@@ -402,6 +439,8 @@ def rom_hash(path, platform, root):
         if platform == "dc":
             with path.open("rb") as stream:
                 return _dreamcast_hash(chd_reader.ChdCd(stream))
+        if platform == "segacd":
+            return _sega_cd_hash(_sega_cd_head(path, root))
         if path.suffix.lower() == ".chd":
             with path.open("rb") as stream:
                 return _boot_hash(_chd_disc(stream))
