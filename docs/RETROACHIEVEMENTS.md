@@ -59,6 +59,7 @@ And discs, hashed as rcheevos hashes them:
 | Sega CD | `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the first 512 bytes of the disc, its volume and ROM headers |
 | TurboGrafx-CD / PC Engine CD | `.chd` only | the boot header's title, then the boot program it points to |
 | PlayStation 2 | CD or DVD `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the `BOOT2` executable's name and bytes |
+| PSP | DVD `.chd`, `.iso` (not `.cso`) | `PSP_GAME/PARAM.SFO`, then `PSP_GAME/SYSDIR/EBOOT.BIN` |
 
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
@@ -161,7 +162,8 @@ release, so the download is kept for a retry. A file ROMarr cannot hash, such
 as several discs in one download, cannot meet a requirement and is refused; a
 multi-disc repair takes its discs one download at a time (see Repairs). A single
 PlayStation, PlayStation 2 or Sega CD disc is checked as a CHD or ISO, or as
-a cue with its tracks; a Dreamcast or TurboGrafx-CD disc as a CHD.
+a cue with its tracks; a PSP disc as a CHD or ISO; a Dreamcast or
+TurboGrafx-CD disc as a CHD.
 
 A matching RetroAchievements hash satisfies DAT verification. A download for
 a request with required hashes is not held to **Refuse cartridge downloads
@@ -283,7 +285,8 @@ case's `key` and the release's `hash`):
   Conversion page's runs. The CHD is then hashed again and filed alone, under
   the release's name. Without Compressatorium, or when chdman is unavailable
   or the conversion fails, the download is filed as delivered (a cue/bin set
-  in its own folder). Either way
+  in its own folder). A PSP ISO is filed as delivered for now: the Conversion
+  page's format table records PPSSPP as reading CSO, not CHD. Either way
   History records a `convert` event saying which, and the case's **Verify**
   step shows it. Compressatorium must see the library at the paths ROMarr
   uses and be able to write in ROMarr's staging folders (run it as ROMarr's

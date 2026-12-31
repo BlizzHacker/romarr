@@ -19,7 +19,7 @@ from . import chd_reader
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
            "genesis-slash-megadrive": 1, "dc": 40, "segacd": 9,
-           "turbografx-16-slash-pc-engine-cd": 76, "ps2": 21}
+           "turbografx-16-slash-pc-engine-cd": 76, "ps2": 21, "psp": 41}
 FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "gba": {".gba"}, "nes": {".nes"},
            "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
            # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
@@ -33,7 +33,9 @@ FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "g
            # so a cue/bin download cannot be checked and a repair refuses it.
            "turbografx-16-slash-pc-engine-cd": {".chd"},
            # A CD or DVD CHD, an ISO, or a CD's cue sheet with its bin.
-           "ps2": {".chd", ".iso", ".cue", ".bin"}}
+           "ps2": {".chd", ".iso", ".cue", ".bin"},
+           # A UMD as a DVD CHD or an ISO; not a CSO, which ROMarr does not read.
+           "psp": {".chd", ".iso"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
@@ -44,7 +46,7 @@ CARTRIDGES = {"snes", "gba", "nes", "gb", "gbc", "sms", "gamegear", "genesis-sla
 #: a CUE with its tracks), never from bytes in memory, so patching stays
 #: cartridge-only. A Dreamcast disc is read from a CHD only: a downloaded
 #: cue/bin or GDI set cannot be checked yet, so it is refused, never filed.
-DISCS = {"psx", "dc", "segacd", "turbografx-16-slash-pc-engine-cd", "ps2"}
+DISCS = {"psx", "dc", "segacd", "turbografx-16-slash-pc-engine-cd", "ps2", "psp"}
 #: Library backends name some platforms their own way: RomM files Genesis
 #: games under `genesis` and TurboGrafx-CD games under `turbografx-cd`, and
 #: ROMarr reads a library row's platform as given.
@@ -322,6 +324,23 @@ def _ps2_hash(disc):
     return digest.hexdigest()
 
 
+def _psp_hash(disc):
+    """RetroAchievements' PSP hash: PSP_GAME/PARAM.SFO, then PSP_GAME/SYSDIR/EBOOT.BIN.
+
+    As rcheevos `rc_hash_psp`: both files' bytes, each up to 64 MiB, in that
+    order. A disc without either has no hash.
+    """
+    files = [disc.find(b"PSP_GAME\\PARAM.SFO"), disc.find(b"PSP_GAME\\SYSDIR\\EBOOT.BIN")]
+    if None in files:
+        return None
+    digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
+    for sector, size in files:
+        size = min(size, LIMIT)
+        for i in range((size + 2047) // 2048):
+            digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
+    return digest.hexdigest()
+
+
 def _boot_hash(disc):
     """RetroAchievements' PlayStation hash: the boot executable's name, then its bytes."""
     digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
@@ -529,7 +548,7 @@ def rom_hash(path, platform, root):
         if ALIASES.get(platform, platform) == "turbografx-16-slash-pc-engine-cd":
             with path.open("rb") as stream:
                 return _pce_cd_hash(chd_reader.ChdCd(stream))
-        hasher = _ps2_hash if platform == "ps2" else _boot_hash
+        hasher = {"ps2": _ps2_hash, "psp": _psp_hash}.get(platform, _boot_hash)
         if path.suffix.lower() == ".chd":
             with path.open("rb") as stream:
                 return hasher(_chd_disc(stream))
