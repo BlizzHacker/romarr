@@ -1,3 +1,6 @@
+1.32.7
+- Update ROMarr to 1.32.7.
+
 1.32.6
 - Update ROMarr to 1.32.6.
 

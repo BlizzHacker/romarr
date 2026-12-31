@@ -87,6 +87,14 @@
   </keywords>
 
   <releases>
+    <release version="1.32.7" date="2026-12-31">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.7</url>
+      <description>
+        <ul>
+          <li>See the release notes for details.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.32.6" date="2026-12-30">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.32.6</url>
       <description>
