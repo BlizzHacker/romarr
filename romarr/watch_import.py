@@ -57,8 +57,6 @@ _EXT_TO_PLATFORM: dict[str, str] = {
     ".wia": "wii",
     ".wua": "wiiu",
     ".wux": "wiiu",
-    ".cso": "psp",
-    ".xex": "xbox360",
     ".cdi": "dc",
     ".md": "genesis-slash-megadrive",
     ".gen": "genesis-slash-megadrive",
@@ -83,29 +81,72 @@ _EXT_TO_PLATFORM: dict[str, str] = {
     ".adf": "amiga",
 }
 
-# Explicit platform markers in file or parent folder names (for ambiguous .iso/.chd/.rvz/.zip/.7z).
-_TAG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?:\b|\[|\()(?:switch|nsp|xci|nsz)(?:\b|\]|\))", re.IGNORECASE), "switch"),
-    (re.compile(r"(?:\b|\[|\()(?:ps3|playstation\s*3)(?:\b|\]|\))", re.IGNORECASE), "ps3"),
-    (re.compile(r"(?:\b|\[|\()(?:ps2|playstation\s*2)(?:\b|\]|\))", re.IGNORECASE), "ps2"),
-    (re.compile(r"(?:\b|\[|\()(?:psx|ps1|psone|playstation\s*1?)(?:\b|\]|\))", re.IGNORECASE), "psx"),
-    (re.compile(r"(?:\b|\[|\()(?:psp|ul[ju]s-?\d+|ul[ju]m-?\d+|np[ehuj]h-?\d+)(?:\b|\]|\))", re.IGNORECASE), "psp"),
-    (re.compile(r"(?:\b|\[|\()(?:wii\s*u|wiiu)(?:\b|\]|\))", re.IGNORECASE), "wiiu"),
-    (re.compile(r"(?:\b|\[|\()(?:wii)(?:\b|\]|\))", re.IGNORECASE), "wii"),
-    (re.compile(r"(?:\b|\[|\()(?:gamecube|ngc|gcn)(?:\b|\]|\))", re.IGNORECASE), "ngc"),
-    (re.compile(r"(?:\b|\[|\()(?:dreamcast|dc)(?:\b|\]|\))", re.IGNORECASE), "dc"),
-    (re.compile(r"(?:\b|\[|\()(?:saturn)(?:\b|\]|\))", re.IGNORECASE), "saturn"),
-    (re.compile(r"(?:\b|\[|\()(?:sega\s*cd|segacd|mega\s*cd)(?:\b|\]|\))", re.IGNORECASE), "segacd"),
-    (re.compile(r"(?:\b|\[|\()(?:xbox\s*360|x360)(?:\b|\]|\))", re.IGNORECASE), "xbox360"),
-    (re.compile(r"(?:\b|\[|\()(?:3ds)(?:\b|\]|\))", re.IGNORECASE), "3ds"),
-    (re.compile(r"(?:\b|\[|\()(?:nds|nintendo\s*ds)(?:\b|\]|\))", re.IGNORECASE), "nds"),
-    (re.compile(r"(?:\b|\[|\()(?:n64)(?:\b|\]|\))", re.IGNORECASE), "n64"),
-    (re.compile(r"(?:\b|\[|\()(?:gba)(?:\b|\]|\))", re.IGNORECASE), "gba"),
-    (re.compile(r"(?:\b|\[|\()(?:snes|sfc)(?:\b|\]|\))", re.IGNORECASE), "snes"),
-    (re.compile(r"(?:\b|\[|\()(?:nes)(?:\b|\]|\))", re.IGNORECASE), "nes"),
-)
+# Exact bracketed tag or folder-name tokens -> platform slug (avoids title-word false positives).
+_BRACKET_TAG_RE = re.compile(r"[\[(]([^\]()]+)[\])]")
+_PSP_SERIAL_RE = re.compile(r"\b(?:ul[ju]s|ul[ju]m|np[ehuj]h)-?\d+\b", re.IGNORECASE)
+_TAG_MAP: dict[str, str] = {
+    "switch": "switch",
+    "nintendo switch": "switch",
+    "nsp": "switch",
+    "xci": "switch",
+    "nsz": "switch",
+    "ps3": "ps3",
+    "playstation 3": "ps3",
+    "ps2": "ps2",
+    "playstation 2": "ps2",
+    "psx": "psx",
+    "ps1": "psx",
+    "psone": "psx",
+    "playstation": "psx",
+    "playstation 1": "psx",
+    "psp": "psp",
+    "playstation portable": "psp",
+    "wiiu": "wiiu",
+    "wii u": "wiiu",
+    "wii": "wii",
+    "gamecube": "ngc",
+    "ngc": "ngc",
+    "gcn": "ngc",
+    "dreamcast": "dc",
+    "dc": "dc",
+    "saturn": "saturn",
+    "sega saturn": "saturn",
+    "segacd": "segacd",
+    "sega cd": "segacd",
+    "mega cd": "segacd",
+    "xbox 360": "xbox360",
+    "xbox360": "xbox360",
+    "x360": "xbox360",
+    "3ds": "3ds",
+    "nds": "nds",
+    "nintendo ds": "nds",
+    "n64": "n64",
+    "gba": "gba",
+    "snes": "snes",
+    "nes": "nes",
+}
 
-_AMBIGUOUS_SINGLE_EXTS = frozenset({".iso", ".chd", ".rvz", ".zip", ".7z", ".rar"})
+# Extensions shared across multiple platforms require explicit platform tag/folder evidence.
+_AMBIGUOUS_SINGLE_EXTS = frozenset({".iso", ".chd", ".rvz", ".cso", ".xex", ".zip", ".7z", ".rar"})
+
+
+def _normalize_tag(raw: str) -> str:
+    return " ".join(raw.strip().lower().replace("_", " ").split())
+
+
+def _platform_from_tags(filename: str, parent_hint: str) -> str | None:
+    if parent_hint:
+        norm_parent = _normalize_tag(parent_hint)
+        if norm_parent in _TAG_MAP:
+            return _TAG_MAP[norm_parent]
+    haystack = f"{filename} {parent_hint}"
+    for match in _BRACKET_TAG_RE.finditer(haystack):
+        token = _normalize_tag(match.group(1))
+        if token in _TAG_MAP:
+            return _TAG_MAP[token]
+    if _PSP_SERIAL_RE.search(haystack):
+        return "psp"
+    return None
 
 
 def detect_platform(path: Path, parent_hint: str = "") -> str | None:
@@ -117,11 +158,7 @@ def detect_platform(path: Path, parent_hint: str = "") -> str | None:
         return None
     slug = _EXT_TO_PLATFORM.get(ext)
     if not slug and ext in _AMBIGUOUS_SINGLE_EXTS:
-        haystack = f"{parent_hint} {path.name}"
-        for pattern, candidate in _TAG_PATTERNS:
-            if pattern.search(haystack):
-                slug = candidate
-                break
+        slug = _platform_from_tags(path.name, parent_hint)
     if not slug:
         return None
     resolved = resolve_platform(slug)
@@ -132,10 +169,7 @@ def _has_partial_sibling(path: Path) -> bool:
     """Return True if a top-level file has an active partial-download sidecar."""
     parent = path.parent
     name = path.name
-    for ext in _PARTIAL_EXTS:
-        if (parent / f"{name}{ext}").exists():
-            return True
-    return False
+    return any((parent / f"{name}{ext}").exists() for ext in _PARTIAL_EXTS)
 
 
 def _folder_is_busy_or_disc_set(folder: Path) -> bool:
@@ -170,6 +204,10 @@ def _is_excluded(path: Path, excluded_resolved: set[Path]) -> bool:
     return any(res == ex or ex in res.parents or res in ex.parents for ex in excluded_resolved)
 
 
+def _file_identity(st: os.stat_result) -> tuple[int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def _publish_no_clobber(src: Path, dst: Path, library_root: Path, *, move: bool) -> tuple[bool, str | None]:
     """Copy or move src -> dst atomically without ever overwriting an existing file.
 
@@ -179,16 +217,16 @@ def _publish_no_clobber(src: Path, dst: Path, library_root: Path, *, move: bool)
     try:
         if src.is_symlink():
             return False, None
-        src_size = src.stat().st_size
+        src_stat = src.stat()
+        src_size = src_stat.st_size
         if src_size <= 0:
             return False, None
+        src_id = _file_identity(src_stat)
         dst_parent = dst.parent
         dst_parent.mkdir(parents=True, exist_ok=True)
         resolved_root = library_root.resolve()
-        resolved_dst = (dst_parent.resolve() / dst.name)
-        if not resolved_dst.is_relative_to(resolved_root):
-            return False, None
-        if resolved_dst.exists():
+        resolved_dst = dst_parent.resolve() / dst.name
+        if not resolved_dst.is_relative_to(resolved_root) or resolved_dst.exists():
             return False, None
 
         tmp = resolved_dst.with_name(f".{resolved_dst.name}.romarr-tmp")
@@ -196,7 +234,6 @@ def _publish_no_clobber(src: Path, dst: Path, library_root: Path, *, move: bool)
         if tmp.stat().st_size != src_size:
             tmp.unlink(missing_ok=True)
             return False, None
-        # Atomic no-clobber link + remove temp file (never overwrites an existing target).
         try:
             os.link(tmp, resolved_dst)
         except FileExistsError:
@@ -208,16 +245,24 @@ def _publish_no_clobber(src: Path, dst: Path, library_root: Path, *, move: bool)
                 return False, None
             os.replace(tmp, resolved_dst)
         else:
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
     except OSError as exc:
         log.warning("Watch import failed for %s -> %s: %s", src, dst, exc)
         if tmp is not None:
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         return False, None
 
     if not move:
         return True, None
     try:
+        if _file_identity(src.stat()) != src_id:
+            return True, f"imported {dst.name} but source changed before removal"
         src.unlink()
         return True, None
     except OSError as exc:

@@ -7,16 +7,19 @@ from romarr.watch_import import detect_platform, import_watch_folder
 
 def test_detect_platform_from_extension_and_tags(tmp_path):
     assert detect_platform(tmp_path / "It Takes Two [010092A0172E4000][v0].nsp") == "switch"
-    assert detect_platform(tmp_path / "Secret Agent Clank.cso") == "psp"
     assert detect_platform(tmp_path / "Sonic.md") == "genesis-slash-megadrive"
     assert detect_platform(tmp_path / "README.md") is None
     assert detect_platform(tmp_path / "Bonk.pce") == "turbografx16--1"
-    # .rvz is ambiguous between GameCube and Wii -> requires explicit platform tag
+    # Shared extensions (.rvz, .cso, .xex) require explicit platform tags
     assert detect_platform(tmp_path / "Untagged.rvz") is None
     assert detect_platform(tmp_path / "Mario [GameCube].rvz") == "ngc"
     assert detect_platform(tmp_path / "Galaxy [Wii].rvz") == "wii"
+    assert detect_platform(tmp_path / "Game [PS2].cso") == "ps2"
+    assert detect_platform(tmp_path / "Secret Agent Clank [PSP].cso") == "psp"
+    # Title words like "Switch" must not override explicit bracketed platform tags
+    assert detect_platform(tmp_path / "Kill Switch (USA) (PS2).iso") == "ps2"
+    assert detect_platform(tmp_path / "Game.iso", parent_hint="PlayStation 2") == "ps2"
     assert detect_platform(tmp_path / "Mytran Wars.iso", parent_hint="[PSP] Mytran Wars [FULL]") == "psp"
-    assert detect_platform(tmp_path / "Game (PS2).iso") == "ps2"
     assert detect_platform(tmp_path / "readme.txt") is None
     assert detect_platform(tmp_path / "Game.nsp.!qB") is None
     assert detect_platform(tmp_path / "Game.gdi") is None
@@ -30,7 +33,7 @@ def test_import_watch_folder_moves_and_cleans_empty_subdir(tmp_path):
 
     src = watch / "It Takes Two [NSP]" / "It Takes Two [010092A0172E4000][v0].nsp"
     src.write_bytes(b"PFS0" + b"\x00" * 128)
-    psp = watch / "Secret Agent Clank.cso"
+    psp = watch / "Secret Agent Clank [PSP].cso"
     psp.write_bytes(b"CISO" + b"\x00" * 64)
 
     res = import_watch_folder(watch, lib, move=True, min_age_seconds=0)
