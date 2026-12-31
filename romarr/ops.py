@@ -136,6 +136,8 @@ class LogRing:
 
         class _RingHandler(_logging.Handler):
             def emit(self, record):
+                if getattr(record, "romarr_skip_live_log", False):
+                    return
                 try:
                     ring.add(record.levelname, record.name,
                              self.format(record))

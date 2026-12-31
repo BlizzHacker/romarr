@@ -1,4 +1,6 @@
 """Exercise the live Logs renderer with the real page and LogRing API contract."""
+
+import re
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -43,6 +45,11 @@ def _serve(page):
     return state
 
 
+def _pick_log_filter(page, label, value):
+    page.get_by_role("combobox", name=label, exact=True).click()
+    page.locator(f'.logs-filters .rp-selector.open .rp-opt[data-value="{value}"]').click()
+
+
 @pytest.mark.parametrize(
     "width,height,touch",
     [(1440, 900, False), (768, 1024, True), (1024, 768, True), (834, 1194, True), (390, 844, True), (320, 640, True)],
@@ -54,6 +61,9 @@ def test_logs_layout_and_source_filter(managed_chromium, width, height, touch):
     _serve(page)
     page.goto("http://romarr.test/#logs")
     pw.expect(page.locator("#lg-status")).to_have_text("Live")
+    pw.expect(page.get_by_role("heading", name="Live Log", exact=True)).to_be_visible()
+    pw.expect(page.locator("#lg-search")).to_have_css("padding-inline-start", "36px")
+    pw.expect(page.locator("#lg-status.pill .dot.up")).to_be_visible()
     table = page.get_by_role("table", name="Log messages")
     pw.expect(table.get_by_role("columnheader")).to_have_count(4)
     pw.expect(table.get_by_role("columnheader", name="Timestamp")).to_have_count(1)
@@ -79,7 +89,7 @@ def test_logs_layout_and_source_filter(managed_chromium, width, height, touch):
     assert sizes["sourceFont"] == ("12px" if touch else "9px"), sizes
     assert abs(sizes["pause"] - sizes["copy"]) < 1, sizes
     assert sizes["table"] >= 180, sizes
-    page.select_option("#lg-source", "Download Clients")
+    _pick_log_filter(page, "Source", "Download Clients")
     pw.expect(page.locator(".logs-row")).to_have_count(2)
     pw.expect(page.locator("#lg-count")).to_be_hidden()
     page.fill("#lg-search", "romarr.clients")
@@ -115,11 +125,24 @@ def test_logs_preferences_pause_resume_and_navigation(managed_chromium):
     pw.expect(page.locator("#lg-status")).to_have_text("Live")
     page.locator("#lg-follow").uncheck()
     page.locator("#lg-utc").check()
-    page.select_option("#lg-source", "Download Clients")
-    page.select_option("#lg-level", "ERROR")
+    _pick_log_filter(page, "Source", "Download Clients")
+    level_picker = page.get_by_role("combobox", name="Log Level", exact=True)
+    level_picker.fill("unmatched level")
+    pw.expect(page.get_by_text("Nothing matches. Try fewer words or clear a filter.", exact=True)).to_be_visible()
+    level_picker.fill("Errors")
+    level_picker.press("ArrowDown")
+    pw.expect(level_picker).to_have_attribute("aria-expanded", "true")
+    option = page.get_by_role("option", name="Errors only")
+    pw.expect(level_picker).to_have_attribute("aria-activedescendant", option.get_attribute("id"))
+    level_picker.press("Enter")
+    pw.expect(level_picker).to_have_attribute("aria-expanded", "false")
+    pw.expect(level_picker).to_have_value("Errors only")
     pw.expect(page.locator(".logs-row")).to_have_count(1)
     page.locator("#lg-pause").click()
     pw.expect(page.locator("#lg-status")).to_have_text("Paused")
+    pw.expect(page.locator("#lg-status .dot.up")).to_have_count(0)
+    pw.expect(page.get_by_role("button", name="Resume Live", exact=True)).to_be_visible()
+    pw.expect(page.locator("#lg-status-note")).to_have_text(re.compile(r"^Paused at \d{2}:\d{2}:\d{2} UTC$"))
     before = len(state["requests"])
     state["ring"].add("ERROR", "romarr.clients", "New error")
     page.clock.run_for(6400)
@@ -141,7 +164,30 @@ def test_logs_preferences_pause_resume_and_navigation(managed_chromium):
     pw.expect(page.locator("#lg-utc")).to_be_checked()
     pw.expect(page.locator("#lg-follow")).not_to_be_checked()
     pw.expect(page.locator("#lg-search")).to_have_value("")
-    pw.expect(page.locator("#lg-pause")).to_have_text("Pause")
+    pw.expect(page.locator("#lg-pause")).to_have_text("Pause Live")
+    page.get_by_role("button", name="Reset Filters", exact=True).click()
+    pw.expect(page.get_by_role("combobox", name="Log Level", exact=True)).to_have_value("Info and up")
+    pw.expect(page.get_by_role("combobox", name="Source", exact=True)).to_have_value("All Sources")
+    page.close()
+
+
+def test_open_source_picker_refreshes_after_polling(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page)
+    page.clock.install()
+    page.goto("http://romarr.test/#logs")
+    pw.expect(page.locator("#lg-status")).to_have_text("Live")
+    picker = page.get_by_role("combobox", name="Source", exact=True)
+    picker.fill("Health")
+    pw.expect(page.get_by_role("option", name="Health")).to_have_count(0)
+    state["ring"].add("INFO", "romarr.health", "Health check completed")
+    page.clock.run_for(2200)
+    pw.expect(picker).to_have_value("Health")
+    pw.expect(page.get_by_role("option", name="Health")).to_be_visible()
+    picker.press("Enter")
+    pw.expect(page.locator("#lg-source")).to_have_value("Health")
+    pw.expect(page.locator(".logs-row")).to_have_count(1)
     page.close()
 
 
@@ -156,7 +202,8 @@ def test_logs_reconnect_and_restart(managed_chromium):
     state["status"] = 503
     page.clock.run_for(2200)
     pw.expect(page.locator("#lg-status")).to_have_text("Reconnecting")
-    pw.expect(page.locator("#lg-status-note")).to_contain_text("Last refreshed")
+    pw.expect(page.locator("#lg-status.pill .dot.warn")).to_be_visible()
+    pw.expect(page.locator("#lg-status-note")).to_have_text(re.compile(r"^Last refreshed \d{2}:\d{2}:\d{2}$"))
     pw.expect(page.locator(".logs-row")).to_have_count(4)
     state["status"] = 200
     state["ring"] = LogRing()
@@ -187,7 +234,7 @@ def test_logs_copy_preserves_raw_source_and_message(managed_chromium):
     pw.expect(page.locator("#lg-status")).to_have_text("Live")
     pw.expect(page.locator(".logs-row", has_text="Failure <script>literal</script>")).to_have_count(1)
     assert page.locator("#lg-rows script").count() == 0
-    page.select_option("#lg-source", "Download Clients")
+    _pick_log_filter(page, "Source", "Download Clients")
     page.locator("#lg-copy").click()
     fallback = page.locator("#lg-feedback textarea")
     pw.expect(fallback).to_be_visible()

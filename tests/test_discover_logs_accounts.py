@@ -86,6 +86,45 @@ def test_the_handler_feeds_the_ring_without_touching_global_config():
     logger.handlers.clear()
 
 
+def test_log_tail_success_stays_in_access_log_and_out_of_live_ring(caplog):
+    import logging
+
+    from romarr.app import make_handler
+
+    ring = LogRing()
+    handler_class = make_handler(None)
+    handler = handler_class.__new__(handler_class)
+    handler.client_address = ("127.0.0.1", 12345)
+    handler.command = "GET"
+    logger = logging.getLogger("romarr.app")
+    ring_handler = ring.handler()
+    logger.addHandler(ring_handler)
+    try:
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            handler.path = "/api/v1/log/tail?since=10"
+            handler.requestline = f"GET {handler.path} HTTP/1.1"
+            handler.log_request(200)
+            handler.log_request(401)
+            handler.path = "http://localhost/api/v1/log/tail?since=11"
+            handler.requestline = f"GET {handler.path} HTTP/1.1"
+            handler.log_request(200)
+            handler.path = "/api/v1/downloads/monitor"
+            handler.requestline = f"GET {handler.path} HTTP/1.1"
+            handler.log_request(200)
+    finally:
+        logger.removeHandler(ring_handler)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any('/api/v1/log/tail?since=10 HTTP/1.1" 200' in message
+               for message in messages)
+    assert any('http://localhost/api/v1/log/tail?since=11 HTTP/1.1" 200' in message
+               for message in messages)
+    live_messages = [record["message"] for record in ring.tail()["items"]]
+    assert len(live_messages) == 2
+    assert '/api/v1/log/tail?since=10 HTTP/1.1" 401' in live_messages[0]
+    assert '/api/v1/downloads/monitor HTTP/1.1" 200' in live_messages[1]
+
+
 # -- account sources ---------------------------------------------------------
 
 class FakeResponse:

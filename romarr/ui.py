@@ -447,7 +447,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent-line);
   cursor:pointer;transition:border-color var(--t),box-shadow var(--t)}
 .rp-selector input.rp-input:focus{border-color:var(--accent-line);box-shadow:var(--ring);cursor:text}
 .rp-selector input.rp-input::placeholder{color:var(--dim);opacity:1}
-.rp-selector .rp-search-icon{position:absolute;left:11px;top:50%;width:16px;height:16px;
+:is(.rp-selector,.logs-search-input) .rp-search-icon{position:absolute;left:11px;top:50%;width:16px;height:16px;
   transform:translateY(-50%);color:var(--dim);pointer-events:none}
 .rp-selector .rp-arrow-icon{position:absolute;right:11px;top:50%;width:14px;height:14px;
   transform:translateY(-50%);color:var(--dim);pointer-events:none;transition:transform .15s ease}
@@ -620,22 +620,21 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 #page .logs-heading p.help{margin:6px 0 0;font-size:12px;line-height:1.45}
 .logs-heading p.help{margin:0;max-width:none}
 .logs-state{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex:none;font-size:12px;color:var(--fg-2);text-align:right}
-#lg-status{font-weight:650;white-space:nowrap}
-#lg-status::before{content:'●';margin-right:6px;color:var(--dim)}
-#lg-status[data-state=live]::before{color:var(--ok)}
-#lg-status[data-state=paused]::before{color:var(--warn)}
-#lg-status[data-state=reconnecting]::before,#lg-status[data-state=unauthorized]::before,#lg-status[data-state=forbidden]::before{color:var(--bad)}
 #lg-status-note{font-size:11px;overflow-wrap:anywhere;max-width:160px}
 .logs-filters{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:14px;align-items:end}
 .logs-filters>label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px;font-weight:600;color:var(--fg-2);margin:0}
 .logs-filters input,.logs-filters select{width:100%;min-width:0;margin:0}
+.logs-filters .rp-selector{font-weight:400}
+.logs-filters .rp-selector input.rp-input{padding-inline-start:12px}
+.logs-search-input{position:relative}
+.logs-filters .logs-search-input input{padding-inline-start:36px}
+.logs-filters .rp-opt{display:block;overflow-wrap:anywhere}
 .logs-toolbar,.logs-reset,.logs-controls,.logs-actions{display:flex;align-items:center;gap:10px}
 .logs-toolbar{justify-content:space-between;flex-wrap:wrap;margin-top:12px}
 .logs-reset,.logs-controls{min-width:0;flex-wrap:wrap}
 .logs-controls{margin-left:auto;justify-content:flex-end}
 .logs-actions{flex:none;gap:8px}
 .logs-controls .check{margin:0;white-space:nowrap;min-height:38px}
-#lg-pause{width:94px;min-width:94px;max-width:94px;text-align:center;padding-inline:6px}
 .logs-search-label{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
 #lg-count{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-weight:400}
 .logs-feedback{margin-top:8px}
@@ -697,7 +696,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   .logs-toolbar,.logs-controls{gap:8px}
   .logs-controls .check{min-height:44px}
 }
-@media(max-width:540px){.logs-controls{width:100%;justify-content:flex-start}.logs-actions{margin-left:auto}.logs-state{max-width:115px}#lg-status-note{white-space:normal}}
+@media(max-width:540px){.logs-controls{width:100%;justify-content:flex-start}.logs-actions{margin-left:auto}.logs-state{max-width:115px}#lg-status{white-space:normal}#lg-status-note{white-space:normal}}
 @media(max-width:360px){.logs-controls{flex-wrap:wrap}.logs-actions{margin-left:auto}}
 
 /* On short screens, scroll past the filters to place the full log viewport
@@ -847,23 +846,24 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   #lb-out th{font-size:10px;text-transform:none;letter-spacing:0}
   #lb-out td{font-size:12px}
 }
-#stats-advanced-card .rp-selector input.rp-input{padding-inline-end:36px;background:var(--surface);box-shadow:var(--edge)}
+:is(#stats-advanced-card,.logs-filters) .rp-selector input.rp-input{padding-inline-end:36px;box-shadow:var(--edge)}
+#stats-advanced-card .rp-selector input.rp-input{background:var(--surface)}
 #stats-advanced-card .rp-selector input.rp-input:hover:not(:disabled){background:var(--surface-2);border-color:var(--accent-line)}
-#stats-advanced-card .rp-selector input.rp-input:focus{box-shadow:var(--ring)}
-#stats-advanced-card .rp-selector .rp-arrow-icon{display:none}
-#stats-advanced-card .rp-selector::after{
+:is(#stats-advanced-card,.logs-filters) .rp-selector input.rp-input:focus{box-shadow:var(--ring)}
+:is(#stats-advanced-card,.logs-filters) .rp-selector .rp-arrow-icon{display:none}
+:is(#stats-advanced-card,.logs-filters) .rp-selector::after{
   content:'▾';position:absolute;inset-inline-end:16px;top:50%;transform:translateY(-50%);
   color:var(--fg);pointer-events:none;font-size:13px;line-height:1.35
 }
-#stats-advanced-card .rp-selector.open::after{transform:translateY(-50%) rotate(180deg)}
+:is(#stats-advanced-card,.logs-filters) .rp-selector.open::after{transform:translateY(-50%) rotate(180deg)}
 #page .stats-action-row .update-channel-trigger{font-weight:400}
 #page .stats-action-row .update-channel-trigger[data-placeholder=true]{color:var(--dim)}
 #page .stats-action-row .update-channel-trigger[aria-expanded=true]::after{transform:rotate(180deg)}
-#stats-advanced-card .rp-selector.open .rp-dropdown{display:grid;gap:2px;padding:4px;min-width:0;
+:is(#stats-advanced-card,.logs-filters) .rp-selector.open .rp-dropdown{display:grid;gap:2px;padding:4px;min-width:0;
   max-height:min(18rem,50vh);background:var(--surface-2);box-shadow:none}
-#stats-advanced-card .rp-opt{padding:8px 12px;border-radius:var(--r-sm);font:inherit}
-#stats-advanced-card .rp-opt:is(:hover,.focused):not(.disabled){background:var(--surface)}
-#stats-advanced-card .rp-opt.selected{font-weight:700;color:var(--fg)}
+:is(#stats-advanced-card,.logs-filters) .rp-opt{padding:8px 12px;border-radius:var(--r-sm);font:inherit}
+:is(#stats-advanced-card,.logs-filters) .rp-opt:is(:hover,.focused):not(.disabled){background:var(--surface)}
+:is(#stats-advanced-card,.logs-filters) .rp-opt.selected{font-weight:700;color:var(--fg)}
 .stats-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px}
 .stats-head h2,.stats-update-state{margin:0}
 .stats-controls{flex-wrap:wrap;gap:8px}
@@ -1248,8 +1248,11 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .status-action-group+.status-action-group{margin-top:12px}
 .status-action-group h4{margin:0 0 4px}
 .status-action-group>.row select{width:auto}
-.status-export-select:focus{border-color:var(--line);box-shadow:var(--edge)}
-.status-export-select:focus-visible{outline:1px solid var(--accent-line);outline-offset:2px}
+#page .logs-filters input:is([type=search],.rp-input):hover:not(:disabled){border-color:var(--line)}
+.status-export-select:focus,
+#page .logs-filters input:is([type=search],.rp-input):focus{border-color:var(--line);box-shadow:var(--edge)}
+.status-export-select:focus-visible,
+#page .logs-filters input:is([type=search],.rp-input):focus-visible{outline:1px solid var(--accent-line);outline-offset:2px}
 .btn.ghost.status-export-select[data-selection-complete]{background:var(--surface);border-color:var(--line);box-shadow:var(--edge);outline-color:var(--line)}
 .status-webhook-form{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;margin:0 0 10px}
 .status-webhook-form>div:first-child{flex:0 1 27rem;min-width:0;width:100%}
@@ -2342,15 +2345,22 @@ let PLATFORMS=[], SETTINGS={};
 const platformsAZ=()=>[...PLATFORMS].sort((a,b)=>
   a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
 
-function enhancePlatformSelect(sel,placeholderText){
+const SEARCH_ICON='<svg class="rp-search-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>';
+
+let platformPickerCount=0;
+function enhancePlatformSelect(sel,placeholderText,{noMatchText='No platforms match',showSearchIcon=true}={}){
   if(!sel||sel._rpSelector) return;
   const wrap=document.createElement('div');
   wrap.className='rp-selector';
-  const searchSvg='<svg class="rp-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>';
   const arrowSvg='<svg class="rp-arrow-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
   const input=document.createElement('input');
   input.type='text';
   input.className='rp-input';
+  const listId='platform-picker-options-'+(++platformPickerCount);
+  input.setAttribute('role','combobox');
+  input.setAttribute('aria-autocomplete','list');
+  input.setAttribute('aria-expanded','false');
+  input.setAttribute('aria-controls',listId);
   const label=sel.getAttribute('aria-label');
   if(label)input.setAttribute('aria-label',label);
   input.autocomplete='off';
@@ -2358,15 +2368,17 @@ function enhancePlatformSelect(sel,placeholderText){
   if(placeholderText) input.placeholder=placeholderText;
   const drop=document.createElement('div');
   drop.className='rp-dropdown';
-  drop.tabIndex=-1;
-  wrap.innerHTML=searchSvg+arrowSvg;
+  drop.id=listId;
+  drop.setAttribute('role','listbox');
+  if(label)drop.setAttribute('aria-label',label);
+  wrap.innerHTML=(showSearchIcon?SEARCH_ICON:'')+arrowSvg;
   wrap.insertBefore(input,wrap.querySelector('.rp-arrow-icon'));
   wrap.appendChild(drop);
   sel.style.display='none';
   sel.parentNode.insertBefore(wrap,sel.nextSibling);
   sel._rpSelector=wrap;
 
-  let isOpen=false, highlightedIndex=-1, visibleOptions=[];
+  let isOpen=false, highlightedIndex=-1, visibleOptions=[], filterQuery='';
 
   function getSelectedOption(){
     return sel.options[sel.selectedIndex]||sel.options[0]||null;
@@ -2384,7 +2396,9 @@ function enhancePlatformSelect(sel,placeholderText){
     }
     input.disabled=!!sel.disabled;
   }
-  function render(query=''){
+  function render(query='',activeValue){
+    filterQuery=query;
+    input.removeAttribute('aria-activedescendant');
     drop.innerHTML='';
     highlightedIndex=-1;
     visibleOptions=[];
@@ -2402,13 +2416,18 @@ function enhancePlatformSelect(sel,placeholderText){
     if(!matchesSpecial.length&&!matchesRegular.length){
       const noMatch=document.createElement('div');
       noMatch.className='rp-no-match';
-      noMatch.textContent='No platforms match';
+      noMatch.setAttribute('role','status');
+      noMatch.textContent=t(noMatchText);
       drop.appendChild(noMatch);
       return;
     }
     function addOpt(o){
       const div=document.createElement('div');
       div.className='rp-opt'+(o.selected?' selected':'')+(o.disabled?' disabled':'');
+      div.id=listId+'-'+o.index;
+      div.setAttribute('role','option');
+      div.setAttribute('aria-selected',String(o.selected));
+      if(o.disabled)div.setAttribute('aria-disabled','true');
       div.textContent=o.text;
       div.dataset.value=o.value;
       if(!o.disabled){
@@ -2421,9 +2440,12 @@ function enhancePlatformSelect(sel,placeholderText){
     if(matchesSpecial.length&&matchesRegular.length){
       const divider=document.createElement('div');
       divider.className='rp-divider';
+      divider.setAttribute('role','presentation');
       drop.appendChild(divider);
     }
     matchesRegular.forEach(addOpt);
+    highlightedIndex=visibleOptions.findIndex(item=>item.opt.value===activeValue);
+    if(highlightedIndex>=0)updateHighlight(false);
   }
   function selectVal(val){
     if(sel.value!==val){
@@ -2435,6 +2457,7 @@ function enhancePlatformSelect(sel,placeholderText){
   }
   function startOpen(){
     isOpen=true;
+    input.setAttribute('aria-expanded','true');
     wrap.classList.add('open');
     document.addEventListener('pointerdown',dismissOutside);
     window.addEventListener('hashchange',close,{once:true});
@@ -2448,6 +2471,8 @@ function enhancePlatformSelect(sel,placeholderText){
   function close(){
     if(!isOpen) return;
     isOpen=false;
+    input.setAttribute('aria-expanded','false');
+    input.removeAttribute('aria-activedescendant');
     wrap.classList.remove('open');
     document.removeEventListener('pointerdown',dismissOutside);
     window.removeEventListener('hashchange',close);
@@ -2469,7 +2494,7 @@ function enhancePlatformSelect(sel,placeholderText){
       e.preventDefault();
       if(!isOpen){ open(); return; }
       if(!visibleOptions.length) return;
-      highlightedIndex=(highlightedIndex-1+visibleOptions.length)%visibleOptions.length;
+      highlightedIndex=highlightedIndex<0?visibleOptions.length-1:(highlightedIndex-1+visibleOptions.length)%visibleOptions.length;
       updateHighlight();
     }else if(e.key==='Enter'){
       e.preventDefault();
@@ -2481,12 +2506,14 @@ function enhancePlatformSelect(sel,placeholderText){
       close();
     }
   };
-  function updateHighlight(){
-    visibleOptions.forEach((item,idx)=>{
-      item.el.classList.toggle('focused',idx===highlightedIndex);
-      if(idx===highlightedIndex) item.el.scrollIntoView({block:'nearest'});
-    });
+  function updateHighlight(scroll=true){
+    visibleOptions.forEach((item,idx)=>item.el.classList.toggle('focused',idx===highlightedIndex));
+    const active=visibleOptions[highlightedIndex]?.el;
+    if(!active)return;
+    input.setAttribute('aria-activedescendant',active.id);
+    if(scroll)active.scrollIntoView({block:'nearest'});
   }
+  input.onblur=close;
   const dismissOutside=e=>{if(!wrap.contains(e.target))close();};
   sel.addEventListener('change',updateInputDisplay);
   if(typeof window !== 'undefined' && window.MutationObserver){
@@ -2495,6 +2522,10 @@ function enhancePlatformSelect(sel,placeholderText){
     }).observe(sel,{attributes:true,attributeFilter:['disabled']});
   }
   updateInputDisplay();
+  return (optionsChanged=false)=>{
+    if(isOpen&&optionsChanged)render(filterQuery,visibleOptions[highlightedIndex]?.opt.value);
+    else{close();updateInputDisplay();}
+  };
 }
 
 function toast(msg){
@@ -20263,20 +20294,20 @@ RENDER.logs=async()=>{
     return node;
   };
   $('#page').innerHTML=`<div class="card logs-card">
-    <div class="logs-heading"><div><h2>Live log</h2>
+    <div class="logs-heading"><div><h2>Live Log</h2>
       <p class="help">View live application events, warnings, and errors. Download and import history is available under Activity → History.</p></div>
-      <div class="logs-state" role="status"><span id="lg-status" data-state="loading">Loading</span><span id="lg-status-note" hidden></span></div>
+      <div class="logs-state" role="status"><span class="pill" id="lg-status" data-state="loading"><span class="dot" aria-hidden="true"></span><span>Loading</span></span><span id="lg-status-note" hidden></span></div>
     </div>
     <div class="logs-filters">
-      <label><span class="logs-search-label"><span data-i18n>Search</span><span id="lg-count" hidden></span></span><input id="lg-search" aria-label="Search" type="search" placeholder="Search messages or sources…" autocomplete="off"></label>
-      <label>Log Level<select id="lg-level"><option value="">Everything</option><option value="INFO" selected>Info and up</option><option value="WARNING">Warnings and up</option><option value="ERROR">Errors only</option></select></label>
-      <label>Source<select id="lg-source"><option value="">All Sources</option></select></label>
+      <label><span class="logs-search-label"><span data-i18n>Search</span><span id="lg-count" hidden></span></span><span class="logs-search-input">${SEARCH_ICON}<input id="lg-search" aria-label="Search" type="search" placeholder="Search messages or sources…" autocomplete="off"></span></label>
+      <label>Log Level<select id="lg-level" aria-label="Log Level"><option value="">Everything</option><option value="INFO" selected>Info and up</option><option value="WARNING">Warnings and up</option><option value="ERROR">Errors only</option></select></label>
+      <label>Source<select id="lg-source" aria-label="Source"><option value="">All Sources</option></select></label>
     </div>
     <div class="logs-toolbar">
       <div class="logs-reset"><button type="button" class="btn ghost" id="lg-reset">Reset Filters</button></div>
       <div class="logs-controls"><label class="check"><input type="checkbox" id="lg-follow" checked>Follow</label>
         <label class="check"><input type="checkbox" id="lg-utc">UTC</label>
-        <div class="logs-actions"><button type="button" class="btn ghost" id="lg-pause" aria-pressed="false">Pause</button><button type="button" class="btn ghost" id="lg-copy">Copy Logs</button></div>
+        <div class="logs-actions"><button type="button" class="btn ghost" id="lg-pause" aria-pressed="false">${esc((I18N.language||'en')==='en'?'Pause Live':t('Pause'))}</button><button type="button" class="btn ghost" id="lg-copy">Copy Logs</button></div>
       </div>
     </div>
     <div id="lg-feedback" class="logs-feedback" role="status" hidden></div>
@@ -20298,6 +20329,9 @@ RENDER.logs=async()=>{
     if(typeof prefs.utc==='boolean')utc.checked=prefs.utc;
     if(typeof prefs.newestFirst==='boolean')newestFirst=prefs.newestFirst;
   }catch{}
+  applyI18n(card);
+  const syncLevelPicker=enhancePlatformSelect(level,undefined,{noMatchText:'Nothing matches. Try fewer words or clear a filter.',showSearchIcon:false});
+  const syncSourcePicker=enhancePlatformSelect(source,undefined,{noMatchText:'No sources match.',showSearchIcon:false});
   const save=()=>{try{localStorage.setItem(LOG_PREFS,JSON.stringify({level:level.value,
     source:source.value,follow:follow.checked,utc:utc.checked,newestFirst}));}catch{}};
   const sourceOptions=()=>{
@@ -20314,6 +20348,7 @@ RENDER.logs=async()=>{
       return opt;
     }));
     source.value=selected;
+    syncSourcePicker(true);
   };
   const selected=()=>{
     const query=search.value.trim().toLocaleLowerCase(),floor=LOG_LEVELS[level.value]||10;
@@ -20341,10 +20376,15 @@ RENDER.logs=async()=>{
     const label=paused?'Paused':next==='live'?'Live':next==='loading'?'Loading':
       next==='unauthorized'?'Sign in required':next==='forbidden'?'Access denied':'Reconnecting';
     const status=$('#lg-status'),note=$('#lg-status-note');
-    status.textContent=t(label);status.dataset.state=paused?'paused':next;
-    note.hidden=!(paused||next==='reconnecting')||!(paused?pausedAt:lastSuccess);
-    note.textContent=note.hidden?'':t(paused?'Paused at':'Last refreshed')+' '+fmtDateTime(new Date(paused?pausedAt:lastSuccess).toISOString(),true,utc.checked);
-    pause.textContent=t(paused?'Resume':'Pause');pause.setAttribute('aria-pressed',String(paused));
+    status.dataset.state=paused?'paused':next;
+    const dot=paused||next==='loading'?'':next==='live'?' up':next==='reconnecting'?' warn':' down';
+    status.firstElementChild.className='dot'+dot;
+    status.lastElementChild.textContent=t(label);
+    const statusTime=paused?pausedAt:lastSuccess;
+    note.hidden=!(paused||next==='reconnecting')||!statusTime;
+    note.textContent=note.hidden?'':t(paused?'Paused at':'Last refreshed')+' '+fmtDateTime(new Date(statusTime).toISOString(),true,utc.checked).slice(11);
+    pause.textContent=(I18N.language||'en')==='en'?(paused?'Resume Live':'Pause Live'):t(paused?'Resume':'Pause');
+    pause.setAttribute('aria-pressed',String(paused));
   };
   const trapped=new Map();
   const measure=()=>{
@@ -20553,7 +20593,8 @@ RENDER.logs=async()=>{
     if(!paused){setStatus('loading');pull();}
     render({resetScroll:true});
   };
-  sourceOptions();updateSortHeader();setStatus('loading');render();
+  sourceOptions();
+  updateSortHeader();setStatus('loading');render();
   $('#lg-sort').onclick=()=>{
     newestFirst=!newestFirst;readingBack=false;expanded=null;
     save();updateSortHeader();render({resetScroll:true});
@@ -20573,7 +20614,8 @@ RENDER.logs=async()=>{
     setStatus(state);if(!paused)pull();
   };
   $('#lg-reset').onclick=()=>{
-    const changed=level.value!=='INFO';search.value='';sourcePreference='';source.value='';level.value='INFO';save();
+    const changed=level.value!=='INFO';search.value='';sourcePreference='';source.value='';level.value='INFO';
+    syncLevelPicker();syncSourcePicker();save();
     if(changed)changeLevel();else render({resetScroll:true});
   };
   const copyButton=$('#lg-copy');
