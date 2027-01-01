@@ -192,3 +192,57 @@ def test_a_folder_holding_a_subfolder_a_link_or_a_new_file_is_kept(tmp_path):
     done = sets.retire_folder(old, [root], keep=[old / "Game (Disc 2).chd"])
     assert not done.ok and "just filed" in done.detail
     assert len(list(old.iterdir())) == 3, "nothing was deleted"
+
+
+# ------------------------------------------------------- swapped folders --
+
+PINNED_ONLY = pytest.mark.skipif(not sets.PINNED, reason="folders are pinned by descriptor on POSIX only")
+
+
+@PINNED_ONLY
+def test_a_platform_folder_swapped_for_a_link_while_retiring_deletes_nothing_outside(tmp_path, monkeypatch):
+    """Someone who can write the library renames `psx` and links it elsewhere after the checks."""
+    root = tmp_path / "roms"
+    old = root / "psx" / "Game"
+    owned_set(old, "Game", 2)
+    outside = tmp_path / "outside" / "Game"
+    owned_set(outside, "Game", 2)
+    checked = sets.folder_target
+
+    def swap_after_the_check(current, roots):
+        target = checked(current, roots)
+        (root / "psx").rename(root / "psx-moved")
+        (root / "psx").symlink_to(tmp_path / "outside", target_is_directory=True)
+        return target
+
+    monkeypatch.setattr(sets, "folder_target", swap_after_the_check)
+    done = sets.retire_folder(old, [root])
+    assert not done.ok, done
+    assert len(list(outside.iterdir())) == 3, "the linked folder's files are kept"
+    assert len(list((root / "psx-moved" / "Game").iterdir())) == 3
+
+
+@PINNED_ONLY
+def test_a_staging_folder_swapped_for_a_link_while_filing_writes_nothing_outside(tmp_path):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o750)
+    held = _held(tmp_path, "Game", 2)
+    seen = []
+
+    def check_then_swap(path):
+        seen.append(path)
+        if len(seen) == len(held):  # the last disc is checked; the playlist comes next
+            staging = path.parent
+            staging.rename(tmp_path / "moved-staging")
+            staging.symlink_to(outside, target_is_directory=True)
+            return _hash(tmp_path / "moved-staging" / path.name)
+        return _hash(path)
+
+    with pytest.raises(ValueError, match="changed while the set was filed"):
+        sets.file_set(held, parent, "Game", check_then_swap)
+    assert list(outside.iterdir()) == [], "no playlist or disc was written through the link"
+    assert not (parent / "Game").exists()
+    assert outside.stat().st_mode & 0o777 == 0o750, "its mode was not changed through the link"

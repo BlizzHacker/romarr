@@ -169,6 +169,32 @@ def folder_target(current: str, roots: Iterable[Path]) -> Path:
     return target
 
 
+#: Whether folders can be opened one component at a time without following links
+#: (POSIX). Elsewhere, such as Windows, paths are used as they are; see SECURITY.md.
+PINNED = (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+          and os.supports_dir_fd >= {os.open, os.stat, os.unlink, os.rmdir, os.rename}
+          and os.listdir in os.supports_fd)
+_DIRECTORY = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _pin(folder: Path, root: Path) -> list[int]:
+    """Open `root`, then each folder down to `folder`, never following a link: their descriptors.
+
+    A folder swapped for a symlink anywhere below `root` fails to open
+    (ELOOP or ENOTDIR), so nothing is read or deleted through it. The caller
+    closes them.
+    """
+    fds = [os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))]
+    try:
+        for part in folder.relative_to(root).parts:
+            fds.append(os.open(part, _DIRECTORY, dir_fd=fds[-1]))
+    except BaseException:
+        for fd in fds:
+            os.close(fd)
+        raise
+    return fds
+
+
 def playlist_text(names: Sequence[str]) -> str:
     """An `.m3u` listing the discs beside it, one per line, as the library's playlists are."""
     return "".join(f"{name}\n" for name in names)
@@ -185,35 +211,72 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
     library sees the whole set at once or nothing. Raises FileExistsError
     when the folder already exists, ValueError when a disc fails its check;
     the staging folder is removed either way, and `held` is left as it was.
+
+    Where folders can be pinned (`PINNED`), the discs and the playlist are
+    written through the staging folder's own descriptor, and the folder is
+    renamed only while it is still the one ROMarr made, so a staging folder
+    swapped for a link writes nothing elsewhere.
     """
     name = folder_name(title)
     target = Path(parent) / name
     if target.exists() or target.is_symlink():
         raise FileExistsError(f"{target} already exists")
     staging = Path(tempfile.mkdtemp(prefix=".romarr-import-", dir=parent))
+    fds: list[int] = []
     try:
+        if PINNED:
+            fds = [os.open(parent, _DIRECTORY)]
+            fds.append(os.open(staging.name, _DIRECTORY, dir_fd=fds[0]))
         names = []
         for source, expected in held:
             source = Path(source)
-            dest = staging / source.name
-            if dest.exists():
+            if source.name in names:
                 raise ValueError(f"two discs are both named {source.name}")
-            shutil.copyfile(source, dest)
-            found = check(dest)
+            _write(staging, source.name, fds, source=source)
+            found = check(staging / source.name)
             if found != expected:
                 raise ValueError(f"{source.name} has RetroAchievements hash {found}, "
                                  f"not {expected}, where it was copied; nothing was filed")
-            names.append(dest.name)
-        (staging / f"{name}{PLAYLIST}").write_text(playlist_text(names), encoding="utf-8")
+            names.append(source.name)
+        _write(staging, f"{name}{PLAYLIST}", fds, text=playlist_text(names))
         # A private staging folder is made 0700; the filed one is like its neighbours.
-        os.chmod(staging, stat.S_IMODE(os.stat(parent).st_mode))
+        mode = stat.S_IMODE(os.stat(parent).st_mode)
+        if fds:
+            os.fchmod(fds[1], mode)
+        else:
+            os.chmod(staging, mode)
         if target.exists() or target.is_symlink():
             raise FileExistsError(f"{target} already exists")
-        os.rename(staging, target)
+        if fds:
+            ours = os.fstat(fds[1])
+            found = os.stat(staging.name, dir_fd=fds[0], follow_symlinks=False)
+            if (found.st_dev, found.st_ino) != (ours.st_dev, ours.st_ino):
+                raise ValueError(f"{staging.name} changed while the set was filed; nothing was filed")
+            os.rename(staging.name, name, src_dir_fd=fds[0], dst_dir_fd=fds[0])
+        else:
+            os.rename(staging, target)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    finally:
+        for fd in fds:
+            os.close(fd)
     return target
+
+
+def _write(folder: Path, name: str, fds: list[int], *, source: Path | None = None, text: str = "") -> None:
+    """Create `folder/name` afresh with a copy of `source`, or with `text`: through `fds[1]` when pinned."""
+    if fds:
+        out = os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                                dir_fd=fds[1]), "wb")
+    else:
+        out = open(folder / name, "xb")
+    with out:
+        if source is None:
+            out.write(text.encode("utf-8"))
+        else:
+            with open(source, "rb") as data:
+                shutil.copyfileobj(data, out, 1 << 20)
 
 
 def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()) -> Retired:
@@ -223,8 +286,11 @@ def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()
     files (a subfolder or a symlink keeps it all), and hold none of `keep`,
     the files just filed. Every other file goes with it: its discs, its
     playlist, and anything another frontend left there, such as OnionOS's
-    `.m3u.onion.bak`. Each file is removed through the folder opened without
-    following symlinks, so a folder swapped for a link deletes nothing.
+    `.m3u.onion.bak`. Where folders can be pinned (`PINNED`), the folder is
+    opened from its library root one folder at a time without following
+    links, and every file is listed, checked and removed through that, so a
+    folder or any folder above it swapped for a link deletes nothing.
+    Elsewhere the same checks run on paths (see SECURITY.md).
     """
     shown = str(folder)
     roots = list(roots)
@@ -233,30 +299,43 @@ def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()
     except ValueError as exc:
         return Retired(False, shown, f"not retired: {exc}")
     kept = [Path(k) for k in keep]
-    flags = (getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
-             | getattr(os, "O_NOFOLLOW", 0))
+    root = max((r for r in (Path(r).resolve() for r in roots) if _inside_a_root(target, [r])),
+               key=lambda r: len(r.parts))
+    fds: list[int] = []
     try:
-        names = sorted(os.listdir(target))
-        for name in names:
-            entry = target / name
-            mode = os.lstat(entry).st_mode
-            if not stat.S_ISREG(mode):
-                return Retired(False, shown, f"not retired: it holds {name}, which is not a plain file")
-            if any(_same_file(entry, k) for k in kept):
-                return Retired(False, shown, f"not retired: it holds {name}, which was just filed")
-        if os.supports_dir_fd >= {os.open, os.stat, os.unlink} and hasattr(os, "O_NOFOLLOW"):
-            fd = os.open(target, flags)
-            try:
-                for name in names:
-                    if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-                        return Retired(False, shown, f"not retired: {name} changed while it was retired")
-                    os.unlink(name, dir_fd=fd)
-            finally:
-                os.close(fd)
+        if PINNED:
+            fds = _pin(target, root)
+            folder_fd = fds[-1]
+            names = sorted(os.listdir(folder_fd))
+            found = {name: os.stat(name, dir_fd=folder_fd, follow_symlinks=False) for name in names}
         else:
-            for name in names:
+            names = sorted(os.listdir(target))
+            found = {name: os.lstat(target / name) for name in names}
+        kept_ids = set()
+        for path in kept:
+            try:
+                seen = os.stat(path)
+                kept_ids.add((seen.st_dev, seen.st_ino))
+            except OSError:
+                continue
+        for name in names:
+            if not stat.S_ISREG(found[name].st_mode):
+                return Retired(False, shown, f"not retired: it holds {name}, which is not a plain file")
+            if ((found[name].st_dev, found[name].st_ino) in kept_ids
+                    or any(_same_file(target / name, k) for k in kept)):
+                return Retired(False, shown, f"not retired: it holds {name}, which was just filed")
+        for name in names:
+            if fds:
+                os.unlink(name, dir_fd=fds[-1])
+            else:
                 os.unlink(target / name)
-        os.rmdir(target)
+        if fds:
+            os.rmdir(target.name, dir_fd=fds[-2])
+        else:
+            os.rmdir(target)
     except OSError as exc:
         return Retired(False, shown, f"could not delete it: {exc.strerror or type(exc).__name__}")
+    finally:
+        for fd in fds:
+            os.close(fd)
     return Retired(True, shown, f"replaced folder deleted with its {len(names)} file(s)")

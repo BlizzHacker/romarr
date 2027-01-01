@@ -343,11 +343,21 @@ controlled.
   folder is deleted with everything in it only when it is a real folder (never
   a symlink) at least two levels inside a library root, never a root or a
   platform folder, and holds only regular files, none of them just filed: a
-  subfolder or a symlink keeps it all. Each file is removed through the folder
-  opened without following symlinks. Protected by
+  subfolder or a symlink keeps it all. On POSIX systems the folder is opened
+  from its library root one folder at a time without following symlinks, and
+  each file is checked and removed through it, so a folder above it swapped
+  for a symlink during the deletion deletes nothing outside; the new set's
+  discs and playlist are written through its staging folder's descriptor, and
+  a staging folder swapped for a symlink files nothing. Protected by
   `tests/test_disc_set_repair.py::test_only_a_game_folder_inside_a_platform_folder_can_be_replaced`,
-  `tests/test_disc_set_repair.py::test_a_folder_holding_a_subfolder_a_link_or_a_new_file_is_kept`
+  `tests/test_disc_set_repair.py::test_a_folder_holding_a_subfolder_a_link_or_a_new_file_is_kept`,
+  `tests/test_disc_set_repair.py::test_a_platform_folder_swapped_for_a_link_while_retiring_deletes_nothing_outside`,
+  `tests/test_disc_set_repair.py::test_a_staging_folder_swapped_for_a_link_while_filing_writes_nothing_outside`
   and `tests/test_repairs_disc_sets.py::test_a_set_that_cannot_be_filed_keeps_the_old_folder_and_its_held_discs`.
+  Where Python cannot open folders that way (`disc_set_repair.PINNED` is
+  false, as on Windows), the same checks run on paths just before the
+  deletion, and nothing protects against a folder swapped for a link between
+  those checks and the deletion.
 - With a RomM token that has `roms.write`, ROMarr deletes the RomM entry of a
   file it replaced only when RomM reports the file missing and nothing is
   attached to the entry: saves, states, screenshots, notes or collections.
