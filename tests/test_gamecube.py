@@ -10,6 +10,7 @@ GameCube RVZs of a real library.
 """
 
 import hashlib
+import shutil
 import struct
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pytest
 
 from romarr import retroachievements as ra
 from romarr import rvz_reader as rvz
+from format_support import FakeService
 
 FIXTURES = Path(__file__).parent / "fixtures"
 RAHASHER = "8b1c5a44aaad33e4139c139d2d09326f"
@@ -83,3 +85,142 @@ def test_gamecube_is_a_checked_disc_platform():
         assert ra.hashes_loose("ngc", name), name
     for name in ("Pikmin (USA).nkit.rvz.wia", "Pikmin (USA).gcz", "Pikmin (USA).wia"):
         assert not ra.hashes_loose("ngc", name), name
+
+
+# -- the pipeline -------------------------------------------------------------------
+
+#: ROMarr refuses a GameCube import under 8 MiB; bytes after an RVZ's groups, or
+#: after the disc's last segment, change neither its image nor its hash.
+FULL_SIZE = 8 << 20
+
+
+def _padded(data):
+    return data + bytes(FULL_SIZE - len(data))
+
+
+class Dolphin(FakeService):
+    """The conversion stand-in: dolphin_rvz writes the real RVZ of the disc, a restore gives the ISO back."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.made: dict[str, tuple[str, bytes]] = {}
+
+    def _create(self, source, mode, out_dir):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / (source.stem + ".rvz")
+        shutil.copy(FIXTURES / "gc_lzma.rvz", out)
+        self.made[str(out)] = (source.name, source.read_bytes())
+        return out
+
+    def _restore(self, container, out_dir):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        name, data = self.made[str(container)]
+        out = out_dir / name
+        out.write_bytes(data)
+        return out
+
+
+def _repair(tmp_path):
+    from romarr.app import ROMarr
+    lib = tmp_path / "roms"
+    (lib / "ngc").mkdir(parents=True)
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(lib),
+                      "ROMARR_API_KEY": "k"}, defer_dats=True)
+    svc.store.put_item("libraries", {"type": "folder", "name": "Local", "path": str(lib),
+                                     "is_default": True, "enable": True})
+    svc.reload_libraries()
+    svc.store.update_settings({"rename_on_import": False, "reconcile_after_import": False})
+    svc._rescan_library = lambda *a, **k: None
+    old = lib / "ngc" / "Pikmin (USA) (Demo).rvz"
+    old.write_bytes(b"RVZ\x01" + bytes(4096))  # any other disc
+    return svc, lib, old
+
+
+class _Client:
+    name = romarr_name = display_name = "fake"
+    protocol = "torrent"
+    romarr_id = config_id = "fake-1"
+    enabled = configured = True
+
+    def __init__(self, path):
+        self._rows = [{"hash": "abc", "name": "Pikmin", "content_path": str(path)}]
+
+    def completed(self):
+        return list(self._rows)
+
+
+def _sweep(svc, drop):
+    from romarr.app import QueueItem
+    item = QueueItem(game="Pikmin", platform="ngc", release="Pikmin", indexer="x", seeders=1,
+                     state="grabbed", download_id="abc", download_client="fake-1")
+    svc.queue = [item]
+    svc.clients = [_Client(drop)]
+    return item, svc._import_finished()
+
+
+def _events(svc):
+    return [(e["kind"], e["detail"]) for e in svc.store.history(50) if e["game"] == "Pikmin"]
+
+
+def test_a_verified_rvz_replaces_the_old_one(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Pikmin (USA).rvz").write_bytes(_padded((FIXTURES / "gc_lzma.rvz").read_bytes()))
+    assert svc.request_replacement("Pikmin", "ngc", str(old), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    assert [p.name for p in (lib / "ngc").iterdir()] == ["Pikmin (USA).rvz"]
+
+
+def test_an_iso_replacing_an_rvz_becomes_an_rvz(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    service = Dolphin()
+    svc._compressatorium_client = lambda: service
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Pikmin (USA).iso").write_bytes(_padded(_image()))
+    assert svc.request_replacement("Pikmin", "ngc", str(old), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    filed = [p for p in (lib / "ngc").rglob("*") if p.is_file()]
+    assert [p.name for p in filed] == ["Pikmin (USA).rvz"], filed
+    assert ra.rom_hash(filed[0], "ngc", lib) == RAHASHER and not old.exists()
+    assert [c["mode"] for c in service.calls][0] == "dolphin_rvz"
+    assert any(k == "convert" and "converted to RVZ by dolphin-tool" in d
+               and "matches the ISO byte for byte" in d for k, d in _events(svc)), _events(svc)
+
+
+def test_without_a_converter_the_iso_is_filed_as_delivered(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    svc._compressatorium_client = lambda: None
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Pikmin (USA).iso").write_bytes(_padded(_image()))
+    assert svc.request_replacement("Pikmin", "ngc", str(old), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    assert [p.name for p in (lib / "ngc").iterdir()] == ["Pikmin (USA).iso"]
+    assert any(k == "convert" and "kept as ISO, not converted to RVZ" in d for k, d in _events(svc))
+
+
+def test_a_gamecube_disc_of_another_game_is_refused(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Pikmin (USA).rvz").write_bytes(_padded((FIXTURES / "gc_lzma.rvz").read_bytes()))
+    assert svc.request_replacement("Pikmin", "ngc", str(old), ["f" * 32])[0] == 200
+    item, results = _sweep(svc, download)
+    assert (item.state, item.release_fault) == ("import-failed", True), results
+    assert RAHASHER in results[0]["reason"] and old.exists()
+
+
+def test_a_replacement_keeps_an_rvz_library_rvz_and_a_chd_library_chd():
+    from romarr import disc_convert, replacement
+    assert disc_convert.kept_format("ngc", "/roms/ngc/Pikmin (USA).rvz", ra.DISCS) == "rvz"
+    assert disc_convert.kept_format("ngc", "/roms/ngc/Pikmin (USA).iso", ra.DISCS) == ""
+    assert disc_convert.kept_format("psx", "/roms/psx/Game (USA).rvz", ra.DISCS) == ""
+    assert disc_convert.kept_format("psx", "/roms/psx/Game (USA).chd", ra.DISCS) == "chd"
+    assert replacement.is_format_release("rvz", "Pikmin (USA) [RVZ]")
+    assert replacement.is_format_release("rvz", "GameCube collection", "Pikmin (USA).rvz")
+    assert not replacement.is_format_release("rvz", "Pikmin (USA)")

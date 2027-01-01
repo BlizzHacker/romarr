@@ -295,7 +295,11 @@ case's `key` and the release's `hash`):
   the release's name. Without Compressatorium, or when chdman is unavailable
   or the conversion fails, the download is filed as delivered (a cue/bin set
   in its own folder). A PSP ISO is filed as delivered for now: the Conversion
-  page's format table records PPSSPP as reading CSO, not CHD. Either way
+  page's format table records PPSSPP as reading CSO, not CHD. A GameCube
+  disc replacing an RVZ keeps RVZ the same way: releases that say they are
+  RVZs (`[RVZ]`, `.rvz`) are tried first, and an ISO is converted to RVZ by
+  Compressatorium's dolphin-tool (`dolphin_rvz`), restored, compared byte for
+  byte, and hashed again before it is filed. Either way
   History records a `convert` event saying which, and the case's **Verify**
   step shows it. Compressatorium must see the library at the paths ROMarr
   uses and be able to write in ROMarr's staging folders (run it as ROMarr's

@@ -1,15 +1,18 @@
-"""Turn a staged cue/bin set into a CHD before a repair publishes it.
+"""Turn a staged cue/bin set or ISO into a CHD or RVZ before a repair publishes it.
 
 A repair replaces one disc image with a verified release. When the file it
 replaces is a CHD and the release arrived as a cue sheet with its tracks, or
 as an ISO, the library should keep its format: the set is converted to CHD
 where it was staged (a cue sheet to a CD CHD; an ISO to a DVD CHD when it
-replaces one or is too large for a CD, otherwise to a CD CHD), by the operator's Compressatorium (chdman), through the same plan and
-run the Conversion page uses. That run restores the CHD and compares every
-byte with the download before it publishes anything. The caller then checks the
-CHD's RetroAchievements hash again, and publishes the CHD alone.
+replaces one or is too large for a CD, otherwise to a CD CHD), by the
+operator's Compressatorium (chdman), through the same plan and run the
+Conversion page uses. A GameCube ISO replacing an RVZ becomes an RVZ the same
+way, by Compressatorium's dolphin-tool. That run restores the converted file
+and compares every byte with the download before it publishes anything. The
+caller then checks the file's RetroAchievements hash again, and publishes it
+alone.
 
-When nothing can convert it (no Compressatorium, chdman unavailable, a set
+When nothing can convert it (no Compressatorium, its tool unavailable, a set
 the planner will not take, or a run that fails), the set is filed as it was
 delivered and the reason is kept, so History can say so. Nothing here deletes
 or overwrites a file outside the staging folder it is given.
@@ -27,6 +30,14 @@ from .format_scan import KIND_CUE, KIND_ISO
 #: The CD and DVD formats the planner makes with chdman's createcd and createdvd.
 CHD_CD = "chd-cd"
 CHD_DVD = "chd-dvd"
+#: Dolphin's GameCube format, which the planner makes with dolphin-tool.
+RVZ = "rvz"
+#: Each target's Compressatorium tool, and what History calls the result and the tool.
+_TOOLS = {CHD_CD: ("chdman", "CHD", "chdman"), CHD_DVD: ("chdman", "CHD", "chdman"),
+          RVZ: ("dolphin", "RVZ", "dolphin-tool")}
+#: The platforms whose library format a replacement keeps, by the replaced file's suffix.
+_KEPT = {".chd": "chd", ".rvz": "rvz"}
+_KEPT_PLATFORMS = {"rvz": frozenset({"ngc"})}
 #: Where the converted file is written, inside the staged set's folder.
 OUTPUT_FOLDER = ".romarr-chd"
 
@@ -40,23 +51,32 @@ class Converted:
     manifest: str = ""
 
 
+def kept_format(platform: str, replaces: str, discs: frozenset[str] | set[str]) -> str:
+    """The format ("chd" or "rvz") a release for `platform` replacing `replaces` should become, or ""."""
+    kept = _KEPT.get(Path(str(replaces or "")).suffix.lower(), "")
+    if platform not in discs or not kept or platform not in _KEPT_PLATFORMS.get(kept, {platform}):
+        return ""
+    return kept
+
+
 def wants_chd(platform: str, replaces: str, discs: frozenset[str] | set[str]) -> bool:
     """Whether a release for `platform` replacing `replaces` should become a CHD."""
-    return platform in discs and Path(str(replaces or "")).suffix.lower() == ".chd"
+    return kept_format(platform, replaces, discs) == "chd"
 
 
 def convert_set(folder: Path, platform: str, client: Any, manifest_dir: Path | str, *,
                 target: str = CHD_CD, romarr_version: str = "",
                 job_timeout: int = format_convert.DEFAULT_JOB_TIMEOUT,
                 poll_interval: int = format_convert.DEFAULT_POLL_INTERVAL) -> Converted:
-    """Convert the one cue/bin set or ISO staged in `folder` to a CHD inside it, of `target` format."""
+    """Convert the one cue/bin set or ISO staged in `folder` to a CHD or RVZ inside it, of `target` format."""
+    tool, label, program = _TOOLS[target]
     if client is None:
         return Converted(None, "no Compressatorium is configured")
     # None is an unknown list (a service older than /api/tools, or one that
     # refused it): the job is submitted anyway, and the service answers it.
     tools = client.available_tools()
-    if tools is not None and "chdman" not in tools:
-        return Converted(None, "Compressatorium's chdman is unavailable")
+    if tools is not None and tool not in tools:
+        return Converted(None, f"Compressatorium's {program} is unavailable")
     folder = Path(folder)
     plan = format_plan.plan(folder, platform=platform, output_dir=folder / OUTPUT_FOLDER,
                             available_tools=tools, format_override=target)
@@ -89,5 +109,5 @@ def convert_set(folder: Path, platform: str, client: Any, manifest_dir: Path | s
     if not inside or not output.is_file() or output.is_symlink():
         return Converted(None, "the converted file is not where it was written", report.manifest)
     source = "cue/bin" if item.kind == KIND_CUE else "ISO"
-    return Converted(output, f"converted to CHD by chdman ({done.mode}); "
+    return Converted(output, f"converted to {label} by {program} ({done.mode}); "
                              f"restored, it matches the {source} byte for byte", report.manifest)

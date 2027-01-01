@@ -110,3 +110,17 @@ def test_a_disc_replacement_keeps_the_library_format_first(picker, case):
     while svc.request("Dino Crisis", "psx")["ok"]:
         left = [r for r in left if r.title != grabbed[-1]]
     assert grabbed == expected, case
+
+
+def test_a_gamecube_rvz_is_replaced_by_an_rvz_release_first(picker):
+    """As a CHD is by a CHD release: an RVZ library keeps RVZ when a release says it is one."""
+    svc, old, grabbed, monkeypatch = picker
+    disc = old.parent.parent / "ngc" / "Pikmin (USA) (Demo).rvz"
+    disc.parent.mkdir(exist_ok=True)
+    disc.write_bytes(b"RVZ\x01" + bytes(64))
+    svc.store.request_replacement("Pikmin", "ngc", str(disc), [md5(b"wanted")], names=["Pikmin (USA)"])
+    left = [_release(title) for title in ("Pikmin (USA).zip", "Pikmin (USA).7z", "Pikmin (USA) [RVZ]")]
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: list(left))
+    while svc.request("Pikmin", "ngc")["ok"]:
+        left = [r for r in left if r.title != grabbed[-1]]
+    assert grabbed[0] == "Pikmin (USA) [RVZ]" and len(grabbed) == 3, grabbed

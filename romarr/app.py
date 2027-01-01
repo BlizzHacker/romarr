@@ -5126,8 +5126,9 @@ class ROMarr:
         # game's ("Dragon Quest VI - Maboroshi no Daichi" for "Dragon Quest
         # VI"); the hash check decides what is imported.
         aliases = self._title_aliases(game, platform) + replacement.release_titles(wanted_names)
-        keep_chd = bool(replaced) and disc_convert.wants_chd(
-            platform.slug, self._replaced_format(game, platform.slug), retroachievements.DISCS)
+        # "chd" or "rvz" when the replaced disc is one, which the release keeps.
+        library_format = disc_convert.kept_format(
+            platform.slug, self._replaced_format(game, platform.slug), retroachievements.DISCS) if replaced else ""
         # A set's discs already held are not fetched again, whatever else the search finds.
         held_discs = ({int(n) for n in self.store.disc_set(game, platform.slug).get("held") or {}}
                       if replaced else set())
@@ -5145,19 +5146,20 @@ class ROMarr:
             if held_discs:
                 kept = [r for r in kept if (disc_set_repair.disc_of(r.title) or ("", 0))[1] not in held_discs]
 
-            def chd(rows):
-                return [r for r in rows if replacement.is_chd_release(
-                    r.title, getattr(r, "torrent_file_path", "") or "")]
+            def in_kept_format(rows):
+                return [r for r in rows if replacement.is_format_release(
+                    library_format, r.title, getattr(r, "torrent_file_path", "") or "")]
 
             def rank(rows):
-                # A disc keeps the library's format: replacing a CHD, each step
-                # tries the releases that say they are CHDs first. A cue/bin
-                # taken after them is converted to CHD before it is filed.
-                first = chd(rows) if keep_chd else []
+                # A disc keeps the library's format: replacing a CHD (or an
+                # RVZ), each step tries the releases that say they are CHDs
+                # (or RVZs) first. A cue/bin or ISO taken after them is converted before
+                # it is filed.
+                first = in_kept_format(rows) if library_format else []
                 return (best(first) if first else None) or best(rows)
 
-            if keep_chd:
-                first = chd(named)
+            if library_format:
+                first = in_kept_format(named)
                 named = first + [r for r in named if r not in first]
             pick = rank(named) if named else None
             if pick is None:
@@ -13647,20 +13649,27 @@ class ROMarr:
         return CompressatoriumClient(CompressatoriumConfig(url, api_key)) if url else None
 
     def _disc_conversion(self, platform, *, game: str, replaces: str, release: str):
-        """A `staged_convert` hook keeping a replaced CHD a CHD, or None when it does not apply.
+        """A `staged_convert` hook keeping a replaced CHD a CHD (or RVZ an RVZ), or None when it does not apply.
 
         A cue/bin release replacing a CHD is converted to CHD before it is
-        published, and the CHD is checked again (docs/RETROACHIEVEMENTS.md).
-        Without a converter the set is filed as delivered; History says why.
+        published, as is a GameCube ISO replacing an RVZ to RVZ, and the
+        result is checked again (docs/RETROACHIEVEMENTS.md). Without a
+        converter the set is filed as delivered; History says why.
         """
-        if not disc_convert.wants_chd(platform.slug, replaces, retroachievements.DISCS):
+        kept_format = disc_convert.kept_format(platform.slug, replaces, retroachievements.DISCS)
+        if not kept_format:
             return None
-        replaced_dvd = chd_reader.media(replaces) == "dvd"
+        replaced_dvd = kept_format == "chd" and chd_reader.media(replaces) == "dvd"
 
         def convert(folder: Path, destination: Path | None = None) -> Path | None:
             image = retroachievements.set_image(folder, platform.slug)
             suffix = image.suffix.lower() if image is not None else ""
-            if suffix == ".cue":
+            name = "CHD"
+            if kept_format == "rvz":
+                if suffix != ".iso":
+                    return None
+                target, kept, name = disc_convert.RVZ, "ISO", "RVZ"
+            elif suffix == ".cue":
                 target, kept = disc_convert.CHD_CD, "cue/bin"
             elif suffix == ".iso":
                 # A DVD stays a DVD; an ISO too large for a CD can only be one.
@@ -13669,20 +13678,21 @@ class ROMarr:
                 kept = "ISO"
             else:
                 return None
-            taken = destination.with_name(destination.name + ".chd") if destination is not None else None
+            taken = (destination.with_name(f"{destination.name}.{kept_format}")
+                     if destination is not None else None)
             if taken is not None and (taken.exists() or taken.is_symlink()):
-                # A CHD under the file's own name cannot be filed beside it, the
-                # one it replaces included; the set is filed as delivered, as
+                # A file under the image's own name cannot be filed beside it, the
+                # one it replaces included; the image is filed as delivered, as
                 # before conversion existed, and the old file retired after it.
                 self.store.record(Event(kind="convert", game=game, platform=platform.slug, release=release,
-                                        detail=f"{image.name} was kept as {kept}, not converted to CHD: "
+                                        detail=f"{image.name} was kept as {kept}, not converted to {name}: "
                                                f"{taken.name} is already in the library"))
                 return None
             outcome = disc_convert.convert_set(folder, platform.slug, self._compressatorium_client(),
                                                conversion_api.manifest_dir(self), target=target,
                                                romarr_version=VERSION)
             detail = (f"{image.name} {outcome.detail}" if outcome.path is not None else
-                      f"{image.name} was kept as {kept}, not converted to CHD: {outcome.detail}")
+                      f"{image.name} was kept as {kept}, not converted to {name}: {outcome.detail}")
             self.store.record(Event(kind="convert", game=game, platform=platform.slug,
                                     release=release, detail=detail))
             return outcome.path

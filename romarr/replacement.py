@@ -300,10 +300,16 @@ def prefer_releases(releases: Sequence[T], *, replaced: str, names: Iterable[str
 _WORDS = re.compile(r"[a-z0-9]+")
 
 
-def is_chd_release(title: str, path: str = "") -> bool:
-    '''Whether a release's name, or the file it names inside a torrent, says it is a CHD.
+def is_format_release(word: str, title: str, path: str = "") -> bool:
+    '''Whether a release's name, or the file it names inside a torrent, says it is in format `word`.
 
-    "Game (USA) [CHD]", "Game (USA) CHD" and "Game (USA).chd" do; a release
-    that says nothing about its format does not, and is simply tried later.
+    For "chd", "Game (USA) [CHD]", "Game (USA) CHD" and "Game (USA).chd" do;
+    a release that says nothing about its format does not, and is simply
+    tried later.
     '''
-    return "chd" in _WORDS.findall(f"{title} {path}".lower())
+    return word in _WORDS.findall(f"{title} {path}".lower())
+
+
+def is_chd_release(title: str, path: str = "") -> bool:
+    """Whether a release's name, or the file it names inside a torrent, says it is a CHD."""
+    return is_format_release("chd", title, path)
