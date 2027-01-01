@@ -13458,9 +13458,18 @@ class ROMarr:
         if not disc_convert.wants_chd(platform.slug, replaces, retroachievements.DISCS):
             return None
 
-        def convert(folder: Path) -> Path | None:
+        def convert(folder: Path, destination: Path | None = None) -> Path | None:
             image = retroachievements.set_image(folder, platform.slug)
             if image is None or image.suffix.lower() != ".cue":
+                return None
+            taken = destination.with_name(destination.name + ".chd") if destination is not None else None
+            if taken is not None and (taken.exists() or taken.is_symlink()):
+                # A CHD under the file's own name cannot be filed beside it, the
+                # one it replaces included; the set is filed as delivered, as
+                # before conversion existed, and the old file retired after it.
+                self.store.record(Event(kind="convert", game=game, platform=platform.slug, release=release,
+                                        detail=f"{image.name} was kept as cue/bin, not converted to CHD: "
+                                               f"{taken.name} is already in the library"))
                 return None
             outcome = disc_convert.convert_set(folder, platform.slug, self._compressatorium_client(),
                                                conversion_api.manifest_dir(self),

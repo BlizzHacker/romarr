@@ -2365,10 +2365,12 @@ def is_multipart_game_names(names) -> bool:
 
 
 def _publish_converted_set(converted: Path, staged_dir: Path, destination: Path,
-                           overwrite: bool, staged_check) -> tuple[Path, bool]:
-    """Publish the one file a staged conversion made from a set: (its path, published).
+                           overwrite: bool, staged_check) -> tuple[Path, bool, bool]:
+    """Publish the one file a staged conversion made from a set: (its path, published, replaced).
 
-    It is not published when a file already has its name (and `overwrite` is off).
+    It is not published when a file already has its name (and `overwrite` is
+    off); `replaced` says an existing file was overwritten, so a rollback of
+    the import must not delete it as new.
 
     The file must be a regular file inside the set's staging folder. It is
     checked again by `staged_check`, which judges the bytes being published,
@@ -2383,10 +2385,11 @@ def _publish_converted_set(converted: Path, staged_dir: Path, destination: Path,
         raise ValueError(f"unsafe destination name: {final.name!r}")
     if staged_check is not None and staged_check(converted):
         raise ValueError("the staged check cannot rename a converted file")
-    if final.exists() and (not overwrite or final.stat().st_size == 0):
-        return final, False
+    existed = final.exists() or final.is_symlink()
+    if existed and (not overwrite or final.stat().st_size == 0):
+        return final, False, False
     publish_staged(converted, final, overwrite)
-    return final, True
+    return final, True, existed
 
 
 def import_rom(download: Path, platform: Platform, library_root: Path, *,
@@ -2430,8 +2433,9 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     are safe, so it runs for loose files too. For a single file it may rewrite
     the staged bytes and return a new file name (same suffix) to publish them
     under, as a patched base is; otherwise it returns None.
-    `staged_convert`, when given, is called with a staged set folder after
-    `staged_check` passes it. It may return one regular file it wrote inside
+    `staged_convert`, when given, is called with a staged set folder and the
+    library path the set would take, after `staged_check` passes it. It may
+    return one regular file it wrote inside
     that folder (a CHD made from a cue/bin). The import then publishes that
     file alone, named for the set with the file's suffix, beside where the set
     folder would have gone, once `staged_check` passes the file too. None
@@ -2832,14 +2836,16 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     staged_scan(staged_dir)
                 if staged_check is not None:
                     staged_check(staged_dir)
-                converted = staged_convert(staged_dir) if staged_convert is not None else None
+                converted = (staged_convert(staged_dir, destination)
+                             if staged_convert is not None else None)
                 if converted is not None:
-                    final, published = _publish_converted_set(
+                    final, published, replaced = _publish_converted_set(
                         Path(converted), staged_dir, destination, overwrite, staged_check)
                     if not published:
                         results.append(ImportResult(False, final, _existing_destination(final)))
                         continue
-                    newly_published_files.append(final)
+                    if not replaced:
+                        newly_published_files.append(final)
                     log.info("imported %d files as %s", len(written), final)
                     results.append(ImportResult(
                         True, final, verification=Match(

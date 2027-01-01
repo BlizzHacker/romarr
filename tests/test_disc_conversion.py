@@ -146,7 +146,7 @@ def test_import_publishes_the_converted_file_alone_after_checking_it(tmp_path):
     def check(path):
         checked.append(path.suffix or "set")
 
-    def convert(folder):
+    def convert(folder, destination):
         return disc_convert.convert_set(folder, "psx", Chdman(), tmp_path / "m").path
 
     results = library.import_rom(download, by_slug("psx"), root,
@@ -166,9 +166,27 @@ def test_a_converted_file_from_outside_the_staging_folder_is_refused(tmp_path):
     shutil.copy(CHD, elsewhere)
     root = tmp_path / "lib"
     results = library.import_rom(download, by_slug("psx"), root,
-                                 staged_convert=lambda folder: elsewhere)
+                                 staged_convert=lambda folder, destination: elsewhere)
     assert [r.ok for r in results] == [False] and "outside the staging folder" in results[0].reason
     assert not [p for p in root.rglob("*") if p.is_file()]
+
+
+
+def test_a_converted_file_that_overwrote_one_is_not_rolled_back_as_new(tmp_path):
+    """A multi-disc rollback deletes only what the import created; an overwritten CHD was there before."""
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    made = staged / "made.chd"
+    shutil.copy(CHD, made)
+    existing = tmp_path / "lib" / "Dino Crisis (USA).chd"
+    existing.parent.mkdir()
+    existing.write_bytes(b"old disc")
+    final, published, replaced = library._publish_converted_set(
+        made, staged, tmp_path / "lib" / "Dino Crisis (USA)", True, None)
+    assert (final, published, replaced) == (existing, True, True)
+    shutil.copy(CHD, made)
+    fresh = library._publish_converted_set(made, staged, tmp_path / "lib" / "Other (USA)", False, None)
+    assert fresh[1:] == (True, False)
 
 
 # ---------------------------------------------------------- the repair --
@@ -251,6 +269,27 @@ def test_a_cue_bin_replacing_a_cue_bin_is_not_converted(service):
     item, results = _sweep(svc, _download(tmp, "cue"))
     assert item.state == "imported", results
     assert chdman.calls == [] and not [k for k, _ in _events(svc) if k == "convert"]
+
+
+
+def test_a_cue_bin_whose_chd_would_take_the_replaced_files_name_is_filed_as_delivered(service):
+    """`Game.chd` replaced by the `Game` cue/bin: its CHD cannot be filed beside the old one."""
+    svc, lib, tmp = service
+    (lib / "psx").mkdir()
+    old = lib / "psx" / "Dino Crisis (USA).chd"
+    old.write_bytes(b"MComprHD" + b"\0" * 4096)
+    svc._rescan_library = lambda *a, **k: None
+    assert svc.request_replacement("Dino Crisis", "psx", str(old), [DISC_HASH])[0] == 200
+    chdman = Chdman()
+    svc._compressatorium_client = lambda: chdman
+    item, results = _sweep(svc, _download(tmp, "cue"))
+    assert item.state == "imported", results
+    assert chdman.calls == [], "nothing was converted"
+    filed = sorted(p.suffix for p in (lib / "psx").rglob("*") if p.is_file())
+    assert filed == [".bin", ".cue"], filed
+    assert not old.exists(), "the old CHD was retired"
+    assert any(k == "convert" and "kept as cue/bin" in d and "already in the library" in d
+               for k, d in _events(svc)), _events(svc)
 
 
 def test_a_release_says_it_is_a_chd_by_a_word_in_its_name_or_file():
