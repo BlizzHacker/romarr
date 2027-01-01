@@ -284,9 +284,14 @@ case's `key` and the release's `hash`):
   the discs by name, one at a time. Each download that has one of them is
   held in `held-discs/` beside ROMarr's data, outside the library, so RomM
   and your frontends never see part of a set; History records a `held`
-  event and the **Verify** step counts the discs held. A disc that arrives
-  as a cue sheet is converted to CHD first, as above; a disc ROMarr cannot
-  hold as one CHD is refused. When the last disc is held, the set is filed
+  event and the **Verify** step counts the discs held. A held disc is not
+  searched for again, and a copy of it elsewhere in the library does not
+  stop it being held. A disc that arrives as a cue sheet is converted to CHD
+  first, as above, whatever format the old folder holds; a disc ROMarr
+  cannot hold as one CHD is refused, and its download fails. Integrations
+  are told the game is available only once the set is filed, at its own
+  paths. Choosing the same set again keeps its held discs, even if the old
+  folder was moved; choosing another set clears them. When the last disc is held, the set is filed
   as one new folder beside the old one, named after the set, with its discs
   and an `.m3u` listing them: the discs are copied into a staging folder,
   every disc is hashed again there, and the folder is renamed into place.

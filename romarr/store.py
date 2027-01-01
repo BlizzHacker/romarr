@@ -1455,11 +1455,17 @@ class Store:
 
         False if the entry is not on Wanted. Clearing them also cancels a
         replacement: a file is replaced only by a download that passed the
-        hash check.
+        hash check. A multi-disc set's hashes are its discs': any other list
+        raises ValueError, since the set would still want the old discs
+        (choose the set again on the repairs page instead).
         """
         with self._lock:
             for item in self.wanted:
                 if item.game.lower() == game.lower() and item.platform == platform:
+                    discs = [d.get("hash") for d in (item.disc_set or {}).get("discs") or ()]
+                    if hashes and discs and sorted(hashes) != sorted(discs):
+                        raise ValueError("these hashes are not the multi-disc set's; choose the set "
+                                         "again on the repairs page to change it")
                     item.required_hashes = list(hashes)
                     if not hashes:
                         item.replaces = ""

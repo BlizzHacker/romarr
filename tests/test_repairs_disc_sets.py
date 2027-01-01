@@ -76,6 +76,41 @@ def test_a_supported_set_is_no_case(library):
     assert svc.repair_cases()["cases"] == []
 
 
+def test_a_supported_set_sharing_disc_1_does_not_hide_a_damaged_one(library):
+    """Two folders with the same first disc are two sets; each is checked whole."""
+    svc, folder, owned, europe, supported = library
+    supported.update(owned[:2])
+    good = folder.parent / "Shenmue (USA) [good]"
+    shutil.copytree(folder, good)
+    disc_chd(good / "Shenmue (USA) (Disc 3).chd", "good3")
+    supported.add(ra.rom_hash(good / "Shenmue (USA) (Disc 3).chd", "psx", good.parent))
+    rows = [Game(str(p), p.name, platform="psx", library_id="folder1", source="ROMs", local_path=str(p),
+                 file_name=p.name) for p in (good, folder)]
+    svc._library_cache = (rows, 0, "")
+    out = svc.repair_cases()
+    assert out["summary"]["sets"] == 2
+    [case] = out["cases"]
+    assert case["current_file"] == str(folder.resolve()) and case["also_at"] == [], case
+
+
+def test_a_set_sharing_disc_1_with_a_supported_one_is_not_present(library):
+    """Supported Copy Present needs every disc of the supported set, not its first."""
+    svc, folder, owned, europe, supported = library
+    hybrid = folder.parent / "Shenmue (Europe) [mixed]"
+    hybrid.mkdir()
+    shutil.copy(folder / "Shenmue (USA) (Disc 1).chd", hybrid / "Shenmue (Europe) (Disc 1).chd")
+    disc_chd(hybrid / "Shenmue (Europe) (Disc 2).chd", "eu2")
+    disc_chd(hybrid / "Shenmue (Europe) (Disc 3).chd", "other3")
+    case = repairs.Case("psx", 3398, "Shenmue", owned[0], str(folder), folder.name,
+                        (repairs.Candidate(EUROPE, owned[0], discs=tuple((f"d{n}", h) for n, h in
+                                                                        enumerate((owned[0], *europe[1:]), 1))),),
+                        ("romarr",), tuple((f"c{n}", h) for n, h in enumerate(owned, 1)))
+    present = {repairs.identity(case), "+".join((owned[0], europe[1], "f" * 32))}
+    assert repairs.case_state(case, library_hashes=present, requested=()) == "open"
+    present.add("+".join((owned[0], *europe[1:])))
+    assert repairs.case_state(case, library_hashes=present, requested=()) == "both-present"
+
+
 def test_rows_named_only_by_file_name_resolve_as_files_and_as_folders(library):
     """RomM's rows carry a file name and no local path: a loose disc and a set folder both resolve."""
     svc, folder, *_ = library
@@ -224,8 +259,11 @@ def test_a_set_that_cannot_be_filed_keeps_the_old_folder_and_its_held_discs(serv
     assert not wanted.monitored, "nothing is left to search for"
     events = [e["detail"] for e in svc.store.history(50) if e["kind"] == "failed"]
     assert any("the set was not filed" in d and "already exists" in d for d in events), events
-    steps = {s["id"]: s for s in repairs.progress(svc.store.history(50), state="requested")["stages"]}
+    shown = repairs.progress(svc.store.history(50), state="requested")
+    steps = {s["id"]: s for s in shown["stages"]}
     assert steps["replace"]["status"] == "failed", steps["replace"]
+    hint = shown["outcome"]["hint"]
+    assert "discs stay held" in hint and "new file is in the library" not in hint, hint
     # Once the obstacle is gone, the same repair files the held discs without downloading them.
     (lib / "psx" / EUROPE).rmdir()
     code, out = svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
@@ -247,6 +285,8 @@ def test_a_disc_that_arrives_as_cue_bin_is_not_held(service):
     results = svc._import_finished()
     assert (item.state, item.release_fault) == ("import-failed", True), results
     assert "held as one CHD" in item.detail
+    assert [r["ok"] for r in results] == [False] and "held as one CHD" in results[0]["reason"], results
+    assert not item.imported_paths, "nothing of it is in the library"
     assert svc.store.disc_set("Shenmue", "psx")["held"] == {}
     assert not [p for p in svc._disc_hold_folder("Shenmue", "psx").rglob("*") if p.is_file()]
 
@@ -299,6 +339,32 @@ def test_a_cue_bin_disc_for_a_chd_set_is_converted_then_held(service):
     assert [c["mode"] for c in chdman.calls] == ["createcd", "extractcd"]
 
 
+
+def test_a_cue_bin_disc_for_a_cue_bin_set_is_converted_then_held_too(service):
+    """A set is held as CHDs whatever the old folder holds; without conversion it could never be filed."""
+    from test_disc_conversion import Chdman
+    svc, lib, old, owned, europe, downloads = service
+    cues = lib / "psx" / "Shenmue (USA) [cue]"
+    cues.mkdir()
+    for n in (1, 2, 3):
+        (cues / f"Shenmue (USA) (Disc {n}).cue").write_text(f'FILE "d{n}.bin" BINARY\n  TRACK 01 MODE2/2352\n')
+        (cues / f"d{n}.bin").write_bytes(bytes(2352))
+    chdman = Chdman()
+    svc._compressatorium_client = lambda: chdman
+    cue_folder = downloads / "cue"
+    cue_folder.mkdir()
+    cue, digest = _cue(cue_folder)
+    cue.rename(cue_folder / f"{EUROPE} (Disc 1).cue")
+    assert svc.request_disc_set("Shenmue", "psx", str(cues), _set([digest, europe[1], europe[2]]))[0] == 200
+    item = QueueItem(game="Shenmue", platform="psx", release=f"{EUROPE} (Disc 1)", indexer="x", seeders=1,
+                     state="grabbed", download_id="dl", download_client="fake-1")
+    svc.queue = [item]
+    svc.clients = [_Client(cue_folder, item.release)]
+    results = svc._import_finished()
+    assert item.state == "imported", results
+    assert list(svc.store.disc_set("Shenmue", "psx")["held"]) == ["1"]
+
+
 class _Romm:
     """A RomM backend holding the old folder's entry."""
 
@@ -343,5 +409,94 @@ def test_a_set_request_reads_in_the_pages_words():
     # A folder whose own name reads "with the" is still read to its end.
     odd = detail.replace("Shenmue (USA)", "Down with the Sickness (USA)")
     assert "to replace Down with the Sickness (USA)." in repairs._plain("wanted", odd)
+    # Lowering "İ" makes two characters of one; the words around the names must still line up.
+    turkish = detail.replace("Shenmue (USA)", "İstanbul").replace("Shenmue (Europe) (En,Fr,De,Es)", "New")
+    assert repairs._plain("wanted", turkish).startswith("Requested New to replace İstanbul. Each of its 3 discs")
     single = "replacement for /romm/library/roms/dc/Shenmue (USA).chd; required RetroAchievements hashes: " + "a" * 32
     assert repairs._plain("wanted", single).startswith("Requested a replacement for Shenmue (USA).chd.")
+
+
+def test_a_held_disc_publishes_no_paths_and_the_filed_set_its_own(service, monkeypatch):
+    """Integrations reading a row's paths see the set where it was filed, never the hold."""
+    svc, lib, old, owned, europe, downloads = service
+    sent = []
+    monkeypatch.setattr(svc, "_notify", lambda event: sent.append(event), raising=False)
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    for n in (1, 2):
+        item, results = _arrive(svc, downloads, n)
+        assert item.state == "imported" and not item.imported_paths, (item.imported_paths, results)
+    item, results = _arrive(svc, downloads, 3)
+    new = (lib / "psx" / EUROPE).resolve()
+    assert item.imported_paths and all(Path(p).resolve().parent == new for p in item.imported_paths)
+    assert sorted(Path(p).name for p in item.imported_paths) == _files(new)
+
+
+def test_discs_held_for_a_folder_that_moved_are_kept(service):
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    moved = old.with_name("Shenmue (USA) [moved]")
+    old.rename(moved)
+    code, out = svc.request_disc_set("Shenmue", "psx", str(moved), _set(europe))
+    assert code == 200 and out["held"] == [1], out
+
+
+def test_a_new_set_clears_the_discs_it_does_not_keep(service):
+    """A disc left in the hold would block the same disc downloaded again."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    other = dict(_set(europe), name="Shenmue (Europe) (Rev 1)")
+    assert svc.request_disc_set("Shenmue", "psx", str(old), other)[1]["held"] == []
+    assert not [p for p in svc._disc_hold_folder("Shenmue", "psx").rglob("*") if p.is_file()]
+    item, results = _arrive(svc, downloads, 1)
+    assert item.state == "imported", results
+    assert sorted(svc.store.disc_set("Shenmue", "psx")["held"]) == ["1"]
+
+
+def test_a_disc_with_a_copy_elsewhere_in_the_library_is_still_held(service):
+    """The library's duplicate check would refuse it, and the set could never be filed."""
+    svc, lib, old, owned, europe, downloads = service
+    drop = downloads / "disc1" / f"{EUROPE} (Disc 1).chd"
+    elsewhere = lib / "psx" / "Spare" / drop.name
+    elsewhere.parent.mkdir()
+    shutil.copy(drop, elsewhere)
+    import hashlib
+    sha1 = hashlib.sha1(drop.read_bytes()).hexdigest()
+    svc.hashes.add(sha1, "Shenmue", "psx", False, "psx/Spare/" + drop.name, physical_sha1=sha1)
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    item, results = _arrive(svc, downloads, 1)
+    assert item.state == "imported", results
+    assert sorted(svc.store.disc_set("Shenmue", "psx")["held"]) == ["1"]
+
+
+def test_a_held_disc_is_not_searched_for_again(service, monkeypatch):
+    """With no missing disc found, the search's fallback must not take a held one."""
+    from romarr.selection import Release
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+
+    def found(*names):
+        return [Release(title=f"{name}.chd", size=600_000_000, seeders=5, categories=(1000,), protocol="torrent", indexer="x",
+                        download_url=f"magnet:?xt=urn:btih:{n:040x}") for n, name in enumerate(names, 1)]
+
+    grabbed = []
+    monkeypatch.setattr(svc, "grab", lambda pick, *a, **k: grabbed.append(pick.title) or {"ok": True})
+    monkeypatch.setattr(svc, "_search_releases", lambda *a: found(f"{EUROPE} (Disc 1)"))
+    svc.request("Shenmue", "psx")
+    assert grabbed == [], "disc 1 is held"
+    monkeypatch.setattr(svc, "_search_releases", lambda *a: found(f"{EUROPE} (Disc 1)", f"{EUROPE} (Disc 2)"))
+    svc.request("Shenmue", "psx")
+    assert grabbed == [f"{EUROPE} (Disc 2).chd"]
+
+
+def test_a_set_requests_hashes_are_changed_only_with_its_discs(service):
+    """Other hashes would pass the import's check and then be refused by the set."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    with pytest.raises(ValueError, match="multi-disc set"):
+        svc.store.set_required_hashes("Shenmue", "psx", ["c" * 32])
+    assert svc.store.required_hashes("Shenmue", "psx") == europe
+    assert svc.store.set_required_hashes("Shenmue", "psx", list(reversed(europe)))
+    assert svc.store.set_required_hashes("Shenmue", "psx", []) and not svc.store.disc_set("Shenmue", "psx")

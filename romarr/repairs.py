@@ -313,11 +313,21 @@ def merge_cases(*groups: Iterable[Case]) -> list[Case]:
     return [merged[key] for key in order]
 
 
+def identity(item: Case | Candidate) -> str:
+    """What the library knows a file or release by: its hash, or a set's disc hashes in order.
+
+    A set's `hash` is only disc 1's; two sets sharing it are not the same set.
+    """
+    if item.discs:
+        return "+".join(digest for _, digest in item.discs)
+    return item.hash if isinstance(item, Candidate) else item.current_hash
+
+
 def case_state(case: Case, *, library_hashes: Container[str], requested: Container[str]) -> str:
-    """Where the repair stands, from the library's hashes on the case's platform and
-    the files Wanted replacement requests point at."""
-    supported = any(c.hash in library_hashes for c in case.candidates)
-    if case.current_hash in library_hashes:
+    """Where the repair stands, from the library's identities on the case's platform
+    (see `identity`) and the files Wanted replacement requests point at."""
+    supported = any(identity(c) in library_hashes for c in case.candidates)
+    if identity(case) in library_hashes:
         if supported:
             return "both-present"
         if case.current_file and case.current_file in requested:
@@ -374,12 +384,14 @@ _PASSED = {"request": ("Approved", "Approved on the repairs page."),
 #: (a retry under way, or a choice to make), or not needed on this route.
 STATUSES = ("pending", "active", "done", "failed", "warn", "skipped")
 
+#: A set that could not be filed: nothing new is in the library, and its discs stay held.
+_UNFILED = "set was not filed"
 # Which step a failure belongs to, read from its History text. The first
 # group with a matching phrase wins; the step after the last finished one
 # takes anything unrecognised.
 _FAILURE_STEPS = (
     ("replace", ("was not retired", "old file was kept", "could not be retired", "could not delete",
-                 "set was not filed", "old folder was kept")),
+                 _UNFILED, "old folder was kept")),
     ("verify", ("retroachievements", "patch", "already in the library", "clean base",
                 "crc32", "criteria", "hash")),
     ("find", ("no usable release", "nothing matched", "search")),
@@ -401,6 +413,8 @@ _HINTS = {
                "Activity → History has the details.",
 }
 _RETRY_HINT = "Nothing to do: ROMarr tries again by itself."
+_UNFILED_HINT = ("Nothing was filed: the old folder was kept and the discs stay held. Once the cause "
+                 "is fixed, select Repair With This Release to file them.")
 _KEPT_HINT = ("The download is kept, but not imported again by itself: once the cause is fixed, "
               "Activity → Queue → Retry imports it.")
 _FILE = re.compile(r"(/[^\n]+?\.[A-Za-z0-9]{2,4})(?=\s|;|$)")
@@ -415,8 +429,12 @@ class _SetRequest:
     _START, _SET, _DISCS, _END = ("replacement for ", " with the ", "-disc set ",
                                   "; required retroachievements hashes")
 
+    #: Lowers only ASCII letters, so every offset in the result still addresses `text`
+    #: (`"İ".lower()` is two characters).
+    _FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
     def search(self, text: str):
-        lower = text.lower()
+        lower = text.translate(self._FOLD)
         end = lower.find(self._END)
         if not lower.startswith(self._START) or end < 0:
             return None
@@ -594,7 +612,8 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             mark(step, status, "Retrying" if status == "warn" else "Failed", text, detail, at)
             blocked, converted = [], []
             hint = (_RETRY_HINT if status == "warn" else
-                    _KEPT_HINT if any(p in low for p in _KEPT) else _HINTS.get(step, ""))
+                    _KEPT_HINT if any(p in low for p in _KEPT) else
+                    _UNFILED_HINT if _UNFILED in low else _HINTS.get(step, ""))
             outcome = {"stage": step, "status": status, "message": text, "hint": hint}
         elif kind == "ignored":
             if "blocklist" in detail.lower() and outcome is not None:
@@ -687,7 +706,7 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
         for row in steps.values():
             if row["status"] == "active":
                 row.update(status="pending", summary="")
-        if outcome is not None and outcome["status"] == "failed":
+        if outcome is not None and outcome["status"] == "failed" and outcome["hint"] != _UNFILED_HINT:
             outcome["hint"] = " ".join((_HINTS.get(outcome["stage"], "").replace(_ON_WANTED, "")
                                         + " Select Repair With This Release to try again.").split())
     # What needs a look now comes first; otherwise the first step stopped or running.
