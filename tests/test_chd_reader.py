@@ -209,3 +209,50 @@ def test_an_oversubscribed_huffman_tree_is_refused():
     bits = chd._Bits(bytes([0x11, 0x11, 0x11]))
     with pytest.raises(ValueError, match="tree"):
         chd._Huffman(3, 8, bits)
+
+
+def _map_at(data):
+    return struct.unpack(">Q", bytes(data[40:48]))[0]
+
+
+@pytest.mark.parametrize("field", [12, 13, 14], ids=["length-bits", "self-bits", "parent-bits"])
+def test_a_map_whose_field_widths_are_out_of_range_has_no_hash(tmp_path, field):
+    """MAME's map fields are 24 and 48 bits; a wider one is damage, not a reason to stop the scan."""
+    path = _copy(tmp_path, lambda data: data.__setitem__(_map_at(data) + field, 255))
+    with pytest.raises(ValueError, match="Invalid CHD map"):
+        _open(path)
+    assert ra.rom_hash(path, "psx", tmp_path) is None
+
+
+def test_a_map_that_runs_out_before_its_hunks_do_is_refused(tmp_path):
+    """A larger logical size asks for more hunks than the map describes; zeros past its end are not entries."""
+    def grow(data):
+        logical = struct.unpack(">Q", bytes(data[32:40]))[0]
+        data[32:40] = struct.pack(">Q", logical * 50)
+    path = _copy(tmp_path, grow)
+    with pytest.raises(ValueError, match="Truncated CHD map"):
+        _open(path)
+    assert ra.rom_hash(path, "psx", tmp_path) is None
+
+
+def test_more_hunks_than_a_dual_layer_dvd_holds_are_refused(tmp_path):
+    def grow(data):
+        hunk_bytes = struct.unpack(">I", bytes(data[56:60]))[0]
+        data[32:40] = struct.pack(">Q", hunk_bytes * (chd._MAX_HUNKS + 1))
+    with pytest.raises(ValueError, match="Invalid CHD size"):
+        _open(_copy(tmp_path, grow))
+
+
+def test_a_map_is_kept_in_flat_arrays():
+    """Millions of hunks must not cost a tuple apiece."""
+    disc = _open(DISC)
+    assert isinstance(disc.map, chd._Map) and len(disc.map) == disc.hunks
+    assert disc.map.offsets.itemsize == 8 and disc.map.lengths.itemsize >= 4
+
+
+def test_bits_read_across_byte_boundaries():
+    bits = chd._Bits(bytes([0b10110011, 0b01011100, 0xFF]))
+    assert bits.peek(3) == 0b101 and bits.read(3) == 0b101
+    assert bits.read(7) == 0b1001101 and bits.read(0) == 0
+    assert bits.read(14) == 0b01110011111111 and bits.position == 24 and not bits.overflowed()
+    assert bits.read(5) == 0 and bits.overflowed()

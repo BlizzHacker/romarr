@@ -22,6 +22,7 @@ import binascii
 import lzma
 import struct
 import zlib
+from array import array
 from collections import OrderedDict
 
 try:
@@ -41,6 +42,8 @@ _TRACK_TAGS = (b"CHT2", b"CHTR")
 _GD_TAG = b"CHGD"
 _MAX_METADATA = 256
 _MAX_HUNK = 1 << 20
+#: A dual-layer DVD in 2048-byte hunks, chdman's smallest, is 4,173,824 hunks.
+_MAX_HUNKS = 1 << 22
 _CACHE = 8
 
 # Map entry kinds (MAME chd.h).
@@ -69,24 +72,29 @@ def _track_fields(text):
 
 
 class _Bits:
-    """An MSB-first bit reader; reading past the end yields zero bits, as MAME's does."""
+    """An MSB-first bit reader; reading past the end yields zero bits, as MAME's does.
+
+    It reads the bytes themselves, so a map costs its own size in memory.
+    """
 
     def __init__(self, data):
-        self.total = len(data) * 8
-        self.text = format(int.from_bytes(data, "big"), f"0{self.total}b") if data else ""
+        self.data = bytes(data)
+        self.total = len(self.data) * 8
         self.position = 0
 
-    def read(self, count):
-        start = self.position
-        self.position += count
+    def peek(self, count):
         if not count:
             return 0
-        chunk = self.text[start:start + count]
-        return int(chunk.ljust(count, "0"), 2) if chunk else 0
+        start = self.position
+        first, last = start >> 3, (start + count + 7) >> 3
+        chunk = self.data[first:last]
+        value = int.from_bytes(chunk, "big") << 8 * (last - first - len(chunk))
+        return (value >> ((last << 3) - start - count)) & ((1 << count) - 1)
 
-    def peek(self, count):
-        chunk = self.text[self.position:self.position + count]
-        return int(chunk.ljust(count, "0"), 2) if chunk else 0
+    def read(self, count):
+        value = self.peek(count)
+        self.position += count
+        return value
 
     def overflowed(self):
         return self.position > self.total
@@ -143,6 +151,59 @@ class _Huffman:
             raise ValueError("Invalid CHD map code")
         self.bits.position += entry[1]
         return entry[0]
+
+
+def _zeros(code, count):
+    table = array(code)
+    table.frombytes(bytes(table.itemsize * count))
+    return table
+
+
+class _Map:
+    """Each hunk's (kind, length, offset, crc) in flat arrays, about 15 bytes a hunk.
+
+    A DVD CHD has millions of hunks; a tuple apiece would cost over 100 bytes each.
+    """
+
+    def __init__(self, hunks):
+        self.kinds = bytearray(hunks)
+        self.lengths, self.offsets, self.crcs = _zeros("I", hunks), _zeros("Q", hunks), _zeros("H", hunks)
+
+    def __len__(self):
+        return len(self.kinds)
+
+    def __getitem__(self, number):
+        return self.kinds[number], self.lengths[number], self.offsets[number], self.crcs[number]
+
+    def __setitem__(self, number, row):
+        self.kinds[number], self.lengths[number], self.offsets[number], self.crcs[number] = row
+
+    def __iter__(self):
+        return (self[number] for number in range(len(self)))
+
+
+class _RawMap:
+    """An uncompressed CHD's map: each hunk's place in the file, four bytes apiece, read on demand."""
+
+    def __init__(self, raw, hunk_bytes):
+        self.raw, self.hunk_bytes, self.changed = raw, hunk_bytes, {}
+
+    def __len__(self):
+        return len(self.raw) // 4
+
+    def __getitem__(self, number):
+        if not 0 <= number < len(self):
+            raise IndexError(number)
+        if number in self.changed:
+            return self.changed[number]
+        at = number * 4
+        return _NONE, self.hunk_bytes, int.from_bytes(self.raw[at:at + 4], "big") * self.hunk_bytes, None
+
+    def __setitem__(self, number, row):
+        self.changed[number] = row
+
+    def __iter__(self):
+        return (self[number] for number in range(len(self)))
 
 
 def _ecc_tables():
@@ -214,7 +275,7 @@ class ChdCd:
             raise ValueError("Not a CD CHD")
         self.hunks = -(-self.logical // self.hunk_bytes)
         self.frames_per_hunk = self.hunk_bytes // FRAME
-        if not self.hunks or self.hunks > (1 << 24):
+        if not self.hunks or self.hunks > _MAX_HUNKS:
             raise ValueError("Invalid CHD size")
         self.tracks = self._tracks()
         self.map = self._map()
@@ -266,36 +327,38 @@ class ChdCd:
         return rows
 
     def _map(self):
-        """Each hunk as (kind, length, offset, crc)."""
+        """Each hunk as (kind, length, offset, crc), in a `_Map` or `_RawMap`."""
         if not any(self.codecs[0]):
-            raw = self._read(self.map_at, self.hunks * 4)
-            return [(_NONE, self.hunk_bytes, int.from_bytes(raw[i:i + 4], "big") * self.hunk_bytes, None)
-                    for i in range(0, len(raw), 4)]
+            return _RawMap(self._read(self.map_at, self.hunks * 4), self.hunk_bytes)
         head = self._read(self.map_at, 16)
         size = int.from_bytes(head[0:4], "big")
         first = int.from_bytes(head[4:10], "big")
         crc = int.from_bytes(head[10:12], "big")
         length_bits, self_bits, parent_bits = head[12], head[13], head[14]
-        if size > 64 << 20:
+        # MAME's map entry holds a length in 24 bits and an offset in 48; an entry
+        # takes at most 7 bytes of the compressed map, a kind code included.
+        if (size > 7 * self.hunks + 1024 or length_bits > 24 or self_bits > 48
+                or parent_bits > 48):
             raise ValueError("Invalid CHD map")
         bits = _Bits(self._read(self.map_at + 16, size))
         tree = _Huffman(16, 8, bits)
-        kinds, last, repeat = [], 0, 0
-        for _ in range(self.hunks):
+        kinds, last, repeat = bytearray(self.hunks), 0, 0
+        for number in range(self.hunks):
             if repeat:
-                kinds.append(last)
                 repeat -= 1
-                continue
-            value = tree.decode()
-            if value == _RLE_SMALL:
-                repeat = 2 + tree.decode()
-            elif value == _RLE_LARGE:
-                repeat = 2 + 16 + (tree.decode() << 4)
-                repeat += tree.decode()
             else:
-                last = value
-            kinds.append(last)
-        rows, raw, at, last_self, last_parent = [], bytearray(), first, 0, 0
+                if bits.position > bits.total:
+                    raise ValueError("Truncated CHD map")
+                value = tree.decode()
+                if value == _RLE_SMALL:
+                    repeat = 2 + tree.decode()
+                elif value == _RLE_LARGE:
+                    repeat = 2 + 16 + (tree.decode() << 4)
+                    repeat += tree.decode()
+                else:
+                    last = value
+            kinds[number] = last
+        rows, raw, checked, at, last_self, last_parent = _Map(self.hunks), bytearray(), 0xFFFF, first, 0, 0
         for number, kind in enumerate(kinds):
             length = crc16 = 0
             offset = at
@@ -323,9 +386,13 @@ class ChdCd:
                 kind, offset = _PARENT, last_parent
             else:
                 raise ValueError("Invalid CHD map entry")
+            if bits.position > bits.total or offset >> 48:
+                raise ValueError("Truncated CHD map" if bits.position > bits.total else "Invalid CHD map entry")
             raw += bytes((kind,)) + length.to_bytes(3, "big") + offset.to_bytes(6, "big") + crc16.to_bytes(2, "big")
-            rows.append((kind, length, offset, crc16))
-        if _crc16(raw) != crc:
+            if len(raw) >= 1 << 16:
+                checked, raw = binascii.crc_hqx(raw, checked), bytearray()
+            rows[number] = (kind, length, offset, crc16)
+        if binascii.crc_hqx(raw, checked) != crc:
             raise ValueError("CHD map CRC mismatch")
         return rows
 
