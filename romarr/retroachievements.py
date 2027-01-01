@@ -294,7 +294,8 @@ def _pce_cd_hash(chd):
     return digest.hexdigest()
 
 
-_PS2_BOOT = re.compile(rb"^BOOT2\s*=?\s*(?:cdrom0:)?\\?([^\s;]*)", re.M)
+# rcheevos skips every backslash after the device, not only one.
+_PS2_BOOT = re.compile(rb"^BOOT2\s*=?\s*(?:cdrom0:)?\\*([^\s;]*)", re.M)
 
 
 def _ps2_hash(disc):

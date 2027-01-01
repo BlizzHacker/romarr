@@ -96,6 +96,12 @@ def test_the_boot_line_may_be_spaced_and_lowercase_free_of_the_device(tmp_path):
     assert ra.rom_hash(path, "ps2", tmp_path) == RAHASHER
 
 
+def test_the_boot_line_may_put_several_backslashes_after_the_device(tmp_path):
+    """rcheevos skips them all; one left over would make an empty folder name and no hash."""
+    path = _disc(tmp_path, cnf=b"BOOT2 = cdrom0:\\\\SLUS_209.99;1\r\n")
+    assert ra.rom_hash(path, "ps2", tmp_path) == RAHASHER
+
+
 @pytest.mark.parametrize("change", [
     pytest.param({"cnf": b"BOOT = cdrom:\\SLUS_209.99;1\r\n"}, id="a-playstation-boot-line"),
     pytest.param({"cnf": b"  BOOT2 = cdrom0:\\SLUS_209.99;1\r\n"}, id="not-at-a-line-start"),
@@ -230,3 +236,22 @@ def test_a_ps2_disc_of_another_game_is_refused(tmp_path):
     item, results = _sweep(svc, download)
     assert (item.state, item.release_fault) == ("import-failed", True), results
     assert RAHASHER in results[0]["reason"] and old.exists()
+
+
+def test_an_iso_whose_chd_would_take_the_replaced_files_name_is_filed_as_an_iso(tmp_path):
+    """`Okami (USA).chd` replaced by `Okami (USA).iso`: its CHD cannot be filed beside the old one."""
+    svc, lib, old = _repair(tmp_path, "dvd")
+    same = old.with_name("Okami (USA).chd")
+    old.rename(same)
+    client = svc._compressatorium_client()
+    svc._compressatorium_client = lambda: client
+    download = tmp_path / "dl"
+    download.mkdir()
+    _disc(download, pad=True).rename(download / "Okami (USA).iso")
+    assert svc.request_replacement("Okami", "ps2", str(same), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    assert [p.name for p in (lib / "ps2").rglob("*") if p.is_file()] == ["Okami (USA).iso"]
+    assert client.calls == [], "nothing was converted"
+    events = [(e["kind"], e["detail"]) for e in svc.store.history(50) if e["game"] == "Okami"]
+    assert any(k == "convert" and "kept as ISO" in d and "already in the library" in d for k, d in events), events
