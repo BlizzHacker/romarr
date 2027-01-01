@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 from . import payload_guard
 from .libraries import initial_library_kind, lite_install
 from .platforms import resolve, same_machine
@@ -2112,10 +2113,10 @@ def fetch(row: dict, dest_dir) -> dict:
                     if pre_block:
                         raise RuntimeError(pre_block)
                     dl_kwargs = {"headers": f.headers} if getattr(f, "headers", None) else {}
-                    saved = downloader.download(f.url,
-                                                dest / f.relative_path(),
-                                                f.size_bytes,
-                                                **dl_kwargs)
+                    saved = download_resuming(downloader, f.url,
+                                              dest / f.relative_path(),
+                                              f.size_bytes,
+                                              **dl_kwargs)
                     payload_guard.inspect_downloaded_file(
                         Path(saved),
                         plan_platform,
@@ -2129,6 +2130,73 @@ def fetch(row: dict, dest_dir) -> dict:
     finally:
         fetcher.close()
     return {"ok": True, "error": "", "files": files}
+
+
+#: Seconds to wait before each resume of a download the server cut off. Five
+#: resumes ride out a flaky mirror; a source that keeps dropping after them
+#: fails the job, and its partial file stays, so the next grab of the same
+#: release resumes from it.
+RESUME_WAITS = (5, 15, 30, 60, 120)
+
+
+class DroppedDownload(RuntimeError):
+    """A download the server kept cutting off, after every resume."""
+
+
+def _broke_off(exc: BaseException) -> bool:
+    """Whether a download failed in transit (a dropped or timed-out connection), not by refusal.
+
+    rom_hub's downloader wraps httpx's error in its DownloadError; a
+    TransportError underneath is the connection, which a Range request can
+    resume. An HTTP status, a host outside the allowlist, or a blocked
+    payload is an answer, and asking again gets the same one.
+    """
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover -- rom_hub depends on httpx
+        return False
+    return isinstance(exc.__cause__, httpx.TransportError)
+
+
+def download_resuming(downloader, url: str, dest: Path, size: int | None = None, *,
+                      sleep=time.sleep, **kwargs):
+    """`downloader.download`, resumed from the bytes on disk whenever the connection drops.
+
+    rom_hub's HttpDownloader resumes a partial file with a Range request when
+    it is asked for the same destination again, so a connection the server
+    closes halfway (archive.org does, hours into a large file) costs only the
+    wait, not the download. A file shorter than the plan's size after a clean
+    end is resumed the same way. After `RESUME_WAITS` runs out the download
+    fails as DroppedDownload, saying how far it got.
+    """
+    dest = Path(dest)
+    drops = 0
+    while True:
+        try:
+            saved = downloader.download(url, dest, size, **kwargs)
+        except Exception as exc:
+            if not _broke_off(exc):
+                raise
+            # Its type only: the message quotes the URL, and a plugin's link
+            # may carry a token.
+            last = type(exc.__cause__ or exc).__name__
+        else:
+            have = Path(saved).stat().st_size if Path(saved).exists() else 0
+            if not size or have >= size:
+                return saved
+            last = f"the server ended the file at {have} of {size} bytes"
+        if drops >= len(RESUME_WAITS):
+            have = dest.stat().st_size if dest.exists() else 0
+            host = urlparse(url).hostname or "the server"
+            of = f" of {size}" if size else ""
+            raise DroppedDownload(
+                f"{host} dropped the connection {drops + 1} times; {have}{of} bytes are "
+                f"kept and a later attempt resumes from them ({last})") from None
+        log.warning("download of %s broke off (%s); resuming in %ss",
+                    dest.name, last, RESUME_WAITS[drops])
+        sleep(RESUME_WAITS[drops])
+        drops += 1
+
 
 
 _PC_PLATFORMS = payload_guard.INSTALLER_CAPABLE_PLATFORMS
