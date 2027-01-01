@@ -173,6 +173,25 @@ def test_oidc_role_map_rejects_insecure_modes_and_duplicate_groups():
             load_oidc_roles(value, mode)
 
 
+def _unlink_once_released(path, wait=5.0):
+    """Delete a file the server just sent, once its handler has closed it.
+
+    The client has every byte before the handler's `with` block closes the
+    file; Windows refuses to delete a file that is still open.
+    """
+    import time
+
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            path.unlink()
+            return
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
 def test_member_download_stays_in_the_indexed_library(server, tmp_path):
     from types import SimpleNamespace
 
@@ -198,7 +217,7 @@ def test_member_download_stays_in_the_indexed_library(server, tmp_path):
     url = result["items"][1]["download"]
     assert call("GET", url, user="alice")[0] == 403
     assert call("GET", url, user="bob") == (200, b"synthetic cartridge")
-    rom.unlink()
+    _unlink_once_released(rom)
     assert call("GET", url, user="bob")[0] == 404
 
 
