@@ -321,16 +321,20 @@ def content_hash(data, platform, name):
                        usedforsecurity=False).hexdigest()
 
 def cache_stamp(path):
-    """A file's (size, modification time) for a hash cache; a cue sheet's count its tracks too.
+    """A file's (size, modification time) for a hash cache; a cue sheet's covers its tracks too.
 
     A cue is hashed through the bins it names, so a bin that changes must
-    change the cue's stamp. Raises OSError when the file itself is missing.
+    change the cue's stamp. Its second field is then a fingerprint of the
+    sheet's and each track's name, size and modification time, so a bin
+    replaced by one of the same size and an older time still changes it.
+    Raises OSError when the file itself is missing.
     """
     path = Path(path)
     found = path.stat()
     size, mtime = found.st_size, found.st_mtime_ns
     if path.suffix.lower() != ".cue" or size > 256 << 10:
         return size, mtime
+    parts = [("", size, mtime)]
     for line in path.read_bytes().decode("utf-8-sig", "replace").splitlines():
         match = re.fullmatch(r'\s*FILE\s+(?:"([^"]+)"|(\S+))\s+BINARY\s*', line, re.I)
         if not match:
@@ -342,8 +346,12 @@ def cache_stamp(path):
             track = (path.parent / relative).stat()
         except OSError:
             continue
-        size, mtime = size + track.st_size, max(mtime, track.st_mtime_ns)
-    return size, mtime
+        size += track.st_size
+        parts.append((relative.as_posix(), track.st_size, track.st_mtime_ns))
+    if len(parts) == 1:
+        return size, mtime
+    fingerprint = hashlib.blake2b(repr(parts).encode(), digest_size=8).digest()
+    return size, int.from_bytes(fingerprint, "big") >> 1
 
 
 def set_image(folder, platform):

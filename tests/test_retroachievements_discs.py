@@ -54,6 +54,22 @@ def test_a_cue_sheets_cache_stamp_changes_with_its_tracks(tmp_path):
     assert ra.cache_stamp(track) == (track.stat().st_size, track.stat().st_mtime_ns)
 
 
+def test_a_cue_sheets_cache_stamp_changes_when_a_track_is_replaced_with_older_times(tmp_path):
+    """A tool that keeps a file's times can swap a bin for a same-size one dated earlier than the cue."""
+    cue, _expected = _cue(tmp_path)
+    track = tmp_path / "Game Disc.bin"
+    late = cue.stat().st_mtime_ns + 10 * 10**9
+    os.utime(cue, ns=(late, late))
+    os.utime(track, ns=(late - 9 * 10**9, late - 9 * 10**9))
+    before = ra.cache_stamp(cue)
+    data = bytearray(track.read_bytes())
+    data[-1] ^= 1
+    track.write_bytes(bytes(data))
+    os.utime(track, ns=(late - 8 * 10**9, late - 8 * 10**9))
+    assert ra.cache_stamp(cue) != before
+    assert all(isinstance(field, int) and field >= 0 for field in ra.cache_stamp(cue)), "the cache stores ints"
+
+
 class _Client:
     name = romarr_name = display_name = "fake"
     protocol = "torrent"
