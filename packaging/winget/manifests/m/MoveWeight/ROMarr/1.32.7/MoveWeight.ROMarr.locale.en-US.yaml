@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.32.6
+PackageVersion: 1.32.7
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,15 +29,8 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - chore(packaging): bump all store and NAS packages to 1.32.5 by @BlizzHacker in https://github.com/BlizzHacker/romarr/pull/899
-  - feat(ui): Show Releases on Repairs cases, and keep a hand-edited release hash by @fativi in https://github.com/BlizzHacker/romarr/pull/898
-  - feat(repairs): take a patched release's clean base from a loaded DAT by @fativi in https://github.com/BlizzHacker/romarr/pull/897
-  - fix(ui): chunk Missing bulk-delete and bulk-search selections into 5000-item batches by @BlizzHacker in https://github.com/BlizzHacker/romarr/pull/901
-  - fix: address CodeQL and SonarCloud findings in Docker CI tests by @TenchiMisaki in https://github.com/BlizzHacker/romarr/pull/902
-  - ci: support secure Docker and release validation across ROMarr forks by @TenchiMisaki in https://github.com/BlizzHacker/romarr/pull/903
-  - fix(repairs): bases from the patch's own record, Remove the Unsupported Copy, and the rest of the #897/#898 reviews by @fativi in https://github.com/BlizzHacker/romarr/pull/904
-  - ci: support secure Android release rehearsals on forks by @TenchiMisaki in https://github.com/BlizzHacker/romarr/pull/906
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.6
+  - See the release notes for details.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.32.7
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
