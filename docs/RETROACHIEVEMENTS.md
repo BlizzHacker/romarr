@@ -60,6 +60,7 @@ And discs, hashed as rcheevos hashes them:
 | TurboGrafx-CD / PC Engine CD | `.chd` only | the boot header's title, then the boot program it points to |
 | PlayStation 2 | CD or DVD `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the `BOOT2` executable's name and bytes |
 | PSP | DVD `.chd`, `.iso` (not `.cso`) | `PSP_GAME/PARAM.SFO`, then `PSP_GAME/SYSDIR/EBOOT.BIN` |
+| GameCube | `.rvz`, full `.iso` or `.gcm` (not NKit, `.gcz` or `.wia`) | the disc and apploader headers, then main.dol's segments |
 
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
@@ -71,7 +72,13 @@ A CHD with a parent or another codec has no hash, nor has a compressed one
 whose map or a hunk the hash reads is damaged. An uncompressed CHD's map and
 hunks carry no CRC, so damage there is not necessarily noticed. Only the
 hunks the hash needs are read, so a hash does not show the rest of the disc
-is intact. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
+is intact. An RVZ is read without dolphin-tool, the same way: ROMarr
+decodes only the groups it needs (GameCube discs, compressed with Zstandard,
+LZMA, LZMA2 or bzip2, or stored; Zstandard needs Python 3.14) and rebuilds the
+padding RVZ keeps as a seed. RVZ keeps no checksum of its data, so a damaged
+group that still decompresses gives a hash that matches nothing. A Wii disc
+or a WIA file has no hash, and an NKit image, whose padding was removed,
+hashes to nothing RetroAchievements knows. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
 download, cannot be checked yet, so a repair refuses it rather than file it
 unchecked. A TurboGrafx-CD CHD whose data track has a pregap
 the image does not store, or a GameExpress disc, has no hash, since RAHasher
