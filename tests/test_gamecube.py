@@ -204,6 +204,24 @@ def test_without_a_converter_the_iso_is_filed_as_delivered(tmp_path):
     assert any(k == "convert" and "kept as ISO, not converted to RVZ" in d for k, d in _events(svc))
 
 
+
+def test_an_iso_whose_rvz_would_take_the_replaced_files_name_is_filed_as_an_iso(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    same = old.with_name("Pikmin (USA).rvz")
+    old.rename(same)
+    service = Dolphin()
+    svc._compressatorium_client = lambda: service
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Pikmin (USA).iso").write_bytes(_padded(_image()))
+    assert svc.request_replacement("Pikmin", "ngc", str(same), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    assert [p.name for p in (lib / "ngc").iterdir()] == ["Pikmin (USA).iso"] and service.calls == []
+    assert any(k == "convert" and "kept as ISO, not converted to RVZ" in d and "already in the library" in d
+               for k, d in _events(svc)), _events(svc)
+
+
 def test_a_gamecube_disc_of_another_game_is_refused(tmp_path):
     svc, lib, old = _repair(tmp_path)
     download = tmp_path / "dl"
