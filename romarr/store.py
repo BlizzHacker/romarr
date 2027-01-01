@@ -1516,17 +1516,34 @@ class Store:
             return copy.deepcopy(found) if found else {}
 
     def update_disc_set(self, game: str, platform: str, disc_set: dict, names: list[str]) -> bool:
-        """Record a set request's held discs and the release names still to search for."""
+        """Record a set request's held discs and the release names still to search for.
+
+        Only while the stored request is still the one `disc_set` was read
+        from (its `request`): False when it changed meanwhile, so a snapshot
+        taken before a long hash never overwrites a newer repair's choice.
+        """
         with self._lock:
             item = next((w for w in self.wanted
                          if w.game.lower() == game.lower() and w.platform == platform
                          and w.disc_set), None)
-            if item is None:
+            if item is None or item.disc_set.get("request") != disc_set.get("request"):
                 return False
             item.disc_set = dict(disc_set)
             item.release_names = list(names)
         self.save()
         return True
+
+    def finish_disc_set(self, game: str, platform: str, request: str) -> bool:
+        """Drop a set request from Wanted once its set is filed, only if it is still that request."""
+        with self._lock:
+            before = len(self.wanted)
+            self.wanted = [w for w in self.wanted
+                           if not (w.game.lower() == game.lower() and w.platform == platform
+                                   and w.disc_set.get("request") == request)]
+            changed = len(self.wanted) != before
+        if changed:
+            self.save()
+        return changed
 
     def release_names(self, game: str, platform: str) -> list[str]:
         """The release names a Wanted entry's search tries first, or []."""

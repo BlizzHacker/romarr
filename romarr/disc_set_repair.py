@@ -201,8 +201,11 @@ def playlist_text(names: Sequence[str]) -> str:
 
 
 def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
-             check: Callable[[Path], str | None]) -> Path:
+             check: Callable[[Path], str | None], *, name: str = "") -> Path:
     """Publish verified discs as `parent/<title>/`, with a playlist; return the folder.
+
+    `name`, when given, is the folder's name instead (the playlist keeps the
+    title's), for a set that must wait beside an old folder of its own name.
 
     `held` is each disc in order, with the hash it must have. Each is copied
     into a private staging folder inside `parent`, and its hash is checked
@@ -217,7 +220,8 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
     renamed only while it is still the one ROMarr made, so a staging folder
     swapped for a link writes nothing elsewhere.
     """
-    name = folder_name(title)
+    playlist = folder_name(title)
+    name = folder_name(name) if name else playlist
     target = Path(parent) / name
     if target.exists() or target.is_symlink():
         raise FileExistsError(f"{target} already exists")
@@ -238,7 +242,7 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
                 raise ValueError(f"{source.name} has RetroAchievements hash {found}, "
                                  f"not {expected}, where it was copied; nothing was filed")
             names.append(source.name)
-        _write(staging, f"{name}{PLAYLIST}", fds, text=playlist_text(names))
+        _write(staging, f"{playlist}{PLAYLIST}", fds, text=playlist_text(names))
         # A private staging folder is made 0700; the filed one is like its neighbours.
         mode = stat.S_IMODE(os.stat(parent).st_mode)
         if fds:
@@ -262,6 +266,26 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
         for fd in fds:
             os.close(fd)
     return target
+
+
+def holds_set(folder: Path, title: str, hashes: Sequence[str], check: Callable[[Path], str | None]) -> bool:
+    """Whether `folder` is this set as `file_set` files it: its discs in order with these hashes, its playlist.
+
+    So a set filed before ROMarr stopped is recognised on the next attempt,
+    and any other folder of that name is still never filed over.
+    """
+    folder = Path(folder)
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return False
+        playlist = folder / f"{folder_name(title)}{PLAYLIST}"
+        discs = set_discs(folder, {".chd"})
+        names = {p.name for p in folder.iterdir()}
+    except (OSError, ValueError):
+        return False
+    if not playlist.is_file() or names != {p.name for p in discs} | {playlist.name} or len(discs) != len(hashes):
+        return False
+    return [check(p) for p in discs] == list(hashes)
 
 
 def _write(folder: Path, name: str, fds: list[int], *, source: Path | None = None, text: str = "") -> None:

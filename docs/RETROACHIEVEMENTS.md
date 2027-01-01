@@ -302,7 +302,15 @@ case's `key` and the release's `hash`):
   filed (a folder with its name is in the way, say), the old folder stays,
   the discs stay held, the request stops searching, and **Repair With This
   Release** files the held discs once the cause is fixed, without
-  downloading them again.
+  downloading them again. A set named exactly like the old folder is filed
+  beside it as `<name> (replacement)` and takes the name once the old
+  folder is gone. If ROMarr stops partway, the next attempt (**Repair With
+  This Release**, or the request's next search) recognises a set already
+  filed by its discs' hashes and finishes, never filing it twice; any
+  other folder of that name is still never filed over. While a set is being
+  filed, choosing a set for the same game again is refused until it
+  finishes, and work begun for an earlier request never changes a newer
+  one or its held discs.
 - **A patched release with no base known at all**, such as a fix patch made
   for the very release you have, is built from the case's own file. So is
   one whose base is the case's own file. ROMarr
