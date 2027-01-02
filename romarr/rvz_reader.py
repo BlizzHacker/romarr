@@ -32,6 +32,18 @@ NONE, BZIP2, LZMA, LZMA2, ZSTD = 0, 2, 3, 4, 5
 BLOCK = 0x8000
 #: Chunks past this are refused rather than held in memory (Dolphin writes up to 2 MiB).
 MAX_CHUNK = 32 << 20
+#: Limits on what a header may ask for, checked before anything is read or
+#: decompressed. A GameCube disc is 1,459,978,240 bytes; 108 real RVZs (January
+#: 2027) had one raw entry, at most 11,139 groups, packed groups no larger than
+#: their data and stored groups no larger than what they hold.
+MAX_DISC = 2 << 30
+MAX_RAWS = 64
+MAX_GROUPS = -(-MAX_DISC // BLOCK) + MAX_RAWS
+
+
+def _slack(size: int) -> int:
+    """How far compressed or packed data may exceed `size` bytes and still be believed."""
+    return size + (size >> 3) + 1024
 
 _K, _J = 521, 32
 
@@ -71,6 +83,7 @@ class RvzDisc:
 
     def __init__(self, stream):
         self.stream = stream
+        self.length = stream.seek(0, 2)
         head = self._read(0, _HEAD)
         if head[:4] != MAGIC:
             raise ValueError("Not an RVZ file")
@@ -85,6 +98,8 @@ class RvzDisc:
         if hashlib.sha1(disc, usedforsecurity=False).digest() != head[16:36]:  # NOSONAR - RVZ stores its headers' SHA-1s
             raise ValueError("RVZ disc header is damaged")
         self.size = struct.unpack(">Q", head[36:44])[0]
+        if self.size > MAX_DISC:
+            raise ValueError("RVZ disc is larger than a GameCube disc")
         disc_type, self.compression, _level, self.chunk = struct.unpack(">IIiI", disc[:16])
         if disc_type != 1:
             raise ValueError("Not a GameCube RVZ")
@@ -99,6 +114,10 @@ class RvzDisc:
         if not (BLOCK <= chunk <= MAX_CHUNK and (chunk & (chunk - 1) == 0 or chunk % (2 << 20) == 0)):
             raise ValueError("RVZ chunk size is invalid")
         self._filters = self._lzma_filters(disc[0xD4], disc[0xD5:0xDC])
+        if raws > MAX_RAWS or groups > MAX_GROUPS:
+            raise ValueError("RVZ names more data entries than a GameCube disc has")
+        if raw_size > _slack(raws * 24) or group_size > _slack(groups * 12):
+            raise ValueError("RVZ table is larger than its entries")
         table = self._decompress(self._read(raw_at, raw_size), raws * 24)
         self.raw = []
         for n in range(raws):
@@ -115,6 +134,8 @@ class RvzDisc:
         self._cached = (None, b"")
 
     def _read(self, offset, length):
+        if offset < 0 or length < 0 or offset + length > self.length:
+            raise ValueError("RVZ file is truncated")
         self.stream.seek(offset)
         data = self.stream.read(length)
         if len(data) != length:
@@ -162,10 +183,13 @@ class RvzDisc:
 
     def _group(self, number, disc_offset, length):
         """Group `number`'s `length` bytes, which start `disc_offset` bytes into the disc."""
-        if self._cached[0] == number:
+        key = (number, disc_offset, length)
+        if self._cached[0] == key:
             return self._cached[1]
         at4, stored, packed = self.groups[number]
         compressed, stored = stored >> 31, stored & 0x7FFFFFFF
+        if packed > _slack(length) or stored > _slack(max(packed, length)):
+            raise ValueError("RVZ group is larger than the data it holds")
         if not stored:
             data = bytes(length)
         else:
@@ -181,7 +205,7 @@ class RvzDisc:
                 raise ValueError("RVZ stored group is short")
             else:
                 data = data[:length]
-        self._cached = (number, data)
+        self._cached = (key, data)
         return data
 
     def read(self, offset, length):
@@ -194,6 +218,8 @@ class RvzDisc:
                 piece = self.dhead[offset:min(0x80, offset + length)]
             else:
                 piece = self._from_raw(offset, length)
+            if not piece:
+                raise ValueError("RVZ data entries do not cover this part of the disc")
             out += piece
             offset += len(piece)
             length -= len(piece)

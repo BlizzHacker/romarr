@@ -144,3 +144,58 @@ def test_zstandard_needs_python_3_14(monkeypatch):
     with pytest.raises(ValueError, match="Python 3.14"):
         _open("zstd")
     assert hashlib.sha1(_open("lzma").read(0, SIZE)).hexdigest() == DATA_SHA1
+
+
+# -- a header asks for more than a GameCube disc holds: refused before anything is made --
+
+@pytest.mark.parametrize("field, value, message", [
+    pytest.param(0xB4, ">I", "more data entries", id="raw-entries"),
+    pytest.param(0xC4, ">I", "more data entries", id="groups"),
+    pytest.param(0xC0, ">I", "table is larger", id="raw-table-bytes"),
+    pytest.param(0xD0, ">I", "table is larger", id="group-table-bytes"),
+])
+def test_table_sizes_past_a_gamecube_discs_are_refused(field, value, message):
+    def inflate(data):
+        struct.pack_into(value, data, 0x48 + field, 0x7FFFFFF0)
+    with pytest.raises(ValueError, match=message):
+        rvz.RvzDisc(_rewrite("none", inflate))
+
+
+def test_a_disc_larger_than_a_gamecube_disc_is_refused():
+    def inflate(data):
+        struct.pack_into(">Q", data, 36, 8 << 30)
+    with pytest.raises(ValueError, match="larger than a GameCube disc"):
+        rvz.RvzDisc(_rewrite("none", inflate))
+
+
+def test_a_group_claiming_more_packed_bytes_than_it_holds_is_refused_before_decoding():
+    disc = _open("none")
+    group_at = struct.unpack_from(">Q", (FIXTURES / "gc_none.rvz").read_bytes(), 0x48 + 0xC8)[0]
+    packed = next(n for n, g in enumerate(disc.groups) if g[2])
+
+    def inflate(data):
+        struct.pack_into(">I", data, group_at + packed * 12 + 8, 16 << 20)
+    with pytest.raises(ValueError, match="larger than the data it holds"):
+        rvz.RvzDisc(_rewrite("none", inflate, rehash=False)).read(packed * 0x8000, 16)
+
+
+def test_one_group_read_for_two_lengths_is_decoded_for_each_and_never_loops():
+    """Two data entries naming one group with different lengths: no stale cache, no endless read."""
+    import threading
+
+    disc = _open("none")
+    # Group 2 is stored whole: read first as a 0x100-byte tail, then as a full group.
+    disc.raw = [(0, 0x10100, 0, 3), (0x20000, 0x8000, 2, 1)]
+    done = []
+
+    def reads():
+        try:
+            disc.read(0x10000, 16)
+            disc.read(0x20200, 16)
+            done.append("read")
+        except ValueError:
+            done.append("refused")
+    worker = threading.Thread(target=reads, daemon=True)
+    worker.start()
+    worker.join(5)
+    assert done, "the read made no progress"
