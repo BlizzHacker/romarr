@@ -177,8 +177,9 @@ def _dreamcast_hash(chd):
     disc, and is read from whichever track holds it, usually the last. As in
     `rc_hash_cd_file`, the file's own length is hashed, up to 64 MiB.
     """
-    if len(chd.tracks) < 3 or chd_reader.DATA_OFFSET.get(chd.tracks[2]["type"].upper()) is None:
-        return None
+    if (not chd.gdrom or len(chd.tracks) < 3
+            or chd_reader.DATA_OFFSET.get(chd.tracks[2]["type"].upper()) is None):
+        return None  # a GD-ROM, as chdman writes one from a GDI, with its CHGD track metadata
     first = chd.tracks[2]["lba"]
     disc = _Disc(chd_reader.SectorStream(chd), 0, ((2048, 0),), volume=first + 16)
     meta = disc.sector(first)[:256]

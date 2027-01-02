@@ -162,6 +162,16 @@ def test_a_cd_chd_is_not_a_dreamcast_disc(tmp_path):
     assert ra.rom_hash(path, "dc", tmp_path) is None
 
 
+def test_a_chd_without_gd_rom_track_metadata_is_not_a_dreamcast_disc(tmp_path):
+    """The same disc with CD track metadata (CHT2) instead of GD-ROM's (CHGD) has no hash."""
+    path, _ = _disc(tmp_path)
+    assert ra.rom_hash(path, "dc", tmp_path) is not None
+    path.write_bytes(path.read_bytes().replace(b"CHGD", b"CHT2"))
+    with path.open("rb") as stream:
+        assert not chd.ChdCd(stream).gdrom
+    assert ra.rom_hash(path, "dc", tmp_path) is None
+
+
 def test_the_tracks_know_where_they_are_on_the_disc(tmp_path):
     path, _ = _disc(tmp_path)
     with path.open("rb") as stream:
