@@ -60,6 +60,7 @@ And discs, hashed as rcheevos hashes them:
 | TurboGrafx-CD / PC Engine CD | `.chd` only | the boot header's title, then the boot program it points to |
 | PlayStation 2 | CD or DVD `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the `BOOT2` executable's name and bytes |
 | PSP | DVD `.chd`, `.iso` (not `.cso`) | `PSP_GAME/PARAM.SFO`, then `PSP_GAME/SYSDIR/EBOOT.BIN` |
+| GameCube | `.rvz`, full `.iso` or `.gcm` (not NKit, `.gcz` or `.wia`) | the disc and apploader headers, then main.dol's segments |
 
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
@@ -71,7 +72,13 @@ A CHD with a parent or another codec has no hash, nor has a compressed one
 whose map or a hunk the hash reads is damaged. An uncompressed CHD's map and
 hunks carry no CRC, so damage there is not necessarily noticed. Only the
 hunks the hash needs are read, so a hash does not show the rest of the disc
-is intact. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
+is intact. An RVZ is read without dolphin-tool, the same way: ROMarr
+decodes only the groups it needs (GameCube discs, compressed with Zstandard,
+LZMA, LZMA2 or bzip2, or stored; Zstandard needs Python 3.14) and rebuilds the
+padding RVZ keeps as a seed. RVZ keeps no checksum of its data, so a damaged
+group that still decompresses gives a hash that matches nothing. A Wii disc
+or a WIA file has no hash, and an NKit image, whose padding was removed,
+hashes to nothing RetroAchievements knows. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
 download, cannot be checked yet, so a repair refuses it rather than file it
 unchecked. A TurboGrafx-CD CHD whose data track has a pregap
 the image does not store, or a GameExpress disc, has no hash, since RAHasher
@@ -290,7 +297,12 @@ case's `key` and the release's `hash`):
   the release's name. Without Compressatorium, or when chdman is unavailable
   or the conversion fails, the download is filed as delivered (a cue/bin set
   in its own folder). A PSP ISO is filed as delivered for now: the Conversion
-  page's format table records PPSSPP as reading CSO, not CHD. Either way
+  page's format table records PPSSPP as reading CSO, not CHD. A GameCube
+  disc replacing an RVZ keeps RVZ the same way: releases that say they are
+  RVZs (`[RVZ]`, `.rvz`) are tried first, and an ISO is converted to RVZ by
+  Compressatorium's dolphin-tool (`dolphin_rvz`), restored, compared byte for
+  byte, and hashed again before it is filed; a `.gcm` is filed as delivered,
+  since dolphin-tool there takes an `.iso`. Either way
   History records a `convert` event saying which, and the case's **Verify**
   step shows it. Compressatorium must see the library at the paths ROMarr
   uses and be able to write in ROMarr's staging folders (run it as ROMarr's
@@ -301,7 +313,9 @@ case's `key` and the release's `hash`):
   numbered 1 to N without a gap, one hash per disc, such as `Shenmue
   (Europe) (En,Fr,De,Es)` Discs 1 to 3. A bonus disc without a number
   (`Shenmue Passport`) is not part of one, and one disc of several never
-  replaces one disc. The request requires every disc's hash and searches for
+  replaces one disc (a multi-disc GameCube or PSP game is not repaired as a
+  set yet: the discs are held as CHDs, which GameCube has no hash for and
+  PPSSPP is not recorded as reading). The request requires every disc's hash and searches for
   the discs by name, one at a time. Each download that has one of them is
   held in `held-discs/` beside ROMarr's data, outside the library, so RomM
   and your frontends never see part of a set; History records a `held`
