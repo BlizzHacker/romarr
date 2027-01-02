@@ -14,12 +14,12 @@ from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit
 import zipfile
 
-from . import chd_reader
+from . import chd_reader, rvz_reader
 
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
            "genesis-slash-megadrive": 1, "dc": 40, "segacd": 9,
-           "turbografx-16-slash-pc-engine-cd": 76, "ps2": 21, "psp": 41}
+           "turbografx-16-slash-pc-engine-cd": 76, "ps2": 21, "psp": 41, "ngc": 16}
 FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "gba": {".gba"}, "nes": {".nes"},
            "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
            # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
@@ -35,7 +35,9 @@ FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "g
            # A CD or DVD CHD, an ISO, or a CD's cue sheet with its bin.
            "ps2": {".chd", ".iso", ".cue", ".bin"},
            # A UMD as a DVD CHD or an ISO; not a CSO, which ROMarr does not read.
-           "psp": {".chd", ".iso"}}
+           "psp": {".chd", ".iso"},
+           # Dolphin's RVZ, or a full ISO (an NKit ISO is shrunk and hashes differently).
+           "ngc": {".rvz", ".iso", ".gcm"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
@@ -46,7 +48,7 @@ CARTRIDGES = {"snes", "gba", "nes", "gb", "gbc", "sms", "gamegear", "genesis-sla
 #: a CUE with its tracks), never from bytes in memory, so patching stays
 #: cartridge-only. A Dreamcast disc is read from a CHD only: a downloaded
 #: cue/bin or GDI set cannot be checked yet, so it is refused, never filed.
-DISCS = {"psx", "dc", "segacd", "turbografx-16-slash-pc-engine-cd", "ps2", "psp"}
+DISCS = {"psx", "dc", "segacd", "turbografx-16-slash-pc-engine-cd", "ps2", "psp", "ngc"}
 #: Library backends name some platforms their own way: RomM files Genesis
 #: games under `genesis` and TurboGrafx-CD games under `turbografx-cd`, and
 #: ROMarr reads a library row's platform as given.
@@ -342,6 +344,45 @@ def _psp_hash(disc):
     return digest.hexdigest()
 
 
+#: A GameCube disc header holds this magic word at 0x1C (Wii discs hold theirs at 0x18).
+_GAMECUBE = b"\xc2\x33\x9f\x3d"
+
+
+def _gamecube_hash(disc, size):
+    """RetroAchievements' GameCube hash: the disc and apploader headers, then main.dol's segments.
+
+    As rcheevos `rc_hash_gamecube`: the first 0x2440 bytes, the apploader's
+    0x20-byte header, body and trailer (at most 1 MiB in all), then each of
+    main.dol's 7 code and 11 data segments at the disc offsets its header
+    gives. `disc` is a seekable stream of the disc's bytes, `size` its length.
+    rcheevos reads past the end without noticing; a disc whose header points
+    there has no hash here.
+    """
+    def read(offset, length):
+        if offset + length > size:
+            raise ValueError("GameCube disc is shorter than its header says")
+        disc.seek(offset)
+        data = disc.read(length)
+        if len(data) != length:
+            raise ValueError("GameCube disc is shorter than its header says")
+        return data
+
+    if read(0x1C, 4) != _GAMECUBE:
+        return None
+    body, trailer = int.from_bytes(read(0x2454, 4), "big"), int.from_bytes(read(0x2458, 4), "big")
+    header = read(0, min(0x2440 + 0x20 + body + trailer, 1 << 20))
+    digest = hashlib.md5(header, usedforsecurity=False)  # nosec B324: public content identifier
+    dol = read(int.from_bytes(header[0x420:0x424], "big"), 0xD8)
+    for ix in range(18):
+        offset = int.from_bytes(dol[ix * 4:ix * 4 + 4], "big")
+        length = int.from_bytes(dol[0x90 + ix * 4:0x94 + ix * 4], "big")
+        while length:
+            step = min(length, 1 << 20)
+            digest.update(read(offset, step))
+            offset, length = offset + step, length - step
+    return digest.hexdigest()
+
+
 def _boot_hash(disc):
     """RetroAchievements' PlayStation hash: the boot executable's name, then its bytes."""
     digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
@@ -549,6 +590,12 @@ def rom_hash(path, platform, root):
         if ALIASES.get(platform, platform) == "turbografx-16-slash-pc-engine-cd":
             with path.open("rb") as stream:
                 return _pce_cd_hash(chd_reader.ChdCd(stream))
+        if platform == "ngc":
+            with path.open("rb") as stream:
+                if path.suffix.lower() == ".rvz":
+                    disc = rvz_reader.RvzDisc(stream)
+                    return _gamecube_hash(rvz_reader.RvzStream(disc), disc.size)
+                return _gamecube_hash(stream, stream.seek(0, 2))
         hasher = {"ps2": _ps2_hash, "psp": _psp_hash}.get(platform, _boot_hash)
         if path.suffix.lower() == ".chd":
             with path.open("rb") as stream:
