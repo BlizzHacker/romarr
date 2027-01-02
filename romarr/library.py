@@ -2449,12 +2449,13 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     the staged bytes and return a new file name (same suffix) to publish them
     under, as a patched base is; otherwise it returns None.
     `staged_convert`, when given, is called with a staged set folder and the
-    library path the set would take, after `staged_check` passes it. It may
-    return one regular file it wrote inside
-    that folder (a CHD made from a cue/bin). The import then publishes that
-    file alone, named for the set with the file's suffix, beside where the set
-    folder would have gone, once `staged_check` passes the file too. None
-    publishes the set as delivered.
+    library path the set would take, after `staged_check` passes it, or with
+    the staging folder of a single file and the path it would take without
+    its suffix. It may return one regular file it wrote inside that folder (a
+    CHD made from a cue/bin or an ISO). The import then publishes that file
+    alone, named for the set or the file with the new file's suffix, beside
+    where the set would have gone, once `staged_check` passes the file too.
+    None publishes what was delivered.
     """
     if not download.exists():
         msg = (
@@ -2783,6 +2784,35 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                                 if reason:
                                     results.append(ImportResult(False, destination, reason, verification=verdict))
                                     continue
+                    converted = (staged_convert(Path(staging), destination.with_suffix(""))
+                                 if staged_convert is not None else None)
+                    if converted is not None:
+                        # A disc image that replaces a CHD is published as the
+                        # CHD made from it, checked again, under the image's name.
+                        # The delivered image's SHA-1 says nothing of the CHD's.
+                        converted_sha1 = _converted_duplicate(Path(converted), hash_index, published_hashes,
+                                                              duplicate_roots or (library_root,))
+                        if isinstance(converted_sha1, ImportResult):
+                            results.append(converted_sha1)
+                            continue
+                        final, published, replaced = _publish_converted_set(
+                            Path(converted), Path(staging), destination.with_suffix(""), overwrite,
+                            staged_check)
+                        if not published:
+                            results.append(ImportResult(False, final, _existing_destination(final)))
+                            continue
+                        if not replaced:
+                            newly_published_files.append(final)
+                        if converted_sha1:
+                            from .hashes import Entry
+                            published_hashes[converted_sha1] = Entry(converted_sha1, final.stem, platform.slug,
+                                                                     path=str(final.absolute()))
+                        log.info("imported %s as %s", chosen.primary, final)
+                        results.append(ImportResult(
+                            True, final, verification=Match(
+                                UNKNOWN, detail="converted from the verified image by the staged conversion"),
+                            sha1=converted_sha1, **_transfer_summary(source)))
+                        continue
                     existed_before = destination.exists() or destination.is_symlink()
                     publish_staged(staged, destination, overwrite)
                     if not existed_before:

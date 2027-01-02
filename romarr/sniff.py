@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import nup
 
@@ -37,6 +37,10 @@ class Sniffed:
 
     platform: str
     detail: str
+    #: A second platform the same header fits, when it cannot separate the two.
+    also: str = ""
+    #: The file inside an archive that was read, if it came from one.
+    member: str = ""
 
 
 def _at(blob: bytes, offset: int, marker: bytes) -> bool:
@@ -119,7 +123,7 @@ def identify(head: bytes) -> Sniffed | None:
                        (b"\x01\xc0\x0b\xb1", "GCZ")):
         if _at(head, 0x00, magic):
             return Sniffed("ngc", f"{fmt} compressed disc image "
-                                  f"(GameCube or Wii)")
+                                  f"(GameCube or Wii)", also="wii")
 
     # Sega's optical formats name themselves in the first sector. The offset
     # differs between a 2048-byte user-data rip and a 2352-byte raw one, so
@@ -155,7 +159,7 @@ def identify(head: bytes) -> Sniffed | None:
             window = head[descriptor:descriptor + 64]
             if b"PLAYSTATION" in window:
                 return Sniffed("psx", "ISO9660 with a PLAYSTATION volume "
-                                      "identifier (PlayStation or PS2)")
+                                      "identifier (PlayStation or PS2)", also="ps2")
 
     # A raw image whose sync marks are present but whose volume identifier
     # names nothing known. Worth nothing on its own: "this is a CD" does not
@@ -339,8 +343,8 @@ def identify_archive(path) -> Sniffed | None:
                 with archive.open(info) as member:
                     got = identify(member.read(HEAD_BYTES))
                 if got is not None:
-                    return Sniffed(got.platform,
-                                   f"{got.detail}, inside {path.suffix}")
+                    return replace(got, detail=f"{got.detail}, inside {path.suffix}",
+                                   member=info.filename)
                 # Only the first plausible member is worth reading: a
                 # multi-ROM archive is one platform's worth of games, and
                 # walking all of them would turn a scan into a decompression.
@@ -413,8 +417,8 @@ def _identify_via_bsdtar(path) -> Sniffed | None:
     got = identify(head or b"")
     if got is None:
         return None
-    return Sniffed(got.platform,
-                   f"{got.detail}, inside {pathlib.Path(str(path)).suffix}")
+    return replace(got, member=member,
+                   detail=f"{got.detail}, inside {pathlib.Path(str(path)).suffix}")
 
 #: Below this a file is too small for the probe to say anything useful: a
 #: legitimate small ROM is mostly content, and padding at both ends is normal.

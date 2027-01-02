@@ -8,6 +8,7 @@ library holds and which replacements are on Wanted; nothing here is stored.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Container, Iterable, Mapping
@@ -37,6 +38,9 @@ class Candidate:
     english: str = ""
     patch_url: str = ""
     patch_base_hash: str = ""
+    #: A multi-disc set's discs in order, as (release name, hash); () for one release.
+    #: `hash` is then disc 1's, which identifies the set among the game's releases.
+    discs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -53,10 +57,21 @@ class Case:
     candidates: tuple[Candidate, ...]
     #: Where the case came from: a sorted subset of ("handoff", "romarr").
     sources: tuple[str, ...]
+    #: A multi-disc game's discs in order, as (file name, hash); () for one file.
+    #: `current_file` is then the game's folder and `current_hash` disc 1's hash.
+    discs: tuple[tuple[str, str], ...] = ()
 
     @property
     def key(self) -> str:
-        return f"{self.platform}:{self.current_hash}"
+        """The case's name on the page and in the API: its platform and `identity`.
+
+        A set's every disc counts, as a short digest after disc 1's hash, so
+        two folders sharing disc 1 are two cases and a long set stays short.
+        """
+        if not self.discs:
+            return f"{self.platform}:{self.current_hash}"
+        whole = hashlib.blake2b(identity(self).encode(), digest_size=8).hexdigest()
+        return f"{self.platform}:{self.current_hash}+{whole}"
 
     def to_dict(self) -> dict:
         """Plain JSON-ready data for the case."""
@@ -70,11 +85,33 @@ class Case:
             "current_name": self.current_name,
             "candidates": [
                 {"name": c.name, "hash": c.hash, "english": c.english,
-                 "patch_url": c.patch_url, "patch_base_hash": c.patch_base_hash}
+                 "patch_url": c.patch_url, "patch_base_hash": c.patch_base_hash,
+                 **({"discs": _disc_rows(c.discs)} if c.discs else {})}
                 for c in self.candidates
             ],
             "sources": list(self.sources),
+            **({"discs": _disc_rows(self.discs)} if self.discs else {}),
         }
+
+
+def _disc_rows(discs: tuple[tuple[str, str], ...]) -> list[dict]:
+    return [{"disc": n, "name": name, "hash": digest} for n, (name, digest) in enumerate(discs, 1)]
+
+
+def _discs(raw: object) -> tuple[tuple[str, str], ...] | None:
+    """A set's discs, from rows with a name and a hash, in order; () for none, None when malformed."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or len(raw) > MAX_CANDIDATES:
+        return None
+    out = []
+    for row in raw:
+        name = _text(row.get("name")) if isinstance(row, Mapping) else ""
+        digest = _hash(row.get("hash")) if isinstance(row, Mapping) else ""
+        if not name or not digest:
+            return None
+        out.append((name, digest))
+    return tuple(out) if len(out) >= 2 else None
 
 
 def _hash(value: object) -> str:
@@ -130,11 +167,15 @@ def _scan_candidate(release: object) -> Candidate | None:
     if not name or not digest:
         return None
     english = release.get("english")
+    discs = _discs(release.get("discs"))
+    if discs is None or (discs and discs[0][1] != digest):
+        return None
     return Candidate(
         name, digest,
         english if isinstance(english, str) and english in _SCAN_ENGLISH else "",
-        _patch(release.get("patch_url")),
-        _hash(release.get("patch_base_hash")),
+        "" if discs else _patch(release.get("patch_url")),
+        "" if discs else _hash(release.get("patch_base_hash")),
+        discs,
     )
 
 
@@ -193,12 +234,18 @@ def cases_from_scan(entries: Iterable[Mapping[str, object]]) -> list[Case]:
         if (not platform or not digest or not path or not _is_id(entry.get("game_id"))
                 or not isinstance(releases, list)):
             continue
+        discs = _discs(entry.get("discs"))
+        if discs is None or (discs and discs[0][1] != digest):
+            continue
         candidates = _candidates(releases, _scan_candidate)
+        if discs:
+            # A set is replaced only by a whole set.
+            candidates = tuple(c for c in candidates if c.discs)
         if not candidates:
             continue
         cases.append(Case(platform, entry["game_id"], _text(entry.get("title")), digest,
                           path, _text(entry.get("name")) or _basename(path),
-                          candidates, ("romarr",)))
+                          candidates, ("romarr",), discs))
     return cases
 
 
@@ -230,7 +277,8 @@ def _merge_candidate(first: Candidate, second: Candidate) -> Candidate:
     english = first.english if _RANK.get(first.english, 0) >= _RANK.get(second.english, 0) else second.english
     return Candidate(first.name or second.name, first.hash, english,
                      first.patch_url or second.patch_url,
-                     first.patch_base_hash or second.patch_base_hash)
+                     first.patch_base_hash or second.patch_base_hash,
+                     first.discs or second.discs)
 
 
 def _merge_candidates(first: Iterable[Candidate], second: Iterable[Candidate]) -> tuple[Candidate, ...]:
@@ -255,16 +303,26 @@ def _combine(first: Case, second: Case) -> Case:
         first.current_name or second.current_name,
         _merge_candidates(first.candidates, second.candidates),
         tuple(sorted(set(first.sources) | set(second.sources))),
+        first.discs or second.discs,
     )
 
 
 def merge_cases(*groups: Iterable[Case]) -> list[Case]:
-    """One case per platform and hash, keeping first-seen order."""
+    """One case per platform and `identity`, keeping first-seen order.
+
+    Two sets sharing disc 1 stay two cases. A single file's case naming a
+    set's disc 1, as a handoff may, joins the first set seen with it.
+    """
     order: list[tuple[str, str]] = []
     merged: dict[tuple[str, str], Case] = {}
+    first_discs: dict[tuple[str, str], tuple[str, str]] = {}
     for group in groups:
         for case in group:
-            key = (case.platform, case.current_hash)
+            key = (case.platform, identity(case))
+            if case.discs:
+                first_discs.setdefault((case.platform, case.current_hash), key)
+            elif key not in merged:
+                key = first_discs.get(key, key)
             if key in merged:
                 merged[key] = _combine(merged[key], case)
             else:
@@ -273,16 +331,38 @@ def merge_cases(*groups: Iterable[Case]) -> list[Case]:
     return [merged[key] for key in order]
 
 
-def case_state(case: Case, *, library_hashes: Container[str], requested: Container[str]) -> str:
-    """Where the repair stands, from the library's hashes on the case's platform and
-    the files Wanted replacement requests point at."""
-    supported = any(c.hash in library_hashes for c in case.candidates)
-    if case.current_hash in library_hashes:
+def identity(item: Case | Candidate) -> str:
+    """What the library knows a file or release by: its hash, or a set's disc hashes in order.
+
+    A set's `hash` is only disc 1's; two sets sharing it are not the same set.
+    """
+    if item.discs:
+        return "+".join(digest for _, digest in item.discs)
+    return item.hash if isinstance(item, Candidate) else item.current_hash
+
+
+def case_state(case: Case, *, library_hashes: Container[str], requested: Container[str],
+               supported_games: Container[int] = ()) -> str:
+    """Where the repair stands, from the library's identities on the case's platform
+    (see `identity`) and the files Wanted replacement requests point at.
+
+    `supported_games` are the RetroAchievements games a single file on the
+    platform is a supported release of. Once the old file is gone, any of them
+    repairs a single-file case, not only its own candidates: a handoff lists the
+    releases RAChecker knew, and a repair may bring in one it did not, such as a
+    patched translation. A disc set is repaired only by a whole supported set.
+    """
+    # A set is replaced only by a whole set: a loose disc a handoff named beside it counts for nothing.
+    candidates = [c for c in case.candidates if c.discs] if case.discs else case.candidates
+    supported = any(identity(c) in library_hashes for c in candidates)
+    if identity(case) in library_hashes:
         if supported:
             return "both-present"
         if case.current_file and case.current_file in requested:
             return "requested"
         return "open"
+    if not supported and not case.discs and case.game_id in supported_games:
+        supported = True
     return "confirmed" if supported else "missing"
 
 
@@ -334,11 +414,14 @@ _PASSED = {"request": ("Approved", "Approved on the repairs page."),
 #: (a retry under way, or a choice to make), or not needed on this route.
 STATUSES = ("pending", "active", "done", "failed", "warn", "skipped")
 
+#: A set that could not be filed: nothing new is in the library, and its discs stay held.
+_UNFILED = "set was not filed"
 # Which step a failure belongs to, read from its History text. The first
 # group with a matching phrase wins; the step after the last finished one
 # takes anything unrecognised.
 _FAILURE_STEPS = (
-    ("replace", ("was not retired", "old file was kept", "could not be retired", "could not delete")),
+    ("replace", ("was not retired", "old file was kept", "could not be retired", "could not delete",
+                 _UNFILED, "old folder was kept")),
     ("verify", ("retroachievements", "patch", "already in the library", "clean base",
                 "crc32", "criteria", "hash")),
     ("find", ("no usable release", "nothing matched", "search")),
@@ -360,11 +443,47 @@ _HINTS = {
                "Activity → History has the details.",
 }
 _RETRY_HINT = "Nothing to do: ROMarr tries again by itself."
+_UNFILED_HINT = ("Nothing was filed: the old folder was kept and the discs stay held. Once the cause "
+                 "is fixed, select Repair With This Release to file them.")
 _KEPT_HINT = ("The download is kept, but not imported again by itself: once the cause is fixed, "
               "Activity → Queue → Retry imports it.")
 _FILE = re.compile(r"(/[^\n]+?\.[A-Za-z0-9]{2,4})(?=\s|;|$)")
+class _SetRequest:
+    """Reads "replacement for OLD with the N-disc set TITLE; required RetroAchievements hashes".
+
+    The old folder and the set's title are free text, so they are found by
+    position rather than by a pattern that could backtrack over them. `search`
+    answers like a pattern's: None, or the groups indexed from 1.
+    """
+
+    _START, _SET, _DISCS, _END = ("replacement for ", " with the ", "-disc set ",
+                                  "; required retroachievements hashes")
+
+    #: Lowers only ASCII letters, so every offset in the result still addresses `text`
+    #: (`"İ".lower()` is two characters).
+    _FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+    def search(self, text: str):
+        lower = text.translate(self._FOLD)
+        end = lower.find(self._END)
+        if not lower.startswith(self._START) or end < 0:
+            return None
+        at = lower.find(self._SET, len(self._START) + 1, end)
+        while at >= 0:
+            middle = at + len(self._SET)
+            count, discs, title = lower[middle:end].partition(self._DISCS)
+            if discs and title and count.isascii() and count.isdigit():
+                return (text, text[len(self._START):at], text[middle:middle + len(count)],
+                        text[end - len(title):end])
+            at = lower.find(self._SET, at + 1, end)
+        return None
+
+
 # History's wording, and the page's, for what happened at each step.
 _PLAIN = (
+    (_SetRequest(),
+     lambda m: (f"Requested {m[3]} to replace {_basename(m[1])}. Each of its {m[2]} discs must have "
+                "its own RetroAchievements hash, and the set is filed only once every disc has arrived.")),
     (re.compile(r"^replacement for (.+?); required RetroAchievements hashes: ([0-9a-f, ]+)", re.I),
      lambda m: (f"Requested a replacement for {_basename(m[1])}. Only a file with the "
                 f"RetroAchievements hash {m[2].strip(' ,')} is accepted.")),
@@ -389,6 +508,9 @@ _PLAIN = (
                 "patch list. The output has the release's exact hash.")),
     (re.compile(r"^removed RomM's entry for ", re.I),
      lambda m: "RomM's entry for the old file was removed."),
+    (re.compile(r"^(/.+?)/ filed with (\d+) discs", re.I),
+     lambda m: (f"Filed {_basename(m[1])} with its {m[2]} discs and a playlist. Every disc has "
+                "the release's RetroAchievements hash.")),
     (re.compile(r"^(/.+?) replaced by (/.+?)\.?$", re.I),
      lambda m: f"Deleted {_basename(m[1])}. The library now has {_basename(m[2])}."),
 )
@@ -520,7 +642,8 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
             mark(step, status, "Retrying" if status == "warn" else "Failed", text, detail, at)
             blocked, converted = [], []
             hint = (_RETRY_HINT if status == "warn" else
-                    _KEPT_HINT if any(p in low for p in _KEPT) else _HINTS.get(step, ""))
+                    _KEPT_HINT if any(p in low for p in _KEPT) else
+                    _UNFILED_HINT if _UNFILED in low else _HINTS.get(step, ""))
             outcome = {"stage": step, "status": status, "message": text, "hint": hint}
         elif kind == "ignored":
             if "blocklist" in detail.lower() and outcome is not None:
@@ -539,6 +662,21 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
                 steps["replace"].update(status="active", summary="Replacing")
         elif kind == "convert":
             converted.append(_plain(kind, detail))
+        elif kind == "held":
+            # One disc of a set, verified and held outside the library.
+            outcome, blocked = None, []
+            found = re.search(r"(\d{1,4}) of (\d{1,4}) held", detail)
+            count = f"{found[1]} of {found[2]} discs held" if found else "Disc held"
+            mark("verify", "done", count, " ".join([_plain(kind, detail), *converted]), detail, at)
+            converted = []
+            if found and found[1] != found[2]:
+                steps["replace"].update(
+                    status="active", summary="Waiting for the rest of the set", raw="", at="",
+                    detail=("The set is filed once every disc has arrived with its hash. Until then the "
+                            "library is unchanged, and ROMarr searches for the next disc."))
+            else:
+                steps["replace"].update(status="active", summary="Filing the set", raw="", at="",
+                                        detail=_PURPOSE["replace"])
         elif kind == "imported":
             outcome, blocked = None, []
             skip_search()
@@ -598,7 +736,7 @@ def progress(events: Iterable[Mapping[str, object]], *, state: str, patched: boo
         for row in steps.values():
             if row["status"] == "active":
                 row.update(status="pending", summary="")
-        if outcome is not None and outcome["status"] == "failed":
+        if outcome is not None and outcome["status"] == "failed" and outcome["hint"] != _UNFILED_HINT:
             outcome["hint"] = " ".join((_HINTS.get(outcome["stage"], "").replace(_ON_WANTED, "")
                                         + " Select Repair With This Release to try again.").split())
     # What needs a look now comes first; otherwise the first step stopped or running.

@@ -652,7 +652,8 @@ def platform_for_file(filename: str) -> Platform | None:
 
 def romm_fs_slug(slug: str) -> str:
     """Translate stable ROMarr/IGDB identifiers to RomM's folder names."""
-    return {"genesis-slash-megadrive": "genesis"}.get(slug, slug)
+    return {"genesis-slash-megadrive": "genesis",
+            "turbografx-16-slash-pc-engine-cd": "turbografx-cd"}.get(slug, slug)
 
 
 def same_machine(slug_a: str, slug_b: str) -> bool:

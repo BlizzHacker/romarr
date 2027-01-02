@@ -168,6 +168,20 @@ def test_case_state_follows_the_library_and_wanted():
     assert case_state(_case(""), library_hashes=set(), requested=set()) == "missing"
 
 
+def test_a_case_is_confirmed_by_any_supported_release_of_its_game():
+    """A handoff lists the releases RAChecker knew; a patched translation it did not is a repair too."""
+    assert case_state(_case(""), library_hashes={"f" * 32}, requested=set(),
+                      supported_games={273}) == "confirmed"
+    assert case_state(_case(""), library_hashes={"f" * 32}, requested=set(),
+                      supported_games={274}) == "missing", "another game's file repairs nothing"
+    assert case_state(_case(), library_hashes={OLD, "f" * 32}, requested=set(),
+                      supported_games={273}) == "open", "while the old file is there, the case stays open"
+    from dataclasses import replace
+    disc_set = replace(_case(""), discs=(("Disc 1.cue", "1" * 32), ("Disc 2.cue", "2" * 32)))
+    assert case_state(disc_set, library_hashes={"f" * 32}, requested=set(),
+                      supported_games={273}) == "missing", "a set is repaired only by a whole supported set"
+
+
 def test_to_dict_is_plain_json():
     import json
 

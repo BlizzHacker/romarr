@@ -1,4 +1,4 @@
-"""Read sectors from a CD CHD without chdman.
+"""Read sectors from a CD or DVD CHD without chdman.
 
 RetroAchievements identifies a PlayStation disc by a few files on it, the
 boot executable and the name it is booted by, not by the whole image. Those
@@ -12,8 +12,10 @@ Huffman-coded map, and the `cdlz` (LZMA), `cdzl` (deflate), `cdzs` (Zstandard)
 and `cdfl` (FLAC) codecs, plus uncompressed hunks and hunks that repeat an
 earlier one. `cdzs` needs Python 3.14's `compression.zstd`. A CHD
 with a parent, or another codec, is refused with ValueError, as is any hunk
-whose CRC does not match the map's. Formats follow MAME's `chd.cpp`,
-`huffman.cpp` and `cdrom.cpp`, and libchdr's `chd.c`.
+whose CRC does not match the map's. `ChdDvd` reads what `chdman createdvd`
+writes, 2048-byte sectors as an ISO holds them, with the `zlib`, `lzma`,
+`zstd`, `huff` (Huffman) and `flac` codecs. Formats follow MAME's `chd.cpp`,
+`chdcodec.cpp`, `huffman.cpp` and `cdrom.cpp`, and libchdr's `chd.c`.
 """
 
 from __future__ import annotations
@@ -40,6 +42,9 @@ _HEADER = 124
 _TRACK_TAGS = (b"CHT2", b"CHTR")
 #: A GD-ROM's tracks (Dreamcast), as chdman writes them from a GDI or a cue sheet.
 _GD_TAG = b"CHGD"
+#: `chdman createdvd`'s metadata tag, and a DVD sector's size.
+_DVD_TAG = b"DVD "
+DVD_SECTOR = 2048
 _MAX_METADATA = 256
 _MAX_HUNK = 1 << 20
 #: A dual-layer DVD in 2048-byte hunks, chdman's smallest, is 4,173,824 hunks.
@@ -101,7 +106,7 @@ class _Bits:
 
 
 class _Huffman:
-    """MAME's canonical Huffman decoder, with its RLE-coded tree."""
+    """MAME's canonical Huffman decoder, with its RLE-coded tree (`import_tree_rle`)."""
 
     def __init__(self, codes, maxbits, bits):
         width = 5 if maxbits >= 16 else 4 if maxbits >= 8 else 3
@@ -119,6 +124,43 @@ class _Huffman:
             if len(lengths) + repeat > codes:
                 raise ValueError("Invalid CHD map tree")
             lengths.extend([value] * repeat)
+        self._build(lengths, maxbits, bits)
+
+    @classmethod
+    def coded(cls, codes, maxbits, bits):
+        """A decoder whose tree is itself Huffman-coded, as MAME's `import_tree_huffman` reads it."""
+        small = cls.__new__(cls)
+        lengths = [bits.read(3)]
+        start, count = bits.read(3) + 1, 0
+        for index in range(1, 24):
+            if index < start or count == 7:
+                lengths.append(0)
+            else:
+                count = bits.read(3)
+                lengths.append(0 if count == 7 else count)
+        small._build(lengths, 6, bits)
+        full = 0
+        temp = codes - 9
+        while temp:
+            temp >>= 1
+            full += 1
+        lengths, last = [], 0
+        while len(lengths) < codes:
+            value = small.decode()
+            if value:
+                last = value - 1
+                lengths.append(last)
+                continue
+            repeat = bits.read(3) + 2
+            if repeat == 9:
+                repeat += bits.read(full)
+            lengths.extend([last] * min(repeat, codes - len(lengths)))
+        tree = cls.__new__(cls)
+        tree._build(lengths, maxbits, bits)
+        return tree
+
+    def _build(self, lengths, maxbits, bits):
+        """Assign canonical codes to `lengths` and build the lookup table (MAME's `assign_canonical_codes`)."""
         if bits.overflowed() or any(length > maxbits for length in lengths):
             raise ValueError("Invalid CHD map tree")
         histogram = [0] * 33
@@ -255,8 +297,8 @@ def _lzma_dictionary(size):
     return 1 << 26
 
 
-class ChdCd:
-    """A read-only CD CHD: its tracks and the 2352-byte sector of any frame."""
+class _Chd:
+    """A read-only version 5 CHD: its header, its hunk map, and any hunk decompressed."""
 
     def __init__(self, stream):
         self.stream = stream
@@ -271,15 +313,33 @@ class ChdCd:
          self.unit_bytes) = struct.unpack(">QQQII", header[32:64])
         if any(header[104:124]):
             raise ValueError("CHDs with a parent are unsupported")
-        if not 0 < self.hunk_bytes <= _MAX_HUNK or self.hunk_bytes % FRAME or self.unit_bytes != FRAME:
-            raise ValueError("Not a CD CHD")
+        if not 0 < self.hunk_bytes <= _MAX_HUNK:
+            raise ValueError("Invalid CHD hunk size")
         self.hunks = -(-self.logical // self.hunk_bytes)
-        self.frames_per_hunk = self.hunk_bytes // FRAME
         if not self.hunks or self.hunks > _MAX_HUNKS:
             raise ValueError("Invalid CHD size")
-        self.tracks = self._tracks()
+        self._layout()
         self.map = self._map()
         self._cache = OrderedDict()
+
+    def _layout(self):
+        """Check the CHD holds this kind of media, and read what describes it."""
+        raise NotImplementedError
+
+    def _decode(self, codec, data):
+        raise NotImplementedError
+
+    def _metadata(self):
+        """Each metadata entry as (tag, offset of its data, its size)."""
+        rows, offset, seen = [], self.meta_at, set()
+        while offset:
+            if offset in seen or len(seen) >= _MAX_METADATA:
+                raise ValueError("Invalid CHD metadata")
+            seen.add(offset)
+            entry = self._read(offset, 16)
+            rows.append((entry[:4], offset + 16, int.from_bytes(entry[5:8], "big")))
+            offset = int.from_bytes(entry[8:16], "big")
+        return rows
 
     def _read(self, offset, size):
         self.stream.seek(offset)
@@ -287,44 +347,6 @@ class ChdCd:
         if len(data) != size:
             raise ValueError("Truncated CHD")
         return data
-
-    def _tracks(self):
-        """CD track metadata, in order, as dicts with number, type, frames, and start frame."""
-        rows, offset, seen = [], self.meta_at, set()
-        self.gdrom = False
-        while offset:
-            if offset in seen or len(seen) >= _MAX_METADATA:
-                raise ValueError("Invalid CHD metadata")
-            seen.add(offset)
-            entry = self._read(offset, 16)
-            size = int.from_bytes(entry[5:8], "big")
-            if entry[:4] in _TRACK_TAGS or entry[:4] == _GD_TAG:
-                self.gdrom = self.gdrom or entry[:4] == _GD_TAG
-                text = self._read(offset + 16, min(size, 1024)).split(b"\0", 1)[0].decode("ascii", "replace")
-                fields = _track_fields(text)
-                try:
-                    rows.append({"number": int(fields["TRACK"]), "type": fields["TYPE"],
-                                 "frames": int(fields["FRAMES"]), "pregap": int(fields.get("PREGAP", 0)),
-                                 "pgtype": fields.get("PGTYPE", "")})
-                except (KeyError, ValueError):
-                    raise ValueError("Invalid CHD track metadata") from None
-            offset = int.from_bytes(entry[8:16], "big")
-        rows.sort(key=lambda row: row["number"])
-        if not rows or [row["number"] for row in rows] != list(range(1, len(rows) + 1)):
-            raise ValueError("No CD tracks in this CHD")
-        start = lba = 0
-        for row in rows:
-            row["start"] = start
-            # Where the track is on the disc. chdman pads every track in the
-            # CHD to a multiple of four frames, but not on the disc; a GD-ROM
-            # track's own padding (PAD) is already counted in its FRAMES, so the
-            # high-density area's first track starts at sector 45000.
-            row["lba"] = lba
-            start += row["frames"] + (-row["frames"] % 4)
-            lba += row["frames"]
-        if start > self.hunks * self.frames_per_hunk:
-            raise ValueError("Invalid CHD track layout")
-        return rows
 
     def _map(self):
         """Each hunk as (kind, length, offset, crc), in a `_Map` or `_RawMap`."""
@@ -424,6 +446,48 @@ class ChdCd:
             self._cache.popitem(last=False)
         return data
 
+
+class ChdCd(_Chd):
+    """A read-only CD CHD: its tracks and the 2352-byte sector of any frame."""
+
+    def _layout(self):
+        if self.hunk_bytes % FRAME or self.unit_bytes != FRAME:
+            raise ValueError("Not a CD CHD")
+        self.frames_per_hunk = self.hunk_bytes // FRAME
+        self.tracks = self._tracks()
+
+    def _tracks(self):
+        """CD track metadata, in order, as dicts with number, type, frames, and start frame."""
+        rows = []
+        self.gdrom = False
+        for tag, at, size in self._metadata():
+            if tag in _TRACK_TAGS or tag == _GD_TAG:
+                self.gdrom = self.gdrom or tag == _GD_TAG
+                text = self._read(at, min(size, 1024)).split(b"\0", 1)[0].decode("ascii", "replace")
+                fields = _track_fields(text)
+                try:
+                    rows.append({"number": int(fields["TRACK"]), "type": fields["TYPE"],
+                                 "frames": int(fields["FRAMES"]), "pregap": int(fields.get("PREGAP", 0)),
+                                 "pgtype": fields.get("PGTYPE", "")})
+                except (KeyError, ValueError):
+                    raise ValueError("Invalid CHD track metadata") from None
+        rows.sort(key=lambda row: row["number"])
+        if not rows or [row["number"] for row in rows] != list(range(1, len(rows) + 1)):
+            raise ValueError("No CD tracks in this CHD")
+        start = lba = 0
+        for row in rows:
+            row["start"] = start
+            # Where the track is on the disc. chdman pads every track in the
+            # CHD to a multiple of four frames, but not on the disc; a GD-ROM
+            # track's own padding (PAD) is already counted in its FRAMES, so the
+            # high-density area's first track starts at sector 45000.
+            row["lba"] = lba
+            start += row["frames"] + (-row["frames"] % 4)
+            lba += row["frames"]
+        if start > self.hunks * self.frames_per_hunk:
+            raise ValueError("Invalid CHD track layout")
+        return rows
+
     def _decode(self, codec, data):
         frames = self.frames_per_hunk
         sectors = frames * SECTOR
@@ -465,6 +529,103 @@ class ChdCd:
         hunk, within = divmod(index, self.frames_per_hunk)
         data = self.hunk(hunk)
         return data[within * FRAME:within * FRAME + SECTOR]
+
+
+class ChdDvd(_Chd):
+    """A read-only DVD CHD, as `chdman createdvd` writes one: 2048-byte sectors, as an ISO holds them."""
+
+    def _layout(self):
+        if self.unit_bytes != DVD_SECTOR or self.hunk_bytes % DVD_SECTOR or self.logical % DVD_SECTOR:
+            raise ValueError("Not a DVD CHD")
+        if not any(tag == _DVD_TAG for tag, _, _ in self._metadata()):
+            raise ValueError("Not a DVD CHD")
+        self.sectors = self.logical // DVD_SECTOR
+
+    def _decode(self, codec, data):
+        size = self.hunk_bytes
+        if codec == b"zlib":
+            return _inflate(data, size)
+        if codec == b"lzma":
+            return _unlzma(data, size, _lzma_dictionary(size))
+        if codec == b"zstd":
+            return _unzstd(data, size)
+        if codec == b"huff":
+            return _unhuff(data, size)
+        if codec == b"flac":
+            # A byte saying which order the 16-bit samples were in, then
+            # FLAC frames of two channels (chd_flac_decompressor).
+            if not data or data[0] not in b"LB":
+                raise ValueError("Damaged CHD hunk")
+            out, _ = decode_frames(data[1:], size // 4, 2, big_endian=data[0] == ord("B"))
+            if len(out) != size:
+                raise ValueError("Damaged CHD hunk")
+            return out
+        raise ValueError(f"Unsupported CHD codec {codec.decode('latin-1')!r}")
+
+    def sector(self, number):
+        """One 2048-byte sector, counted from the start of the disc."""
+        if not 0 <= number < self.sectors:
+            raise ValueError("Sector outside the disc")
+        hunk, within = divmod(number * DVD_SECTOR, self.hunk_bytes)
+        return self.hunk(hunk)[within:within + DVD_SECTOR]
+
+
+class DvdStream:
+    """A DVD CHD as a file of 2048-byte sectors, for ROMarr's ISO9660 reader."""
+
+    def __init__(self, chd):
+        self.chd = chd
+        self.size = chd.sectors * DVD_SECTOR
+        self.position = 0
+
+    def seek(self, offset, whence=0):
+        self.position = offset if whence == 0 else self.position + offset if whence == 1 else self.size + offset
+        return self.position
+
+    def tell(self):
+        return self.position
+
+    def read(self, size=-1):
+        end = self.size if size < 0 else min(self.size, self.position + size)
+        out = bytearray()
+        while self.position < end:
+            number, within = divmod(self.position, DVD_SECTOR)
+            take = min(DVD_SECTOR - within, end - self.position)
+            out += self.chd.sector(number)[within:within + take]
+            self.position += take
+        return bytes(out)
+
+
+def media(path):
+    """"cd" or "dvd" for a CHD file by its header's unit size; "" for anything else or unreadable."""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(_HEADER)
+    except OSError:
+        return ""
+    if len(head) != _HEADER or head[:8] != MAGIC:
+        return ""
+    unit = int.from_bytes(head[60:64], "big")
+    return "dvd" if unit == DVD_SECTOR else "cd" if unit == FRAME else ""
+
+
+def open_chd(stream):
+    """A CD or a DVD CHD, whichever `stream` holds; ValueError if neither."""
+    head = stream.read(_HEADER)
+    stream.seek(0)
+    if len(head) == _HEADER and head[:8] == MAGIC and int.from_bytes(head[60:64], "big") == DVD_SECTOR:
+        return ChdDvd(stream)
+    return ChdCd(stream)
+
+
+def _unhuff(data, size):
+    """MAME's `huff` codec: a Huffman-coded tree of byte codes, then every byte of the hunk."""
+    bits = _Bits(data)
+    tree = _Huffman.coded(256, 16, bits)
+    out = bytes(tree.decode() for _ in range(size))
+    if bits.overflowed():
+        raise ValueError("Damaged CHD hunk")
+    return out
 
 
 def _interleave(base, subcode, frames):

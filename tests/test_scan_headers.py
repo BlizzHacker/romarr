@@ -11,12 +11,16 @@ Two separate behaviours, and the difference is deliberate:
   * the header names a platform that does *not* claim it -> flag it and leave
     the guess alone, because now the filename is wrong and overriding on that
     basis would be ROMarr deciding it knows better than the operator.
+
+An archive's own extension says nothing about the system inside, so the name of
+the file inside it is used instead, unless the folder names the platform.
 """
 
 from __future__ import annotations
 
 import pathlib
 import tempfile
+import zipfile
 
 import pytest
 
@@ -31,6 +35,13 @@ def rom(size=0x400, **patches) -> bytes:
     return bytes(blob)
 
 
+def zipped(tmp_path, member: str, blob: bytes) -> bytes:
+    path = tmp_path / "packed.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(member, blob)
+    return path.read_bytes()
+
+
 @pytest.fixture
 def scan(tmp_path):
     src = tmp_path / "incoming"
@@ -41,6 +52,18 @@ def scan(tmp_path):
         (src / name).write_bytes(blob)
         rows = service.scan(str(src))["candidates"]
         return next(r for r in rows if r["filename"] == name)
+
+    return run
+
+
+@pytest.fixture
+def scan_folder(tmp_path):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+
+    def run(folder: str, name: str, blob: bytes) -> dict:
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / name).write_bytes(blob)
+        return service.scan(str(tmp_path / folder))["candidates"][0]
 
     return run
 
@@ -80,6 +103,70 @@ def test_a_header_for_a_platform_that_does_not_claim_the_extension(scan):
     row = scan("Centipede (USA).bin", rom(**{"1": b"ATARI7800"}))
     assert row["header_says"] == "atari7800"
     assert row["platform"] != "atari7800"
+
+
+# --- archives ---------------------------------------------------------------
+
+GENESIS = rom(**{str(0x100): b"SEGA GENESIS    "})
+GAME_GEAR = rom(0x8000, **{str(0x7FF0): b"TMR SEGA"})
+PLAYSTATION = rom(0x9600, **{str(37657): b"CD001\x01\x00PLAYSTATION"})
+
+
+@pytest.mark.parametrize("member, blob, platform", [
+    ("Game (USA).md", GENESIS, "genesis-slash-megadrive"),
+    ("Game (USA).nes", rom(**{"0": b"NES\x1a"}), "nes"),
+    ("Game (USA).gg", GAME_GEAR, "gamegear"),
+    ("Game (USA).bin", rom(**{"1": b"ATARI7800"}), "atari7800"),
+])
+def test_a_zipped_rom_gets_the_platform_its_header_names(scan, tmp_path, member, blob, platform):
+    """None of these claim .zip, but the name is not wrong either (#935)."""
+    row = scan("Game (USA).zip", zipped(tmp_path, member, blob))
+    assert row["platform"] == platform
+    assert row["header_chose"] == platform
+    assert "header_says" not in row
+
+
+@pytest.mark.parametrize("member, blob, platform", [
+    ("Game (USA).bin", PLAYSTATION, "psx"),
+    ("Game (USA).rvz", rom(**{"0": b"RVZ\x01"}), "ngc"),
+])
+def test_a_zipped_disc_that_fits_two_consoles_is_still_confirmed(
+        scan, tmp_path, member, blob, platform):
+    row = scan("Game (USA).zip", zipped(tmp_path, member, blob))
+    assert row["platform"] == platform
+    assert "confirm before importing" in row["reason"]
+    assert "header_chose" not in row
+
+
+def test_a_zipped_rom_with_the_wrong_extension_is_only_flagged(scan, tmp_path):
+    """The importer would not find an NES ROM in there."""
+    row = scan("Game (USA).zip", zipped(tmp_path, "Game.bin", rom(**{"0": b"NES\x1a"})))
+    assert row["platform"] != "nes"
+    assert row["header_says"] == "nes"
+
+
+@pytest.mark.parametrize("folder", ["arcade", "mame"])
+def test_a_folder_that_names_another_platform_beats_the_header(scan_folder, tmp_path, folder):
+    row = scan_folder(folder, "game.zip", zipped(tmp_path, "game.bin", GENESIS))
+    assert row["platform"] == "arcade"
+    assert row["header_says"] == "genesis-slash-megadrive"
+
+
+@pytest.mark.parametrize("folder, member, blob", [
+    ("ps2", "game.bin", PLAYSTATION),
+    ("gamegear", "game.sms", GAME_GEAR),
+])
+def test_a_folder_settles_a_header_that_fits_two_consoles(
+        scan_folder, tmp_path, folder, member, blob):
+    row = scan_folder(folder, "game.zip", zipped(tmp_path, member, blob))
+    assert row["platform"] == folder
+    assert row["header_chose"] == folder
+
+
+def test_a_zip_with_no_recognisable_header_keeps_the_guess(scan, tmp_path):
+    row = scan("Mystery.zip", zipped(tmp_path, "Mystery.sfc", rom()))
+    assert "header_chose" not in row
+    assert "confirm before importing" in row["reason"]
 
 
 # --- silence where silence is right ----------------------------------------

@@ -366,6 +366,9 @@ def _add(monitored: bool):
 
 def _drop(service, args, user):
     removed = service.drop_request(args["game"], args["platform"])
+    if not removed and getattr(service, "set_being_filed", lambda *a: False)(args["game"], args["platform"]):
+        return {"ok": False, "removed": False,
+                "error": "this game's set is being filed; try again once it has finished"}
     return {"ok": removed, "removed": removed}
 
 
