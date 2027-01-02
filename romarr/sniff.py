@@ -230,7 +230,7 @@ def identify_file(path) -> Sniffed | None:
     about which machine the game is for.
     """
     suffix = pathlib.Path(str(path)).suffix.lower()
-    if suffix in _ARCHIVE_SUFFIXES:
+    if suffix in ARCHIVE_SUFFIXES:
         return identify_archive(path)
     if suffix == ".nup":
         return _identify_nup(path)
@@ -298,9 +298,9 @@ def disagrees_with(path, platform_slug: str) -> Sniffed | None:
 #: useful on a handful of loose files and useful on a real library: on the one
 #: this was measured against, 3,319 of 3,347 NES files and 3,833 of 3,873 GBA
 #: files are zipped.
-_ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
+ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar")
 
-#: Handled by the stdlib. Everything else in _ARCHIVE_SUFFIXES needs bsdtar,
+#: Handled by the stdlib. Everything else in ARCHIVE_SUFFIXES needs bsdtar,
 #: which ROMarr already requires to import those formats at all.
 _ZIP_SUFFIXES = (".zip",)
 
@@ -324,7 +324,7 @@ def identify_archive(path) -> Sniffed | None:
 
     path = pathlib.Path(str(path))
     suffix = path.suffix.lower()
-    if suffix not in _ARCHIVE_SUFFIXES:
+    if suffix not in ARCHIVE_SUFFIXES:
         return None
     if suffix not in _ZIP_SUFFIXES:
         return _identify_via_bsdtar(path)

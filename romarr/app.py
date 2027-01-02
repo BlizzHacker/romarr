@@ -10034,7 +10034,7 @@ class ROMarr:
     def scan(self, directory: str, *, offset: int = 0, limit: int = 2000,
              name_filter: str = "", progress_cb=None) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
-        from .sniff import identify_file, looks_hollow
+        from .sniff import ARCHIVE_SUFFIXES, identify_file, looks_hollow
 
         hash_cache = getattr(self, "_manual_scan_hash_cache", None)
         if hash_cache is None:
@@ -10093,6 +10093,14 @@ class ROMarr:
                     row["reason"] = (f"{sniffed.detail} — chosen over "
                                      f"{len(claimants)} platforms sharing this "
                                      f"extension")
+                    row["header_chose"] = sniffed.platform
+                elif (Path(row["path"]).suffix.lower() in ARCHIVE_SUFFIXES
+                      and Path(row["path"]).parent.name.lower() != guessed):
+                    # Few platforms claim archives, but any ROM can be zipped,
+                    # so the name is not wrong: it says nothing. A folder named
+                    # after the guessed platform does, and is left to the flag.
+                    row["platform"] = sniffed.platform
+                    row["reason"] = f"{sniffed.detail} — chosen by the header"
                     row["header_chose"] = sniffed.platform
                 elif not _same_family(sniffed.platform, guessed):
                     # Not a claimant at all: the name is simply wrong. Flagged,
