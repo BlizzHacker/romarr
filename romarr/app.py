@@ -13667,6 +13667,13 @@ class ROMarr:
             name = "CHD"
             if kept_format == "rvz":
                 if suffix != ".iso":
+                    gcm = [p for p in Path(folder).rglob("*") if p.is_file() and p.suffix.lower() == ".gcm"]
+                    if len(gcm) == 1:
+                        # Filed as delivered; History says why the RVZ became a .gcm.
+                        self.store.record(Event(
+                            kind="convert", game=game, platform=platform.slug, release=release,
+                            detail=f"{gcm[0].name} was kept as GCM, not converted to RVZ: "
+                                   "Compressatorium's dolphin tool takes an .iso"))
                     return None
                 target, kept, name = disc_convert.RVZ, "ISO", "RVZ"
             elif suffix == ".cue":

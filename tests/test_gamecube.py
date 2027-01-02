@@ -242,3 +242,30 @@ def test_a_replacement_keeps_an_rvz_library_rvz_and_a_chd_library_chd():
     assert replacement.is_format_release("rvz", "Pikmin (USA) [RVZ]")
     assert replacement.is_format_release("rvz", "GameCube collection", "Pikmin (USA).rvz")
     assert not replacement.is_format_release("rvz", "Pikmin (USA)")
+
+
+def test_a_gcm_replacing_an_rvz_is_filed_as_delivered_and_history_says_why(tmp_path):
+    """Compressatorium converts GameCube images from an .iso, so a .gcm stays one, with a reason."""
+    svc, lib, old = _repair(tmp_path)
+    service = Dolphin()
+    svc._compressatorium_client = lambda: service
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Pikmin (USA).gcm").write_bytes(_padded(_image()))
+    assert svc.request_replacement("Pikmin", "ngc", str(old), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    assert [p.name for p in (lib / "ngc").iterdir()] == ["Pikmin (USA).gcm"] and service.calls == []
+    assert any(k == "convert" and "kept as GCM, not converted to RVZ" in d and "takes an .iso" in d
+               for k, d in _events(svc)), _events(svc)
+
+
+def test_an_rvz_delivered_for_an_rvz_records_no_conversion(tmp_path):
+    svc, lib, old = _repair(tmp_path)
+    download = tmp_path / "dl"
+    download.mkdir()
+    (download / "Pikmin (USA).rvz").write_bytes(_padded((FIXTURES / "gc_lzma.rvz").read_bytes()))
+    assert svc.request_replacement("Pikmin", "ngc", str(old), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    assert not [d for k, d in _events(svc) if k == "convert"], _events(svc)

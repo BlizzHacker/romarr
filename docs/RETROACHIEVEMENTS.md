@@ -299,7 +299,8 @@ case's `key` and the release's `hash`):
   disc replacing an RVZ keeps RVZ the same way: releases that say they are
   RVZs (`[RVZ]`, `.rvz`) are tried first, and an ISO is converted to RVZ by
   Compressatorium's dolphin-tool (`dolphin_rvz`), restored, compared byte for
-  byte, and hashed again before it is filed. Either way
+  byte, and hashed again before it is filed; a `.gcm` is filed as delivered,
+  since dolphin-tool there takes an `.iso`. Either way
   History records a `convert` event saying which, and the case's **Verify**
   step shows it. Compressatorium must see the library at the paths ROMarr
   uses and be able to write in ROMarr's staging folders (run it as ROMarr's
