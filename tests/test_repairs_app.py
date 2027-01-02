@@ -479,3 +479,17 @@ def test_an_unread_file_of_the_same_name_in_another_library_confirms_nothing_awa
     assert svc.library_for("snes")[0]["id"] == "folder1"
     [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
     assert ct["state"] == "confirmed", "judged in the library the platform imports into"
+
+
+def test_an_old_file_that_cannot_be_read_is_not_taken_for_gone(library, monkeypatch):
+    """A file ROMarr cannot reach (a folder it may not read) may still be there; a deleted one is gone."""
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    owned = svc._owned_media
+    monkeypatch.setattr(svc, "_owned_media", lambda row, slug: "unreadable" if row.file_name == old_ct.name
+                        else owned(row, slug))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "it is still there, only unreadable"
+    old_ct.unlink()
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed", "a row left for a deleted file does not hold the case open"

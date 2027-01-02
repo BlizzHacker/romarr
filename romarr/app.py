@@ -8506,13 +8506,18 @@ class ROMarr:
             if slug not in retroachievements.CHECKED or not self._is_local(row):
                 continue
             owned = self._owned_media(row, slug)
-            if isinstance(owned, str) or str(owned[0]) in seen:
+            if isinstance(owned, str):
+                if unchecked is not None and owned == "unreadable" and _maybe_there(row.local_path):
+                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""),
+                                                           Path(row.local_path).name))
+                continue
+            if str(owned[0]) in seen:
                 continue
             path, root = owned
             digest, new = self._cached_ra_hash(cache, path, slug, root)
             added += new
             if not digest:
-                if unchecked is not None:
+                if unchecked is not None and _maybe_there(str(path)):  # a file that is gone is not unchecked
                     unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), path.name))
                 continue
             seen.add(str(path))
@@ -20827,6 +20832,19 @@ def _damaged_archive(failure) -> bool:
     """Whether an import failure says the archive is damaged; see `library.archive_damaged`."""
     from .library import archive_damaged
     return archive_damaged(failure)
+
+
+def _maybe_there(path: str) -> bool:
+    """Whether a file might still be at `path`: anything but its proven absence says so."""
+    if not path:
+        return False
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return True
 
 
 def _patched_release_name(listed: str, staged: Path) -> str:
