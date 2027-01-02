@@ -13547,20 +13547,52 @@ class ROMarr:
                             return found, plat_slug, ""
 
         # 2. Stem-based match inside the configured platform folder:
-        #    exact name/stem first, then accent-folded title-normalized match
+        #    exact name/stem first, then strict full-title normalized match
         #    so IGDB/RomM titles like "Pokémon Brilliant Diamond" match tagged
-        #    or ASCII filenames like "Pokemon Brilliant Diamond [0100000011D90000][v0].nsp".
+        #    or ASCII filenames like "Pokemon Brilliant Diamond [0100000011D90000][v0].nsp"
+        #    without ever matching updates/DLC, different subtitles, or non-Latin collisions.
         import unicodedata as _ud
 
-        def _clean_stem_title(text: str) -> str:
+        _PKG_NON_BASE_RE = re.compile(
+            r"[\[\(]\s*(?:upd|update|dlc|patch|addon|add-on)(?:\s+[^\]\)]*)?\s*[\]\)]",
+            re.IGNORECASE,
+        )
+        _SWITCH_TID_RE = re.compile(r"\[([0-9a-fA-F]{16})\]")
+        _IDENTITY_TAG_RE = re.compile(
+            r"\b(?:disc|disk|cd|side|part|vol|volume)\s*\w*\b",
+            re.IGNORECASE,
+        )
+        _COSMETIC_TAG_RE = re.compile(r"\s*(?:\[[^\]]*\]|\([^)]*\))")
+
+        def _is_non_base_package(text: str) -> bool:
+            if _PKG_NON_BASE_RE.search(text):
+                return True
+            for tid in _SWITCH_TID_RE.findall(text):
+                if tid.upper().startswith("0100") and tid[-3:] != "000":
+                    return True
+            return False
+
+        def _strict_peer_title(text: str) -> str:
+            def _strip_cosmetic(m: re.Match) -> str:
+                token = m.group(0)
+                return token if _IDENTITY_TAG_RE.search(token) else " "
+
+            stripped = _COSMETIC_TAG_RE.sub(_strip_cosmetic, str(text or ""))
             folded = "".join(
-                ch for ch in _ud.normalize("NFKD", str(text or ""))
+                ch for ch in _ud.normalize("NFKD", stripped)
                 if not _ud.combining(ch)
             )
-            return re.sub(r"\[[^\]]*\]", " ", folded)
+            folded = _ud.normalize("NFC", folded).casefold()
+            # Keep all Unicode letters and digits (including non-Latin scripts),
+            # collapsing punctuation/underscores/whitespace into single spaces.
+            cleaned = re.sub(r"[^\w]+", " ", folded.replace("_", " "))
+            return " ".join(cleaned.split())
 
         matched_cf = matched.name.casefold()
-        matched_folded = _clean_stem_title(matched.name)
+        matched_strict = _strict_peer_title(matched.name)
+        matched_is_non_base = _is_non_base_package(matched.name)
+        fuzzy_matches: list[Path] = []
+        seen_fuzzy: set[str] = set()
         for root, cfg in lib_entries:
             search_dirs = _plat_dirs(root, cfg)
             for folder in search_dirs:
@@ -13575,11 +13607,19 @@ class ROMarr:
                         found = _safe_file(entry, root) or _safe_dir(entry, root)
                         if found is not None:
                             return found, plat_slug, ""
+                if not matched_strict:
+                    continue
                 for entry in entries:
-                    if _titles_are_same(matched_folded, _clean_stem_title(entry.stem)):
-                        found = _safe_file(entry, root) or _safe_dir(entry, root)
-                        if found is not None:
-                            return found, plat_slug, ""
+                    if not matched_is_non_base and _is_non_base_package(entry.stem):
+                        continue
+                    if _strict_peer_title(entry.stem) != matched_strict:
+                        continue
+                    found = _safe_file(entry, root) or _safe_dir(entry, root)
+                    if found is not None and str(found) not in seen_fuzzy:
+                        seen_fuzzy.add(str(found))
+                        fuzzy_matches.append(found)
+        if len(fuzzy_matches) == 1:
+            return fuzzy_matches[0], plat_slug, ""
         return None, plat_slug, "file is not stored locally on disk on this friend's server"
 
     def peer_request(self, peer, title: str, platform: str) -> dict:

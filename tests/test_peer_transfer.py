@@ -498,3 +498,46 @@ def test_peer_resolve_file_matches_accented_romm_title_against_tagged_ascii_file
         assert found == nsp.resolve()
     finally:
         borb._library_cache = orig_cache
+
+
+def test_peer_resolve_file_rejects_update_subtitle_non_latin_and_ambiguous_fallbacks(linked):
+    """Fallback stem matching must not serve updates/DLC, different subtitles, non-Latin collisions, or ambiguous files."""
+    from romarr.clients import Game
+
+    borb, borb_peer = linked["borb"], linked["borb_peer"]
+    borb_peer.scope = "all"
+    borb_peer.access = "fetch"
+    sw = borb.library / "switch"
+    sw.mkdir(parents=True, exist_ok=True)
+    nes = borb.library / "nes"
+    nes.mkdir(parents=True, exist_ok=True)
+
+    # 1. Update-only package must not satisfy base-game fallback.
+    (sw / "Pokemon Brilliant Diamond [0100000011D90800][v65536][UPD].nsp").write_bytes(b"PFS0" + b"\x00" * 32)
+    # 2. Subtitle-prefixed different game must not match base title.
+    (nes / "Teenage Mutant Ninja Turtles - Tournament Fighters (USA).nes").write_bytes(b"NES\x1a" + b"\x00" * 32)
+    # 3. Non-Latin title sharing only digits must not match another non-Latin title.
+    (sw / "別のゲーム2 [JPN].nsp").write_bytes(b"PFS0" + b"\x00" * 32)
+    # 4. Ambiguous base candidates must be rejected rather than picking arbitrarily.
+    (sw / "Metroid Dread [010093801237C000][v0].nsp").write_bytes(b"PFS0" + b"\x00" * 32)
+    (sw / "Metroid Dread (USA).xci").write_bytes(b"HEAD" + b"\x00" * 32)
+
+    orig_cache = borb._library_cache
+    borb._library_cache = ([
+        Game(id=1, name="Pokémon Brilliant Diamond", platform="switch", file_name="", local_path=""),
+        Game(id=2, name="Teenage Mutant Ninja Turtles", platform="nes", file_name="", local_path=""),
+        Game(id=3, name="ゲーム2", platform="switch", file_name="", local_path=""),
+        Game(id=4, name="Metroid Dread", platform="switch", file_name="", local_path=""),
+    ], 0.0, "")
+    try:
+        for title, plat in [
+            ("Pokémon Brilliant Diamond", "switch"),
+            ("Teenage Mutant Ninja Turtles", "nes"),
+            ("ゲーム2", "switch"),
+            ("Metroid Dread", "switch"),
+        ]:
+            found, _, err = borb.peer_resolve_file(borb_peer, title, plat)
+            assert found is None, f"{title} unexpectedly resolved to {found}"
+            assert err
+    finally:
+        borb._library_cache = orig_cache
