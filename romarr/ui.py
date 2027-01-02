@@ -6058,13 +6058,27 @@ function repairSteps(c,pick){
 function drawRepairSteps(card,c){
   const box=card.querySelector('.repair-progress');
   if(!box)return;
+  // The latest case, for a step picked later: a quiet poll may not redraw.
+  card._repairCase=c;
   const pick=card.dataset.step;
-  box.innerHTML=repairSteps(c,pick===undefined?undefined:pick);
+  const html=repairSteps(c,pick===undefined?undefined:pick);
+  // Each poll draws every card again. Steps that read the same are left as
+  // they are, so an expanded record stays open and a focused step keeps focus.
+  if(box._drawn===html)return;
+  const shown=()=>(box.querySelector('[data-step][aria-pressed="true"]')||{dataset:{}}).dataset.step;
+  const before=shown(), raw=box.querySelector('.repair-raw');
+  const open=!!(raw&&raw.open);
+  const focused=box.contains(document.activeElement)?document.activeElement.dataset.step:undefined;
+  box.innerHTML=html;
+  box._drawn=html;
+  // The same step's record, drawn again with newer text, stays open.
+  if(open&&shown()===before){const again=box.querySelector('.repair-raw');if(again)again.open=true;}
+  if(focused!==undefined){const again=box.querySelector(`[data-step="${CSS.escape(focused)}"]`);if(again)again.focus({preventScroll:true});}
   box.querySelectorAll('[data-step]').forEach(btn=>btn.onclick=()=>{
     const id=btn.dataset.step;
     card.dataset.step=btn.getAttribute('aria-pressed')==='true'?'':id;
     card.dataset.picked='1';
-    drawRepairSteps(card,c);
+    drawRepairSteps(card,card._repairCase);
     const again=box.querySelector(`[data-step="${id}"]`);
     if(again)again.focus();
   });
@@ -6190,10 +6204,17 @@ RENDER.repairs=async()=>{
       +(key==='all'?'':`<span class="repair-dot${tone?' '+tone:''}" aria-hidden="true"></span>`)
       +`${esc(key==='all'?'All':key)}<span class="n">${esc(fmt(n))}</span></button>`;
     // Only statuses some case has, and the chosen one even when it empties.
-    bar.innerHTML=chip('all','',boxes.length)+REPAIR_VIEWS.filter(([k])=>counts.has(k)||k===REPAIR_VIEW)
+    const html=chip('all','',boxes.length)+REPAIR_VIEWS.filter(([k])=>counts.has(k)||k===REPAIR_VIEW)
       .map(([k,tone])=>chip(k,tone,counts.get(k)||0)).join('');
-    bar.querySelectorAll('[data-rview]').forEach(b=>b.onclick=()=>{REPAIR_VIEW=b.dataset.rview;drawFilters();});
-    if(focused){const again=bar.querySelector(`[data-rview="${CSS.escape(focused)}"]`);if(again)again.focus();}
+    // Each poll redraws every card: the chips are drawn again only when they
+    // change, and a chip that had focus gets it back without scrolling, or a
+    // page scrolled down to a case jumps back up to the chips every 8 seconds.
+    if(bar.dataset.drawn!==html){
+      bar.innerHTML=html;
+      bar.dataset.drawn=html;
+      bar.querySelectorAll('[data-rview]').forEach(b=>b.onclick=()=>{REPAIR_VIEW=b.dataset.rview;drawFilters();});
+      if(focused){const again=bar.querySelector(`[data-rview="${CSS.escape(focused)}"]`);if(again)again.focus({preventScroll:true});}
+    }
     let showing=0;
     boxes.forEach(el=>{
       const c=shown.get(el.dataset.key);

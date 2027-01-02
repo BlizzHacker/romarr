@@ -544,3 +544,64 @@ def test_a_refusal_stays_through_polls_until_the_repair_moves_on(managed_chromiu
     page.clock.run_for(8_500)  # now they have moved on
     pw.expect(card.locator(".repair-state")).to_have_text("In Progress")
     pw.expect(card.locator('[data-step="download"]')).to_have_attribute("aria-pressed", "true")
+
+
+def test_a_poll_keeps_the_page_where_it_was_scrolled(managed_chromium):
+    """Polls redraw the filter chips; a chip clicked earlier must not pull the page back to it."""
+    pw, browser = managed_chromium
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    cases = [{**CASE, "key": f"gba:{n}", "title": f"Game {n}"} for n in range(12)]
+    cases[0] = {**cases[0], "state": "requested", "history": FAILED_SEARCH[1:]}  # keeps the page polling
+    _serve(page, cases=cases)
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    page.locator('[data-rview="all"]').click()  # the chip keeps focus, as after any click
+    page.locator(".repair-case").last.scroll_into_view_if_needed()
+    before = page.evaluate("scrollY")
+    assert before > 1000, "the test needs the page scrolled well past the chips"
+    for _ in range(3):
+        page.clock.run_for(8_500)
+        assert page.evaluate("scrollY") == before, "a poll moved the page"
+    assert page.evaluate("document.activeElement.dataset.rview") == "all", "the chip keeps its focus"
+
+
+def test_a_poll_keeps_an_expanded_record_open_and_a_step_focused(managed_chromium):
+    """Polls draw every card's steps again; what the user opened or focused stays."""
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": FAILED_SEARCH},))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    raw = card.locator(".repair-raw")
+    raw.locator("summary").click()
+    pw.expect(raw).to_have_attribute("open", "")
+    page.clock.run_for(8_500)
+    page.clock.run_for(8_500)
+    pw.expect(raw).to_have_attribute("open", "")
+    # A new attempt changes the step's record: the record is drawn again, still open.
+    again = {**FAILED_SEARCH[0], "at": "2026-12-29T17:10:00Z", "detail": "no usable release among 3 result(s)"}
+    state["cases"] = [{**CASE, "state": "requested", "history": [again, *FAILED_SEARCH]}]
+    page.clock.run_for(8_500)
+    pw.expect(raw.locator("code")).to_have_text("no usable release among 3 result(s)")
+    pw.expect(raw).to_have_attribute("open", "")
+    # A step picked by keyboard keeps its focus through a poll.
+    card.locator('[data-step="request"]').focus()
+    page.clock.run_for(8_500)
+    assert page.evaluate("document.activeElement.dataset.step") == "request"
+
+
+def test_a_step_picked_after_a_quiet_poll_shows_the_latest_record(managed_chromium):
+    """A poll that changes only another step's text leaves the card as drawn, but not stale."""
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    state = _serve(page, cases=({**CASE, "state": "requested", "history": FAILED_SEARCH},))
+    page.clock.install()
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.locator('[data-step="find"]')).to_have_attribute("aria-pressed", "true")
+    wanted = {**FAILED_SEARCH[1], "detail": FAILED_SEARCH[1]["detail"].replace("x.gba", "y.gba")}
+    state["cases"] = [{**CASE, "state": "requested", "history": [FAILED_SEARCH[0], wanted]}]
+    page.clock.run_for(8_500)
+    card.locator('[data-step="request"]').click()
+    pw.expect(card.locator(".repair-status")).to_contain_text("y.gba")
