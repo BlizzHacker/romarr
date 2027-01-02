@@ -13552,11 +13552,16 @@ class ROMarr:
         #    exact name/stem first, then strict full-title normalized match
         #    so IGDB/RomM titles like "Pokémon Brilliant Diamond" match tagged
         #    or ASCII filenames like "Pokemon Brilliant Diamond [0100000011D90000][v0].nsp"
-        #    without ever matching updates/DLC, different subtitles, or non-Latin collisions.
+        #    without ever matching updates/DLC, different subtitles, wrong regions,
+        #    or non-Latin/kana collisions.
         import unicodedata as _ud
 
-        _PKG_NON_BASE_RE = re.compile(
-            r"[\[\(]\s*(?:upd|update|dlc|patch|addon|add-on)(?:\s+[^\]\)]*)?\s*[\]\)]",
+        _PKG_UPD_RE = re.compile(
+            r"[\[\(]\s*(?:upd|update|patch)(?:\s+[^\]\)]*)?\s*[\]\)]",
+            re.IGNORECASE,
+        )
+        _PKG_DLC_RE = re.compile(
+            r"[\[\(]\s*(?:dlc|addon|add-on)(?:\s+[^\]\)]*)?\s*[\]\)]",
             re.IGNORECASE,
         )
         _SWITCH_TID_RE = re.compile(r"\[([0-9a-fA-F]{16})\]")
@@ -13565,14 +13570,58 @@ class ROMarr:
             re.IGNORECASE,
         )
         _COSMETIC_TAG_RE = re.compile(r"\s*(?:\[[^\]]*\]|\([^)]*\))")
+        _REGION_ALIASES = {
+            "usa": "usa", "us": "usa", "u": "usa", "ntsc-u": "usa",
+            "europe": "eur", "eur": "eur", "eu": "eur", "e": "eur", "pal": "eur",
+            "japan": "jpn", "jpn": "jpn", "jp": "jpn", "j": "jpn", "ntsc-j": "jpn",
+            "world": "world", "w": "world",
+            "korea": "kor", "kor": "kor", "kr": "kor",
+            "australia": "aus", "aus": "aus", "au": "aus",
+            "france": "fra", "fra": "fra", "fr": "fra",
+            "germany": "deu", "ger": "deu", "deu": "deu", "de": "deu",
+            "spain": "esp", "spa": "esp", "esp": "esp", "es": "esp",
+            "italy": "ita", "ita": "ita", "it": "ita",
+            "uk": "uk", "united kingdom": "uk",
+            "asia": "asia", "brazil": "bra", "canada": "can",
+            "china": "chn", "taiwan": "twn", "netherlands": "nld",
+            "sweden": "swe", "russia": "rus",
+        }
 
-        def _is_non_base_package(text: str) -> bool:
-            if _PKG_NON_BASE_RE.search(text):
-                return True
+        def _package_kind(text: str) -> str:
+            if _PKG_DLC_RE.search(text):
+                return "dlc"
+            if _PKG_UPD_RE.search(text):
+                return "update"
             for tid in _SWITCH_TID_RE.findall(text):
-                if tid.upper().startswith("0100") and tid[-3:] != "000":
-                    return True
-            return False
+                if tid.upper().startswith("0100"):
+                    tail = tid[-3:].upper()
+                    if tail == "800":
+                        return "update"
+                    if tail != "000":
+                        return "dlc"
+            return "base"
+
+        def _explicit_regions(text: str) -> frozenset[str]:
+            regions: set[str] = set()
+            for tag in re.findall(r"[\[\(]([^\]\)]+)[\]\)]", str(text or "")):
+                parts = [p.strip().casefold() for p in re.split(r"[,/]", tag) if p.strip()]
+                if parts and all(p in _REGION_ALIASES for p in parts):
+                    regions.update(_REGION_ALIASES[p] for p in parts)
+            return frozenset(regions)
+
+        def _fold_latin_accents(text: str) -> str:
+            # Drop combining diacritics only after Latin base letters so
+            # Japanese kana voiced/semi-voiced marks (パ/ハ, ゲ/ケ) stay distinct.
+            out: list[str] = []
+            prev_latin = False
+            for ch in _ud.normalize("NFKD", text):
+                if _ud.combining(ch):
+                    if not prev_latin:
+                        out.append(ch)
+                    continue
+                out.append(ch)
+                prev_latin = "LATIN" in _ud.name(ch, "")
+            return _ud.normalize("NFC", "".join(out))
 
         def _strict_peer_title(text: str) -> str:
             def _strip_cosmetic(m: re.Match) -> str:
@@ -13580,19 +13629,19 @@ class ROMarr:
                 return token if _IDENTITY_TAG_RE.search(token) else " "
 
             stripped = _COSMETIC_TAG_RE.sub(_strip_cosmetic, str(text or ""))
-            folded = "".join(
-                ch for ch in _ud.normalize("NFKD", stripped)
-                if not _ud.combining(ch)
-            )
-            folded = _ud.normalize("NFC", folded).casefold()
+            folded = _fold_latin_accents(stripped).casefold()
             # Keep all Unicode letters and digits (including non-Latin scripts),
             # collapsing punctuation/underscores/whitespace into single spaces.
             cleaned = re.sub(r"[^\w]+", " ", folded.replace("_", " "))
             return " ".join(cleaned.split())
 
+        file_stem = Path(file_name.replace(chr(92), "/")).stem if file_name else ""
         matched_cf = matched.name.casefold()
         matched_strict = _strict_peer_title(matched.name)
-        matched_is_non_base = _is_non_base_package(matched.name)
+        expected_pkg_kind = _package_kind(file_stem) if file_stem else _package_kind(matched.name)
+        if file_stem and expected_pkg_kind == "base":
+            expected_pkg_kind = _package_kind(matched.name)
+        expected_regions = _explicit_regions(file_stem) if file_stem else frozenset()
         fuzzy_matches: list[Path] = []
         seen_fuzzy: set[str] = set()
         for root, cfg in lib_entries:
@@ -13612,7 +13661,9 @@ class ROMarr:
                 if not matched_strict:
                     continue
                 for entry in entries:
-                    if not matched_is_non_base and _is_non_base_package(entry.stem):
+                    if _package_kind(entry.stem) != expected_pkg_kind:
+                        continue
+                    if expected_regions and _explicit_regions(entry.stem) != expected_regions:
                         continue
                     if _strict_peer_title(entry.stem) != matched_strict:
                         continue
