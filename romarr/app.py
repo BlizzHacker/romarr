@@ -113,7 +113,7 @@ from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
-from . import conversion_api, lan_discovery, manual_upload
+from . import conversion_api, disc_convert, lan_discovery, manual_upload
 from . import linked_search
 from . import release_push  # Paste a link (#593)
 from .decompress import run_batch as run_decompress_batch
@@ -5091,6 +5091,7 @@ class ROMarr:
         # game's ("Dragon Quest VI - Maboroshi no Daichi" for "Dragon Quest
         # VI"); the hash check decides what is imported.
         aliases = self._title_aliases(game, platform) + replacement.release_titles(wanted_names)
+        keep_chd = bool(replaced) and disc_convert.wants_chd(platform.slug, replaced, retroachievements.DISCS)
 
         def choose(pool):
             def best(rows):
@@ -5102,7 +5103,22 @@ class ROMarr:
             if not replaced:
                 return best(pool)
             named, kept = replacement.prefer_releases(pool, replaced=replaced, names=wanted_names)
-            pick = best(named) if named else None
+
+            def chd(rows):
+                return [r for r in rows if replacement.is_chd_release(
+                    r.title, getattr(r, "torrent_file_path", "") or "")]
+
+            def rank(rows):
+                # A disc keeps the library's format: replacing a CHD, each step
+                # tries the releases that say they are CHDs first. A cue/bin
+                # taken after them is converted to CHD before it is filed.
+                first = chd(rows) if keep_chd else []
+                return (best(first) if first else None) or best(rows)
+
+            if keep_chd:
+                first = chd(named)
+                named = first + [r for r in named if r not in first]
+            pick = rank(named) if named else None
             if pick is None:
                 # The exact release the repair named is taken even when scoring
                 # rejects its tags: "Lunar Chase (USA) (Proto 2)" is a prototype,
@@ -5114,7 +5130,7 @@ class ROMarr:
             # Otherwise a plain release before one with extra bracketed tags:
             # "(E) (M6)" before "(E) (M6) [sound_restoration_v2_1_eu_...]".
             plain = [r for r in kept if not replacement.has_extra_tags(r.title)]
-            return pick or (best(plain) if plain else None) or best(kept)
+            return pick or (rank(plain) if plain else None) or rank(kept)
 
         # Like Sonarr and Radarr, an indexer backing off after refusing a grab
         # is not picked from until its backoff ends.
@@ -8376,7 +8392,7 @@ class ROMarr:
         lookups = 0
         for g in games:
             slug = self._slug_of(g)
-            if slug not in retroachievements.CARTRIDGES:
+            if slug not in retroachievements.CHECKED:
                 continue
             found = self.retroachievements_check(slug, str(getattr(g, "id", "")),
                                                  getattr(g, "source", ""), getattr(g, "library_id", ""))
@@ -8401,7 +8417,7 @@ class ROMarr:
                 summary["skipped"] += 1
                 continue
             kept, _ = retroachievements.rank_releases(
-                listed["releases"],
+                retroachievements.single_discs(slug, listed["releases"]),
                 other_languages=settings.get("retroachievements_other_languages", True),
                 prefer=settings.get("retroachievements_prefer", "retail"),
                 tagged=settings.get("retroachievements_tagged_releases", True),
@@ -8432,17 +8448,16 @@ class ROMarr:
         out = []
         for row in list((self._library_cache or (None,))[0] or ()):
             slug = self._slug_of(row)
-            if slug not in retroachievements.CARTRIDGES or not self._is_local(row):
+            if slug not in retroachievements.CHECKED or not self._is_local(row):
                 continue
             owned = self._owned_media(row, slug)
             if isinstance(owned, str) or str(owned[0]) in seen:
                 continue
             path, root = owned
             try:
-                stat = path.stat()
+                key = (str(path), *retroachievements.cache_stamp(path))
             except OSError:
                 continue
-            key = (str(path), stat.st_size, stat.st_mtime_ns)
             digest = cache.get(key)
             if digest is None:
                 if not self._ra_catalogue.hash_slots.acquire(timeout=30):
@@ -8526,14 +8541,27 @@ class ROMarr:
         return preferred, others
 
     def _repair_candidates(self, case: "repairs.Case") -> tuple[list[dict], int]:
-        """A case's candidates ranked by the release criteria, the owned region first among equals."""
+        """A case's candidates ranked by the release criteria, the owned region first among equals.
+
+        Returns them with how many the criteria hid. On a disc platform, one
+        disc of several is never a candidate (see `_multi_disc_releases`).
+        """
         settings = self.store.settings
         rows = [{"name": c.name, "hash": c.hash, "labels": [], "patch_url": c.patch_url,
                  "english": c.english, "patch_base_hash": c.patch_base_hash} for c in case.candidates]
-        return retroachievements.rank_releases(
-            rows, other_languages=settings.get("retroachievements_other_languages", True),
+        single = retroachievements.single_discs(case.platform, rows)
+        kept, hidden = retroachievements.rank_releases(
+            single, other_languages=settings.get("retroachievements_other_languages", True),
             prefer=settings.get("retroachievements_prefer", "retail"),
             tagged=settings.get("retroachievements_tagged_releases", True), owned=case.current_name)
+        return kept, hidden
+
+    @staticmethod
+    def _multi_disc_releases(case: "repairs.Case") -> int:
+        """How many of a case's releases are one disc of several, which one disc cannot be replaced with."""
+        candidates: tuple["repairs.Candidate", ...] = case.candidates
+        rows = [{"name": c.name} for c in candidates]
+        return len(rows) - len(retroachievements.single_discs(case.platform, rows))
 
     def repair_cases(self) -> dict:
         """Every repair case: ROMarr's own check plus the stored RAChecker handoff.
@@ -8608,7 +8636,7 @@ class ROMarr:
             ranked, hidden = self._repair_candidates(case)
             row = case.to_dict()
             known = resolve(case.platform)
-            row.update(title=title, hidden=hidden,
+            row.update(title=title, hidden=hidden, multi_disc=self._multi_disc_releases(case),
                        # Every supported release, including any your criteria hide.
                        supported_hashes=[c.hash for c in case.candidates],
                        # The platform as ROMarr names it, for searching: a handoff
@@ -9088,7 +9116,7 @@ class ROMarr:
         """
         if not getattr(self, "_ra_key", ""):
             return {"status": "disabled"}
-        if slug not in retroachievements.CARTRIDGES:
+        if slug not in retroachievements.CHECKED:
             return {"status": "unsupported"}
         if game:
             game_id = retroachievements.game_reference(game)
@@ -10267,7 +10295,8 @@ class ROMarr:
             return ra_refusal("The expected RetroAchievements hash must be 32 hexadecimal characters.")
         if expected_ra and not (source.is_file() and retroachievements.hashes_file(platform.slug, source.name)):
             return ra_refusal("ROMarr cannot compute a RetroAchievements hash for this platform or "
-                              "file type. Choose a loose ROM, or a zip holding one.")
+                              "file type. Choose a loose ROM, a zip holding one, or a PlayStation disc image "
+                              "(CHD, ISO, or CUE).")
         # A file this import replaces once it passes; see docs/RETROACHIEVEMENTS.md.
         replaced_target = None
         if str(replaces or "").strip():
@@ -10344,8 +10373,11 @@ class ROMarr:
                             f"{expected_ra}. Nothing was imported.", ra_hash)
 
                 def ra_staged(path: Path) -> None:
-                    # The bytes about to be published, not the source read above.
-                    if retroachievements.rom_hash(path, platform.slug, path.parent) != expected_ra:
+                    # The bytes about to be published, not the source read above;
+                    # a disc set (a cue with its tracks) through its one image.
+                    image = retroachievements.set_image(path, platform.slug) if path.is_dir() else path
+                    root = path if path.is_dir() else path.parent
+                    if image is None or retroachievements.rom_hash(image, platform.slug, root) != expected_ra:
                         raise ValueError("RetroAchievements: the copy to be imported does not have the "
                                          f"expected hash {expected_ra}; nothing was imported.")
 
@@ -10366,6 +10398,9 @@ class ROMarr:
                                       catalog_platforms=catalog_platforms,
                                       staged_scan=self._extracted_scanner(source.name, platform, None),
                                       staged_check=ra_staged if expected_ra else None,
+                                      staged_convert=self._disc_conversion(
+                                          platform, game=source.stem, release=source.name,
+                                          replaces=str(replaced_target or "")),
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -13404,6 +13439,48 @@ class ROMarr:
     # halves use the same credential in opposite directions: the invitation
     # secret is stored as `token` on both sides, so no second exchange is
     # needed to talk back.
+
+    def _compressatorium_client(self):
+        """The operator's Compressatorium, or None when none is configured."""
+        from .compressatorium import CompressatoriumClient, CompressatoriumConfig
+        from .compressatorium_plugin import connection
+
+        url, api_key, _ = connection(self._env)
+        return CompressatoriumClient(CompressatoriumConfig(url, api_key)) if url else None
+
+    def _disc_conversion(self, platform, *, game: str, replaces: str, release: str):
+        """A `staged_convert` hook keeping a replaced CHD a CHD, or None when it does not apply.
+
+        A cue/bin release replacing a CHD is converted to CHD before it is
+        published, and the CHD is checked again (docs/RETROACHIEVEMENTS.md).
+        Without a converter the set is filed as delivered; History says why.
+        """
+        if not disc_convert.wants_chd(platform.slug, replaces, retroachievements.DISCS):
+            return None
+
+        def convert(folder: Path, destination: Path | None = None) -> Path | None:
+            image = retroachievements.set_image(folder, platform.slug)
+            if image is None or image.suffix.lower() != ".cue":
+                return None
+            taken = destination.with_name(destination.name + ".chd") if destination is not None else None
+            if taken is not None and (taken.exists() or taken.is_symlink()):
+                # A CHD under the file's own name cannot be filed beside it, the
+                # one it replaces included; the set is filed as delivered, as
+                # before conversion existed, and the old file retired after it.
+                self.store.record(Event(kind="convert", game=game, platform=platform.slug, release=release,
+                                        detail=f"{image.name} was kept as cue/bin, not converted to CHD: "
+                                               f"{taken.name} is already in the library"))
+                return None
+            outcome = disc_convert.convert_set(folder, platform.slug, self._compressatorium_client(),
+                                               conversion_api.manifest_dir(self),
+                                               romarr_version=VERSION)
+            detail = (f"{image.name} {outcome.detail}" if outcome.path is not None else
+                      f"{image.name} was kept as cue/bin, not converted to CHD: {outcome.detail}")
+            self.store.record(Event(kind="convert", game=game, platform=platform.slug,
+                                    release=release, detail=detail))
+            return outcome.path
+
+        return convert
 
     def _disc_match_client(self, platform: str):
         """Reuse the operator's configured Compressatorium for disc verification."""
@@ -18483,7 +18560,7 @@ class ROMarr:
         request = (self.store.replaces(game, platform.slug) if required and game else "",
                    tuple(sorted(required)))
         rule = (self.retroachievements_compatibility()
-                and platform.slug in retroachievements.CARTRIDGES)
+                and platform.slug in retroachievements.CHECKED)
         if not required and not rule:
             return None
 
@@ -18495,10 +18572,13 @@ class ROMarr:
             raise ValueError(detail)
 
         def check(path: Path) -> str | None:
-            if not path.is_file() or not retroachievements.hashes_loose(platform.slug, path.name):
+            # A disc set (a cue with its tracks) is checked through its one image.
+            image = retroachievements.set_image(path, platform.slug) if path.is_dir() else path
+            if (image is None or not image.is_file()
+                    or not retroachievements.hashes_loose(platform.slug, image.name)):
                 refuse("RetroAchievements: ROMarr cannot compute a hash for this file, "
                        "so it cannot confirm a supported release.", True)
-            digest = retroachievements.rom_hash(path, platform.slug, path.parent)
+            digest = retroachievements.rom_hash(image, platform.slug, path if path.is_dir() else path.parent)
             if digest is None:
                 refuse("RetroAchievements: ROMarr could not compute this file's hash.", True)
             if required:
@@ -19688,6 +19768,11 @@ class ROMarr:
                     member_paths=members,
                     staged_scan=self._extracted_scanner(name, platform, queue_item),
                     staged_check=self._retroachievements_import_check(platform, queue_item),
+                    staged_convert=self._disc_conversion(
+                        platform, game=getattr(queue_item, "game", "") or "",
+                        release=getattr(queue_item, "release", "") or "",
+                        replaces=(self.store.replaces(queue_item.game, platform.slug)
+                                  if self._required_hashes_for(platform, queue_item) else "")),
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
@@ -22354,7 +22439,7 @@ def make_handler(service: ROMarr):
                 chosen = resolve((query.get("platform") or [""])[0])
                 slug = chosen.slug if chosen is not None else ""
                 game_id = retroachievements.game_reference(game)
-                if slug not in retroachievements.CARTRIDGES or game_id is None:
+                if slug not in retroachievements.CHECKED or game_id is None:
                     return self._json(400, {"ok": False, "error": "game needs a platform ROMarr can hash "
                                                                   "and a RetroAchievements game ID or link"})
                 if not getattr(service, "_ra_key", ""):

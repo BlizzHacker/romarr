@@ -2364,6 +2364,49 @@ def is_multipart_game_names(names) -> bool:
     return len(keys) == 1 and len(tags) == len(items)
 
 
+def _converted_duplicate(converted: Path, hash_index, published: dict, roots) -> "str | ImportResult":
+    """A converted image's SHA-1, or the refusal when the library already holds those bytes.
+
+    The set it was made from skipped the duplicate check, which reads one
+    file; the image that is filed is checked as a delivered one would be,
+    and its SHA-1 goes into the index the same way. "" without an index.
+    """
+    if hash_index is None:
+        return ""
+    with converted.open("rb") as image:
+        sha1 = stream_sha1(image)
+    reason = duplicate_reason(hash_index, sha1, roots, suffix=converted.suffix, published=published)
+    return ImportResult(False, None, reason) if reason else sha1
+
+
+def _publish_converted_set(converted: Path, staged_dir: Path, destination: Path,
+                           overwrite: bool, staged_check) -> tuple[Path, bool, bool]:
+    """Publish the one file a staged conversion made from a set: (its path, published, replaced).
+
+    It is not published when a file already has its name (and `overwrite` is
+    off); `replaced` says an existing file was overwritten, so a rollback of
+    the import must not delete it as new.
+
+    The file must be a regular file inside the set's staging folder. It is
+    checked again by `staged_check`, which judges the bytes being published,
+    and lands as `<set name><suffix>` beside where the set folder would go.
+    """
+    if converted.is_symlink() or not converted.is_file():
+        raise ValueError("the converted file is not a regular file")
+    if not converted.resolve(strict=True).is_relative_to(staged_dir.resolve(strict=True)):
+        raise ValueError("the converted file is outside the staging folder")
+    final = destination.with_name(destination.name + converted.suffix.lower())
+    if not is_safe_name(final.name, destination.parent):
+        raise ValueError(f"unsafe destination name: {final.name!r}")
+    if staged_check is not None and staged_check(converted):
+        raise ValueError("the staged check cannot rename a converted file")
+    existed = final.exists() or final.is_symlink()
+    if existed and (not overwrite or final.stat().st_size == 0):
+        return final, False, False
+    publish_staged(converted, final, overwrite)
+    return final, True, existed
+
+
 def import_rom(download: Path, platform: Platform, library_root: Path, *,
                overwrite: bool = False, dats=None,
                require_verified: bool = False,
@@ -2376,7 +2419,8 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
                member_paths: list[Path] | None = None,
                package_folders: bool = False, game_title: str = "",
                package_roles: dict[str, str] | None = None,
-               disc_client=None, staged_scan=None, staged_check=None) -> list[ImportResult]:
+               disc_client=None, staged_scan=None, staged_check=None,
+               staged_convert=None) -> list[ImportResult]:
     """Place every ROM from a finished download into the library.
 
     A cartridge zip may hold several games (a 3-in-1 collection, a bundle)
@@ -2404,6 +2448,13 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     are safe, so it runs for loose files too. For a single file it may rewrite
     the staged bytes and return a new file name (same suffix) to publish them
     under, as a patched base is; otherwise it returns None.
+    `staged_convert`, when given, is called with a staged set folder and the
+    library path the set would take, after `staged_check` passes it. It may
+    return one regular file it wrote inside
+    that folder (a CHD made from a cue/bin). The import then publishes that
+    file alone, named for the set with the file's suffix, beside where the set
+    folder would have gone, once `staged_check` passes the file too. None
+    publishes the set as delivered.
     """
     if not download.exists():
         msg = (
@@ -2444,7 +2495,8 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
             hash_index=hash_index, duplicate_roots=duplicate_roots,
             switch_extras=switch_extras, package_folders=package_folders,
             game_title=game_title, package_roles=package_roles, disc_client=disc_client,
-            staged_scan=staged_scan, staged_check=staged_check)
+            staged_scan=staged_scan, staged_check=staged_check,
+            staged_convert=staged_convert)
     finally:
         source.close()
 
@@ -2472,7 +2524,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             hash_index=None, duplicate_roots=(),
                             switch_extras=False, package_folders=False, game_title="",
                             package_roles=None, disc_client=None, staged_scan=None,
-                            staged_check=None):
+                            staged_check=None, staged_convert=None):
     """Finish import while the validated source and its scratch ZIPs remain open."""
     if selected_primaries is not None:
         selected = set(selected_primaries)
@@ -2799,6 +2851,31 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     staged_scan(staged_dir)
                 if staged_check is not None:
                     staged_check(staged_dir)
+                converted = (staged_convert(staged_dir, destination)
+                             if staged_convert is not None else None)
+                if converted is not None:
+                    converted_sha1 = _converted_duplicate(Path(converted), hash_index, published_hashes,
+                                                          duplicate_roots or (library_root,))
+                    if isinstance(converted_sha1, ImportResult):
+                        results.append(converted_sha1)
+                        continue
+                    final, published, replaced = _publish_converted_set(
+                        Path(converted), staged_dir, destination, overwrite, staged_check)
+                    if not published:
+                        results.append(ImportResult(False, final, _existing_destination(final)))
+                        continue
+                    if not replaced:
+                        newly_published_files.append(final)
+                    if converted_sha1:
+                        from .hashes import Entry
+                        published_hashes[converted_sha1] = Entry(converted_sha1, final.stem, platform.slug,
+                                                                 path=str(final.absolute()))
+                    log.info("imported %d files as %s", len(written), final)
+                    results.append(ImportResult(
+                        True, final, verification=Match(
+                            UNKNOWN, detail="converted from the verified set by the staged conversion"),
+                        sha1=converted_sha1, **_transfer_summary(source)))
+                    continue
                 dir_existed_before = destination.exists()
                 destination.mkdir(parents=True, exist_ok=True)
                 if not dir_existed_before:

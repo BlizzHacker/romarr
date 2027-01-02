@@ -76,3 +76,37 @@ def test_replacement_ranking(picker, case):
     while svc.request(game, platform)["ok"]:
         left = [r for r in left if r.title != grabbed[-1]]
     assert grabbed == expected, case
+
+
+DISC_CASES = {
+    "replacing a CHD, the CHD releases first": (
+        "Dino Crisis (USA) (Rev 1).chd", ["Dino Crisis (USA)"],
+        ["Dino Crisis (USA).7z", "Dino Crisis (USA) (Rev 2).7z", "Dino Crisis (USA) [CHD]",
+         "Dino Crisis (USA) (Rev 2) (CHD).zip"],
+        ["Dino Crisis (USA) [CHD]", "Dino Crisis (USA).7z",
+         "Dino Crisis (USA) (Rev 2) (CHD).zip", "Dino Crisis (USA) (Rev 2).7z"],
+    ),
+    "replacing a cue/bin, the usual order": (
+        "Dino Crisis (USA) (Rev 1).cue", ["Dino Crisis (USA)"],
+        ["Dino Crisis (USA).7z", "Dino Crisis (USA) (Rev 2).7z", "Dino Crisis (USA) [CHD]",
+         "Dino Crisis (USA) (Rev 2) (CHD).zip"],
+        ["Dino Crisis (USA).7z", "Dino Crisis (USA) [CHD]",
+         "Dino Crisis (USA) (Rev 2).7z", "Dino Crisis (USA) (Rev 2) (CHD).zip"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(DISC_CASES))
+def test_a_disc_replacement_keeps_the_library_format_first(picker, case):
+    """Decision 12: a CHD is replaced by a CHD release when one is offered."""
+    svc, old, grabbed, monkeypatch = picker
+    current, names, pool, expected = DISC_CASES[case]
+    disc = old.parent.parent / "psx" / current
+    disc.parent.mkdir(exist_ok=True)
+    disc.write_bytes(b"MComprHD" + bytes(64))
+    svc.store.request_replacement("Dino Crisis", "psx", str(disc), [md5(b"wanted")], names=names)
+    left = [_release(title) for title in pool]
+    monkeypatch.setattr(svc, "_search_releases", lambda g, p: list(left))
+    while svc.request("Dino Crisis", "psx")["ok"]:
+        left = [r for r in left if r.title != grabbed[-1]]
+    assert grabbed == expected, case

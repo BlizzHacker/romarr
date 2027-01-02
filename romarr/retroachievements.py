@@ -14,13 +14,18 @@ from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit
 import zipfile
 
+from . import chd_reader
+
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
-           "genesis-slash-megadrive": 1}
-FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue"}, "gba": {".gba"}, "nes": {".nes"},
+           "genesis-slash-megadrive": 1, "dc": 40}
+FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "gba": {".gba"}, "nes": {".nes"},
            "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
            # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
-           "genesis-slash-megadrive": {".md", ".gen", ".bin"}}
+           "genesis-slash-megadrive": {".md", ".gen", ".bin"},
+           # A GD-ROM is hashed from a CHD only, for now: its high-density area
+           # is a separate track a cue sheet or GDI places at sector 45000.
+           "dc": {".chd"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
@@ -33,6 +38,15 @@ ALIASES = {"genesis": "genesis-slash-megadrive"}
 for _alias, _slug in ALIASES.items():
     SYSTEMS[_alias], FORMATS[_alias] = SYSTEMS[_slug], FORMATS[_slug]
     CARTRIDGES.add(_alias)
+#: Disc platforms. Their hash is read from an image on disk (a CHD, an ISO, or
+#: a CUE with its tracks), never from bytes in memory, so patching stays
+#: cartridge-only. A Dreamcast disc is read from a CHD only: a downloaded
+#: cue/bin or GDI set cannot be checked yet, so it is refused, never filed.
+DISCS = {"psx", "dc"}
+#: Every platform ROMarr's RetroAchievements check covers.
+CHECKED = CARTRIDGES | DISCS
+#: The images of a disc set folder, in the order one is chosen to hash.
+_SET_IMAGES = (".cue", ".chd", ".iso")
 _INES = b"NES\x1a"
 
 def _inside(path, root):
@@ -80,12 +94,12 @@ def _track(path, root):
 class _Disc:
     """Read bounded directory records and sectors from a conventional ISO9660 disc."""
 
-    def __init__(self, stream, track, layouts):
+    def __init__(self, stream, track, layouts, volume=16):
         self.stream = stream
         for self.stride, offset in layouts:
             self.base = track * self.stride + offset
             try:
-                pvd = self.sector(16)
+                pvd = self.sector(volume)
             except ValueError:
                 continue
             if pvd.startswith(b"\x01CD001") and pvd[128:130] == b"\x00\x08":
@@ -139,6 +153,77 @@ class _Disc:
                 return None
             start, size = found
         return (start, size) if start else None
+
+def _chd_disc(stream):
+    """The first track of a CD CHD, as an ISO9660 disc."""
+    chd = chd_reader.ChdCd(stream)
+    track = chd.tracks[0]
+    offset = chd_reader.DATA_OFFSET.get(track["type"].upper())
+    if offset is None:
+        raise ValueError("Unsupported first track")
+    return _Disc(chd_reader.TrackStream(chd, track), 0, ((chd_reader.SECTOR, offset),))
+
+#: A GD-ROM's IP.BIN begins with this hardware ID (https://mc.pp.se/dc/ip0000.bin.html).
+_KATANA = b"SEGA SEGAKATANA "
+
+
+def _dreamcast_hash(chd):
+    """RetroAchievements' Dreamcast hash: IP.BIN's first 256 bytes, then the boot file's bytes.
+
+    As rcheevos `rc_hash_dreamcast`: IP.BIN is the first sector of track 3,
+    where a GD-ROM's high-density area starts, and names the boot file (at
+    byte 96, up to 16 characters before a space). The file is found through
+    track 3's ISO9660 volume, whose sector numbers count from the start of the
+    disc, and is read from whichever track holds it, usually the last. As in
+    `rc_hash_cd_file`, the file's own length is hashed, up to 64 MiB.
+    """
+    if (not chd.gdrom or len(chd.tracks) < 3
+            or chd_reader.DATA_OFFSET.get(chd.tracks[2]["type"].upper()) is None):
+        return None  # a GD-ROM, as chdman writes one from a GDI, with its CHGD track metadata
+    first = chd.tracks[2]["lba"]
+    disc = _Disc(chd_reader.SectorStream(chd), 0, ((2048, 0),), volume=first + 16)
+    meta = disc.sector(first)[:256]
+    if not meta.startswith(_KATANA):
+        return None
+    boot = re.match(rb"[^ \t\n\v\f\r]{1,16}", meta[96:112])
+    if boot is None:
+        return None
+    file = disc.find(boot[0])
+    if file is None:
+        return None
+    sector, size = file
+    size = min(size, LIMIT)
+    if not size:
+        return None
+    digest = hashlib.md5(meta, usedforsecurity=False)  # nosec B324: public content identifier
+    for i in range((size + 2047) // 2048):
+        digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
+    return digest.hexdigest()
+
+def _boot_hash(disc):
+    """RetroAchievements' PlayStation hash: the boot executable's name, then its bytes."""
+    digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
+    cnf = disc.find(b"SYSTEM.CNF")
+    boot = (re.search(rb"^BOOT[ \t]*=[ \t]*(?:cdrom:)?\\*([^;\s]+)",
+                      disc.sector(cnf[0])[:2047].split(b"\0", 1)[0], re.M) if cnf else None)
+    name = boot[1][:63] if boot else b"PSX.EXE"
+    file = disc.find(name)
+    if file is None and name != b"PSX.EXE":
+        name = b"PSX.EXE"
+        file = disc.find(name)
+    if file is None:
+        return None
+    sector, size = file
+    first = disc.sector(sector)
+    if first.startswith(b"PS-X EXE"):
+        size = 2048 + int.from_bytes(first[28:32], "little")
+    if not size:
+        return None
+    size = min(size, LIMIT)
+    digest.update(name)
+    for i in range((size + 2047) // 2048):
+        digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
+    return digest.hexdigest()
 
 def _copier_header(size):
     """SNES copier headers are 512 bytes beyond a multiple of 8 KiB."""
@@ -197,6 +282,8 @@ def rom_bytes(path, platform, limit):
     The file itself, or the only ROM in a zip, by the rules `rom_hash` uses.
     Nothing over `limit` bytes is read.
     """
+    if platform not in CARTRIDGES:
+        return None
     try:
         path = Path(path)
         if path.suffix.lower() == ".zip":
@@ -217,8 +304,8 @@ def rom_bytes(path, platform, limit):
         return None
 
 def hashes_loose(platform, name):
-    """Whether ROMarr can compute the official hash of this loose cartridge file."""
-    return platform in CARTRIDGES and Path(name).suffix.lower() in FORMATS[platform]
+    """Whether ROMarr can compute the official hash of this loose cartridge file or disc image."""
+    return platform in CHECKED and Path(name).suffix.lower() in FORMATS[platform]
 
 def hashes_file(platform, name):
     """Whether ROMarr can compute the official hash of this library file, zipped or loose."""
@@ -226,13 +313,64 @@ def hashes_file(platform, name):
 
 def content_hash(data, platform, name):
     """Return the official hash of cartridge bytes in memory, or None when unsupported."""
-    if not hashes_loose(platform, name):
+    if platform not in CARTRIDGES or not hashes_loose(platform, name):
         return None
     skip = _header(platform, len(data), bytes(data[:16]))
     if len(data) <= skip:
         return None
     return hashlib.md5(memoryview(data)[skip:skip + LIMIT],  # nosec B324: public content identifier
                        usedforsecurity=False).hexdigest()
+
+def cache_stamp(path):
+    """A file's (size, modification time) for a hash cache; a cue sheet's covers its tracks too.
+
+    A cue is hashed through the bins it names, so a bin that changes must
+    change the cue's stamp. Its second field is then a fingerprint of the
+    sheet's and each track's name, size and modification time, so a bin
+    replaced by one of the same size and an older time still changes it.
+    Raises OSError when the file itself is missing.
+    """
+    path = Path(path)
+    found = path.stat()
+    size, mtime = found.st_size, found.st_mtime_ns
+    if path.suffix.lower() != ".cue" or size > 256 << 10:
+        return size, mtime
+    parts = [("", size, mtime)]
+    for line in path.read_bytes().decode("utf-8-sig", "replace").splitlines():
+        match = re.fullmatch(r'\s*FILE\s+(?:"([^"]+)"|(\S+))\s+BINARY\s*', line, re.I)
+        if not match:
+            continue
+        relative = Path((match[1] or match[2]).replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        try:
+            track = (path.parent / relative).stat()
+        except (OSError, ValueError):  # ValueError: a name with a NUL in it
+            continue
+        size += track.st_size
+        parts.append((relative.as_posix(), track.st_size, track.st_mtime_ns))
+    if len(parts) == 1:
+        return size, mtime
+    fingerprint = hashlib.blake2b(repr(parts).encode(), digest_size=8).digest()
+    return size, int.from_bytes(fingerprint, "big") >> 1
+
+
+def set_image(folder, platform):
+    """The one disc image a staged set folder holds, to hash; or None.
+
+    A cue/bin set is hashed through its sheet, which names its tracks. A
+    folder with several discs, or with no image ROMarr reads, has no single
+    image, so None.
+    """
+    if platform not in DISCS:
+        return None
+    try:
+        files = [path for path in Path(folder).rglob("*") if path.is_file()]
+    except OSError:
+        return None
+    # A cue's bins are its tracks, not images; any second image is another disc.
+    images = [path for path in files if path.suffix.lower() in _SET_IMAGES]
+    return images[0] if len(images) == 1 else None
 
 def rom_hash(path, platform, root):
     """Return the official local content hash, or None for unsupported media."""
@@ -261,30 +399,15 @@ def rom_hash(path, platform, root):
                     left -= len(data)
             return digest.hexdigest()
 
+        if platform == "dc":
+            with path.open("rb") as stream:
+                return _dreamcast_hash(chd_reader.ChdCd(stream))
+        if path.suffix.lower() == ".chd":
+            with path.open("rb") as stream:
+                return _boot_hash(_chd_disc(stream))
         image, track, layouts = _track(path, root)
         with image.open("rb") as stream:
-            disc = _Disc(stream, track, layouts)
-            cnf = disc.find(b"SYSTEM.CNF")
-            boot = (re.search(rb"^BOOT[ \t]*=[ \t]*(?:cdrom:)?\\*([^;\s]+)",
-                              disc.sector(cnf[0])[:2047].split(b"\0", 1)[0], re.M) if cnf else None)
-            name = boot[1][:63] if boot else b"PSX.EXE"
-            file = disc.find(name)
-            if file is None and name != b"PSX.EXE":
-                name = b"PSX.EXE"
-                file = disc.find(name)
-            if file is None:
-                return None
-            sector, size = file
-            first = disc.sector(sector)
-            if first.startswith(b"PS-X EXE"):
-                size = 2048 + int.from_bytes(first[28:32], "little")
-            if not size:
-                return None
-            size = min(size, LIMIT)
-            digest.update(name)
-            for i in range((size + 2047) // 2048):
-                digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
-            return digest.hexdigest()
+            return _boot_hash(_Disc(stream, track, layouts))
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -625,14 +748,36 @@ def rank_releases(releases, *, other_languages=True, prefer="retail", tagged=Tru
     return sorted(kept, key=order), len(releases) - len(kept)
 
 
+_DISC_OF_SET = re.compile(r"\(Disc [0-9A-Z]+\)", re.IGNORECASE)
+
+
+def single_discs(platform, releases):
+    """The releases a single disc can be replaced with: on a disc platform, not one disc of several.
+
+    A "(Disc 1)" release is half a game; until multi-disc sets are repaired
+    as a whole, replacing one disc with it would leave the game incomplete.
+    """
+    if platform not in DISCS:
+        return list(releases)
+    return [row for row in releases if not _DISC_OF_SET.search(row["name"])]
+
+
 def _tagged_set(title):
     """A subset or a tagged set such as ~Hack~ rather than the main achievement set."""
     return title.startswith("~") or "[Subset" in title
 
 
+#: Suffixes a file name may end with, which are not part of its title.
+_FILE_SUFFIXES = {suffix for formats in FORMATS.values() for suffix in formats} | {
+    ".zip", ".7z", ".rar", ".m3u"}
+
+
 def _title_key(name):
     """Fold a No-Intro file name or a set title to comparable words."""
-    stem = re.sub(r"\.[A-Za-z0-9]{1,4}$", "", str(name or ""))
+    stem = str(name or "")
+    # Only a real file suffix: a title such as "Colin McRae Rally 2.0" keeps its ".0".
+    if Path(stem).suffix.lower() in _FILE_SUFFIXES:
+        stem = stem[:-len(Path(stem).suffix)]
     stem = re.sub(r"\([^()]*\)|\[[^\[\]]*\]|~[^~]*~", " ", stem).strip()
     stem = re.sub(r"^(.*), (The|A|An)\b", r"\2 \1", stem)
     return " ".join(re.findall(r"[a-z0-9]+", stem.lower()))
