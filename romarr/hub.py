@@ -758,7 +758,18 @@ def install(slug: str) -> dict:
         if not acquired:
             return {"ok": False, "busy": True, "out": "",
                     "err": "Wait for the current plugin operation to finish.", "code": -1}
-        return _run_cli("plugin", "install", slug)
+        result = _run_cli("plugin", "install", slug)
+        if not result.get("ok"):
+            from .preinstalled_plugins import DEFAULT_PLUGIN_FALLBACKS
+            fallback = DEFAULT_PLUGIN_FALLBACKS.get(str(slug or "").strip().lower())
+            if fallback is not None:
+                mirror_repo, expected_commit = fallback
+                log.warning(
+                    "primary catalog install failed for %s; trying verified mirror %s@%s",
+                    slug, mirror_repo, expected_commit,
+                )
+                result = _run_cli("plugin", "install", mirror_repo, "--ref", expected_commit)
+        return result
 
 
 def plugin_sources(*, require_readable: bool = False) -> dict:

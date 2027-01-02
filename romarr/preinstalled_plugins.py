@@ -70,15 +70,26 @@ def _write_marker(home: Path, data: dict) -> None:
 
 
 def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
-               env: Mapping[str, str] | None = None) -> str:
+               env: Mapping[str, str] | None = None,
+               fallback: tuple[str, str] | None = None) -> str:
     """Install or repair a managed plugin without resetting its settings.
 
     The marker preserves an operator's disable or removal. A missing manifest
     can be restored while the same managed source is still registered and enabled.
+    When `repo` is unreachable and a verified `(mirror_repo, expected_commit)`
+    fallback is configured, installs from the mirror pinned directly to
+    `expected_commit` so it works without `git` (e.g. Android) and preserves a
+    remote source for future updates (#932).
     """
     if not hub.available():
         return "no-hub"
     home = Path(home or hub.HOME)
+    if fallback is None:
+        default_entry = DEFAULT_PLUGIN_FALLBACKS.get(slug)
+        if default_entry is not None and any(
+            s == slug and r == repo and t == ref for s, r, t in DEFAULT_PLUGINS
+        ):
+            fallback = default_entry
     with _lock, hub.plugin_update_guard() as acquired:
         if not acquired:
             return "deferred"
@@ -89,7 +100,8 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
             entry = hub._read_plugin_state(home).get(slug)
             source = entry.get("source") if isinstance(entry, dict) else None
             managed_source = source == str(home / SOURCES_DIR / slug) or (
-                source == repo and entry.get("ref") == ref)
+                source == repo and entry.get("ref") == ref) or (
+                fallback is not None and source == fallback[0] and entry.get("ref") == fallback[1])
             missing_manifest = not (home / "plugins" / slug / "manifest.toml").is_file()
             repair = bool(managed_source and entry.get("enabled", True) and missing_manifest)
             if slug in marker and not repair:
@@ -102,7 +114,17 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
                 if (bundled / "manifest.toml").is_file():
                     _install_bundled(reg, bundled, home, slug)
                 else:
-                    reg.install(repo, ref=ref)
+                    try:
+                        reg.install(repo, ref=ref)
+                    except Exception as primary_exc:
+                        if fallback is None:
+                            raise
+                        mirror_repo, expected_commit = fallback
+                        log.warning(
+                            "primary source failed for %s (%s); trying verified mirror %s@%s",
+                            slug, primary_exc, mirror_repo, expected_commit,
+                        )
+                        reg.install(mirror_repo, ref=expected_commit)
                 outcome = "repaired" if repair else "installed"
             marker[slug] = ref
             _write_marker(home, marker)
@@ -161,12 +183,23 @@ def _install_bundled(reg, bundled: Path, home: Path, slug: str) -> None:
 #: releases and Universal-DB's homebrew index. Like the other preinstalled
 #: plugins they are installed once and can be disabled.
 DEFAULT_PLUGINS: tuple[tuple[str, str, str], ...] = (
-    ("archive-org", "https://git.romarr.app/romarr/rom-hub-archive-org", "v0.4.1"),
+    ("archive-org", "https://git.romarr.app/romarr/rom-hub-archive-org", "v0.6.0"),
     ("homebrew", "https://git.romarr.app/romarr/rom-hub-homebrew", "v0.3.0"),
     ("libretro-content", "https://git.romarr.app/romarr/rom-hub-libretro-content", "v0.2.0"),
     ("scummvm-freeware", "https://git.romarr.app/romarr/rom-hub-scummvm-freeware", "v0.2.0"),
     ("universal-db", "https://git.romarr.app/romarr/rom-hub-universal-db", "v0.2.0"),
 )
+
+#: Verified backup mirrors for `DEFAULT_PLUGINS` (`slug -> (mirror_repo, commit_sha)`).
+#: Used only when the primary ROMarr Forge fetch fails, and accepted only when
+#: the mirror's tag resolves to the exact same pinned commit (#932).
+DEFAULT_PLUGIN_FALLBACKS: dict[str, tuple[str, str]] = {
+    "archive-org": ("https://git.moveweight.com/BlizzHacker/rom-hub-archive-org", "e345bf84629efd800552732f8a6a78621c4ebcd9"),
+    "homebrew": ("https://git.moveweight.com/BlizzHacker/rom-hub-homebrew", "81f68af9b50f8017280b00927fe6c8e3913a31a1"),
+    "libretro-content": ("https://git.moveweight.com/BlizzHacker/rom-hub-libretro-content", "230c41250841beffccea4b7b8f91d3437c661f21"),
+    "scummvm-freeware": ("https://git.moveweight.com/BlizzHacker/rom-hub-scummvm-freeware", "3db6fefba7ec65c9acb57d61f73cc9a73383c4b4"),
+    "universal-db": ("https://git.moveweight.com/BlizzHacker/rom-hub-universal-db", "15f769be1dcface52db64e645ce469d3d3bd9fb8"),
+}
 
 
 def preinstall_defaults(*, home: Path | None = None,

@@ -24,8 +24,13 @@ jobs:
       - name: Check out the pinned Archive.org fixture
         run: |
           fixture="$RUNNER_TEMP/archive-org-proof"
-          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$fixture"
-          test "$(git -C "$fixture" rev-parse HEAD)" = 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
+          expected="e345bf84629efd800552732f8a6a78621c4ebcd9"
+          if ! git clone --depth 1 --branch v0.6.0 https://git.romarr.app/romarr/rom-hub-archive-org "$fixture"; then
+            rm -rf "$fixture"
+            echo "::warning::Primary ROMarr Forge checkout failed; falling back to MoveWeight mirror."
+            git clone --depth 1 --branch v0.6.0 https://git.moveweight.com/BlizzHacker/rom-hub-archive-org "$fixture"
+          fi
+          test "$(git -C "$fixture" rev-parse HEAD)" = "$expected"
       - name: Require both offline fixture cases to pass
         run: |
           report="$RUNNER_TEMP/archive-org.xml"
