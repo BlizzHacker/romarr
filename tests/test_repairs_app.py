@@ -435,3 +435,47 @@ def test_the_steps_read_the_whole_attempt_not_only_the_log(library):
     [alien] = svc.repair_cases()["cases"]
     assert len(alien["history"]) == 5, "the log stays short"
     assert alien["progress"]["stages"][0]["summary"] == "On Wanted", "the request is still found"
+
+
+def _only_listing_the_game_elsewhere(svc, old_ct):
+    item = handoff_for(old_ct)
+    item["items"][0]["candidates"] = [{"name": "Clock Tower (Japan) (Rev 9)", "expected_hash": "c" * 32,
+                                       "english": "unknown", "english_detail": ""}]
+    assert svc.save_repairs_handoff(item)[0] == 200
+
+
+def test_the_library_list_and_its_partial_flag_are_read_together(library, monkeypatch):
+    """A complete list published while a partial one is hashed does not make that one count as whole."""
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    full = svc._library_cache
+    svc._library_cache = ([g for g in full[0] if g.file_name != old_ct.name], 0, "")
+    svc._library_partial = True
+    reading = svc._library_ra_files
+
+    def published_meanwhile(*args, **kwargs):
+        out = reading(*args, **kwargs)
+        svc._library_cache, svc._library_partial = full, False
+        return out
+
+    monkeypatch.setattr(svc, "_library_ra_files", published_meanwhile)
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "judged by the partial list it read"
+
+
+def test_an_unread_file_of_the_same_name_in_another_library_confirms_nothing_away(library, monkeypatch, tmp_path):
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    old_ct.unlink()
+    other = tmp_path / "other"
+    (other / "snes").mkdir(parents=True)
+    (other / "snes" / old_ct.name).write_bytes(b"")
+    rows = [g for g in svc._library_cache[0] if g.file_name != old_ct.name]
+    rows.append(Game(str(other / "snes" / old_ct.name), old_ct.stem, platform="snes", library_id="folder2",
+                     source="Other", local_path=str(other / "snes" / old_ct.name), file_name=old_ct.name))
+    svc.game_libraries = svc.game_libraries + [({"id": "folder2", "name": "Other", "path": str(other)},
+                                                FolderLibrary(FolderConfig(root=str(other))))]
+    svc._library_cache = (rows, 0, "")
+    assert svc.library_for("snes")[0]["id"] == "folder1"
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed", "judged in the library the platform imports into"
