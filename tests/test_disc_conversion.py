@@ -158,6 +158,59 @@ def test_import_publishes_the_converted_file_alone_after_checking_it(tmp_path):
     assert not [p for p in root.rglob(".romarr-*")], "no staging is left"
 
 
+def _convert_into(tmp_path):
+    def convert(folder, destination):
+        return disc_convert.convert_set(folder, "psx", Chdman(), tmp_path / "m").path
+    return convert
+
+
+def _indexed_chd(tmp_path, root):
+    import hashlib
+
+    from romarr.hashes import HashIndex
+
+    existing = root / "psx" / "Existing.chd"
+    existing.parent.mkdir(parents=True)
+    shutil.copy(CHD, existing)
+    index = HashIndex(tmp_path / "hashes.json")
+    sha1 = hashlib.sha1(CHD.read_bytes(), usedforsecurity=False).hexdigest()
+    index.add(sha1, "Existing", "psx", path="psx/Existing.chd")
+    return existing, index, sha1
+
+
+def test_a_converted_chd_the_library_already_holds_is_refused_as_a_duplicate(tmp_path):
+    """The set skipped the one-file duplicate check; the CHD it became gets it."""
+    download = tmp_path / "dl"
+    download.mkdir()
+    cue, _ = _cue(download)
+    cue.rename(download / "Dino Crisis (USA).cue")
+    root = tmp_path / "lib"
+    existing, index, _ = _indexed_chd(tmp_path, root)
+    results = library.import_rom(download, by_slug("psx"), root, hash_index=index,
+                                 staged_convert=_convert_into(tmp_path))
+    assert [r.ok for r in results] == [False] and "already in the library" in results[0].reason, results
+    assert sorted(p.name for p in (root / "psx").iterdir()) == ["Existing.chd"]
+
+
+def test_a_converted_chd_is_indexed_by_its_own_sha1(tmp_path):
+    import hashlib
+
+    from romarr.hashes import HashIndex
+
+    download = tmp_path / "dl"
+    download.mkdir()
+    cue, _ = _cue(download)
+    cue.rename(download / "Dino Crisis (USA).cue")
+    root = tmp_path / "lib"
+    index = HashIndex(tmp_path / "hashes.json")
+    index.add("0" * 40, "Unrelated", "psx", path="psx/Unrelated.chd")  # an index with rows checks duplicates
+    results = library.import_rom(download, by_slug("psx"), root, hash_index=index,
+                                 staged_convert=_convert_into(tmp_path))
+    [result] = results
+    assert result.ok, results
+    assert result.sha1 == hashlib.sha1(result.destination.read_bytes(), usedforsecurity=False).hexdigest()
+
+
 def test_a_converted_file_from_outside_the_staging_folder_is_refused(tmp_path):
     download = tmp_path / "dl"
     download.mkdir()

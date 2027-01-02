@@ -2364,6 +2364,21 @@ def is_multipart_game_names(names) -> bool:
     return len(keys) == 1 and len(tags) == len(items)
 
 
+def _converted_duplicate(converted: Path, hash_index, published: dict, roots) -> "str | ImportResult":
+    """A converted image's SHA-1, or the refusal when the library already holds those bytes.
+
+    The set it was made from skipped the duplicate check, which reads one
+    file; the image that is filed is checked as a delivered one would be,
+    and its SHA-1 goes into the index the same way. "" without an index.
+    """
+    if hash_index is None:
+        return ""
+    with converted.open("rb") as image:
+        sha1 = stream_sha1(image)
+    reason = duplicate_reason(hash_index, sha1, roots, suffix=converted.suffix, published=published)
+    return ImportResult(False, None, reason) if reason else sha1
+
+
 def _publish_converted_set(converted: Path, staged_dir: Path, destination: Path,
                            overwrite: bool, staged_check) -> tuple[Path, bool, bool]:
     """Publish the one file a staged conversion made from a set: (its path, published, replaced).
@@ -2839,6 +2854,11 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 converted = (staged_convert(staged_dir, destination)
                              if staged_convert is not None else None)
                 if converted is not None:
+                    converted_sha1 = _converted_duplicate(Path(converted), hash_index, published_hashes,
+                                                          duplicate_roots or (library_root,))
+                    if isinstance(converted_sha1, ImportResult):
+                        results.append(converted_sha1)
+                        continue
                     final, published, replaced = _publish_converted_set(
                         Path(converted), staged_dir, destination, overwrite, staged_check)
                     if not published:
@@ -2846,11 +2866,15 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                         continue
                     if not replaced:
                         newly_published_files.append(final)
+                    if converted_sha1:
+                        from .hashes import Entry
+                        published_hashes[converted_sha1] = Entry(converted_sha1, final.stem, platform.slug,
+                                                                 path=str(final.absolute()))
                     log.info("imported %d files as %s", len(written), final)
                     results.append(ImportResult(
                         True, final, verification=Match(
                             UNKNOWN, detail="converted from the verified set by the staged conversion"),
-                        **_transfer_summary(source)))
+                        sha1=converted_sha1, **_transfer_summary(source)))
                     continue
                 dir_existed_before = destination.exists()
                 destination.mkdir(parents=True, exist_ok=True)
