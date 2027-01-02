@@ -209,3 +209,16 @@ def test_an_lzma_dictionary_is_bounded_whatever_the_header_asks(method, prop):
     disc = rvz.RvzDisc(_rewrite(method, prop))
     assert disc._filters[0]["dict_size"] <= rvz._slack(rvz.MAX_CHUNK)
     assert hashlib.sha1(disc.read(0, SIZE)).hexdigest() == DATA_SHA1
+
+
+def test_empty_padding_runs_start_no_generator(monkeypatch):
+    """A group of many zero-length junk runs costs nothing per run, and still decodes its data."""
+    calls = []
+    real = rvz.junk
+    monkeypatch.setattr(rvz, "junk", lambda *a: calls.append(a) or real(*a))
+    empty = struct.pack(">I", 0x80000000) + bytes(68)
+    data = empty * 1000 + struct.pack(">I", 4) + b"GAME"
+    assert rvz._unpack(data, 0, 4) == b"GAME"
+    assert calls == []
+    with pytest.raises(ValueError, match="68 bytes"):
+        rvz._unpack(struct.pack(">I", 0x80000000) + bytes(10), 0, 0)

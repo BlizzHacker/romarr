@@ -261,7 +261,10 @@ def _unpack(data, disc_offset, length):
             size &= 0x7FFFFFFF
             seed = data[at:at + 68]
             at += 68
-            out += junk(seed, (disc_offset + len(out)) % BLOCK, size)
+            if len(seed) != 68:
+                raise ValueError("RVZ junk seed is not 68 bytes")
+            if size:  # an empty run makes nothing, so its generator is never started
+                out += junk(seed, (disc_offset + len(out)) % BLOCK, size)
         else:
             if at + size > len(data):
                 raise ValueError("RVZ packed group is damaged")
