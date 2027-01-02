@@ -173,6 +173,12 @@ class WantedItem:
     # with the patch RetroAchievements lists for a required hash, and imported
     # only when the output has that hash. Set only together with required hashes.
     base_hashes: list[str] = field(default_factory=list)
+    # A multi-disc game replaced as a whole set: {"title", "discs": [{"disc",
+    # "name", "hash"}], "held": {disc number: {"path", "hash", "release"}},
+    # "format_of"}. `replaces` is then the old set's folder, and
+    # `required_hashes` every disc's hash. Empty for one file. See
+    # disc_set_repair and docs/RETROACHIEVEMENTS.md.
+    disc_set: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -1449,16 +1455,23 @@ class Store:
 
         False if the entry is not on Wanted. Clearing them also cancels a
         replacement: a file is replaced only by a download that passed the
-        hash check.
+        hash check. A multi-disc set's hashes are its discs': any other list
+        raises ValueError, since the set would still want the old discs
+        (choose the set again on the repairs page instead).
         """
         with self._lock:
             for item in self.wanted:
                 if item.game.lower() == game.lower() and item.platform == platform:
+                    discs = [d.get("hash") for d in (item.disc_set or {}).get("discs") or ()]
+                    if hashes and discs and sorted(hashes) != sorted(discs):
+                        raise ValueError("these hashes are not the multi-disc set's; choose the set "
+                                         "again on the repairs page to change it")
                     item.required_hashes = list(hashes)
                     if not hashes:
                         item.replaces = ""
                         item.release_names = []
                         item.base_hashes = []
+                        item.disc_set = {}
                     break
             else:
                 return False
@@ -1467,12 +1480,14 @@ class Store:
 
     def request_replacement(self, game: str, platform: str, replaces: str,
                             hashes: list[str], *, names: list[str] | None = None,
-                            bases: list[str] | None = None) -> WantedItem:
+                            bases: list[str] | None = None,
+                            disc_set: dict | None = None) -> WantedItem:
         """Want a game again to replace `replaces` with a download that has one of `hashes`.
 
         `names` are release names its search tries first; `bases` are clean
-        bases a download may be patched from. Adds the Wanted entry if needed,
-        and sets them all in one save.
+        bases a download may be patched from; `disc_set` is the multi-disc set
+        that replaces a folder (see `WantedItem.disc_set`). Adds the Wanted
+        entry if needed, and sets them all in one save.
         """
         if not hashes or not replaces:
             raise ValueError("a replacement needs the file and required hashes")
@@ -1486,8 +1501,49 @@ class Store:
             item.replaces = str(replaces)
             item.release_names = list(names or [])
             item.base_hashes = [h for h in (bases or []) if h not in hashes]
+            item.disc_set = dict(disc_set or {})
+            if disc_set:
+                item.monitored = True
         self.save()
         return item
+
+    def disc_set(self, game: str, platform: str) -> dict:
+        """The multi-disc set a replacement request files, or {} (a copy)."""
+        with self._lock:
+            found = next((w.disc_set for w in self.wanted
+                          if w.game.lower() == game.lower() and w.platform == platform
+                          and w.required_hashes), {})
+            return copy.deepcopy(found) if found else {}
+
+    def update_disc_set(self, game: str, platform: str, disc_set: dict, names: list[str]) -> bool:
+        """Record a set request's held discs and the release names still to search for.
+
+        Only while the stored request is still the one `disc_set` was read
+        from (its `request`): False when it changed meanwhile, so a snapshot
+        taken before a long hash never overwrites a newer repair's choice.
+        """
+        with self._lock:
+            item = next((w for w in self.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform
+                         and w.disc_set), None)
+            if item is None or item.disc_set.get("request") != disc_set.get("request"):
+                return False
+            item.disc_set = dict(disc_set)
+            item.release_names = list(names)
+        self.save()
+        return True
+
+    def finish_disc_set(self, game: str, platform: str, request: str) -> bool:
+        """Drop a set request from Wanted once its set is filed, only if it is still that request."""
+        with self._lock:
+            before = len(self.wanted)
+            self.wanted = [w for w in self.wanted
+                           if not (w.game.lower() == game.lower() and w.platform == platform
+                                   and w.disc_set.get("request") == request)]
+            changed = len(self.wanted) != before
+        if changed:
+            self.save()
+        return changed
 
     def release_names(self, game: str, platform: str) -> list[str]:
         """The release names a Wanted entry's search tries first, or []."""

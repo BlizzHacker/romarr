@@ -605,3 +605,34 @@ def test_a_step_picked_after_a_quiet_poll_shows_the_latest_record(managed_chromi
     page.clock.run_for(8_500)
     card.locator('[data-step="request"]').click()
     pw.expect(card.locator(".repair-status")).to_contain_text("y.gba")
+
+
+SET_CASE = {
+    **CASE, "key": "dc:set", "title": "Shenmue", "platform": "dc", "search_platform": "dc",
+    "current_file": "/romm/library/roms/dc/Shenmue (USA)", "current_name": "Shenmue (USA)",
+    "current_hash": "1" * 32,
+    "current_discs": [{"disc": n, "name": f"Shenmue (USA) (Disc {n}).chd", "hash": str(n) * 32,
+                       "supported": n == 2} for n in (1, 2, 3)],
+    "candidates": [{"name": "Shenmue (Europe) (En,Fr,De,Es)", "hash": "a" * 32, "english": "explicit",
+                    "patch_url": "", "bases": [],
+                    "discs": [{"disc": n, "name": f"Shenmue (Europe) (En,Fr,De,Es) (Disc {n})",
+                               "hash": c * 32} for n, c in ((1, "a"), (2, "b"), (3, "c"))]}],
+}
+
+
+def test_a_set_case_lists_its_discs_and_repairs_with_the_whole_set(managed_chromium):
+    pw, browser = managed_chromium
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    posts = []
+    _serve(page, cases=(SET_CASE,), posts=posts)
+    page.goto("http://romarr.test/#repairs")
+    card = page.locator(".repair-case")
+    pw.expect(card.locator(".repair-discs li")).to_have_count(3)
+    pw.expect(card.locator(".repair-discs li").nth(1)).to_contain_text("supported")
+    pw.expect(card.locator(".repair-discs .repair-nomatch")).to_have_count(2)
+    pw.expect(card.get_by_text("Current Folder", exact=True)).to_be_visible()
+    pw.expect(card.locator(".repair-candidate")).to_contain_text("3 discs")
+    pw.expect(card.get_by_text("Import a Staged File Instead", exact=True)).to_have_count(0)
+    card.get_by_role("button", name="Repair With This Release", exact=True).click()
+    pw.expect(card.locator(".repair-state")).not_to_have_text("Open")
+    assert posts == [{"key": "dc:set", "hash": "a" * 32}]
