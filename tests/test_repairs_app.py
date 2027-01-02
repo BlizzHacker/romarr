@@ -493,3 +493,21 @@ def test_an_old_file_that_cannot_be_read_is_not_taken_for_gone(library, monkeypa
     old_ct.unlink()
     [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
     assert ct["state"] == "confirmed", "a row left for a deleted file does not hold the case open"
+
+
+def test_a_row_named_only_by_its_file_is_not_taken_for_gone_either(library, monkeypatch):
+    """A server's row carries a file name, found under the library's path; it is checked there."""
+    from dataclasses import replace as changed
+
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    rows = [changed(g, local_path="") if g.file_name == old_ct.name else g for g in svc._library_cache[0]]
+    svc._library_cache = (rows, 0, "")
+    owned = svc._owned_media
+    monkeypatch.setattr(svc, "_owned_media", lambda row, slug: "unreadable" if row.file_name == old_ct.name
+                        else owned(row, slug))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "it is still there under the library's path"
+    old_ct.unlink()
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed"

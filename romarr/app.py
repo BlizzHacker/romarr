@@ -8385,6 +8385,21 @@ class ROMarr:
         finally:
             catalogue.hash_slots.release()
 
+    def _row_file(self, row, slug: str) -> Path | None:
+        """Where a library row's file would be, found as `_owned_media` finds it, or None."""
+        if row.local_path:
+            return Path(row.local_path)
+        entry = self._library_source(row.source, row.library_id)
+        cfg = entry[0] if entry else {}
+        if not cfg.get("path") or not row.file_name or Path(row.file_name).name != row.file_name:
+            return None
+        try:
+            root = self.library_root(cfg)
+            return platform_dir(root, slug, layout=self.library_layout(cfg),
+                                platform_folders=self.platform_folders(cfg)) / row.file_name
+        except (OSError, RuntimeError, ValueError):
+            return None
+
     def _owned_media(self, row, slug: str, *, folder: bool = False) -> tuple[Path, Path] | str:
         """The one local file a library row names and its library root, or why not.
 
@@ -8507,9 +8522,9 @@ class ROMarr:
                 continue
             owned = self._owned_media(row, slug)
             if isinstance(owned, str):
-                if unchecked is not None and owned == "unreadable" and _maybe_there(row.local_path):
-                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""),
-                                                           Path(row.local_path).name))
+                where = self._row_file(row, slug) if owned == "unreadable" else None
+                if unchecked is not None and where is not None and _maybe_there(str(where)):
+                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), where.name))
                 continue
             if str(owned[0]) in seen:
                 continue
