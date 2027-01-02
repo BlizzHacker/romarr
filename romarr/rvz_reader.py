@@ -41,6 +41,15 @@ MAX_RAWS = 64
 MAX_GROUPS = -(-MAX_DISC // BLOCK) + MAX_RAWS
 
 
+def _dictionary(size: int) -> int:
+    """An LZMA dictionary no larger than anything one decompression yields (a group or a table).
+
+    Each group and table is compressed on its own, so no match reaches back
+    further than what it decodes to; a header asking for 4 GiB gets no more.
+    """
+    return max(4096, min(size, _slack(MAX_CHUNK)))
+
+
 def _slack(size: int) -> int:
     """How far compressed or packed data may exceed `size` bytes and still be believed."""
     return size + (size >> 3) + 1024
@@ -148,13 +157,13 @@ class RvzDisc:
                 raise ValueError("RVZ LZMA properties are invalid")
             d = data[0]
             return [{"id": lzma.FILTER_LZMA1, "lc": d % 9, "lp": d // 9 % 5, "pb": d // 45,
-                     "dict_size": int.from_bytes(data[1:5], "little")}]
+                     "dict_size": _dictionary(int.from_bytes(data[1:5], "little"))}]
         if self.compression == LZMA2:
             if used < 1 or data[0] > 40:
                 raise ValueError("RVZ LZMA2 properties are invalid")
             prop = data[0]
             size = 0xFFFFFFFF if prop == 40 else (2 | (prop & 1)) << (prop // 2 + 11)
-            return [{"id": lzma.FILTER_LZMA2, "dict_size": size}]
+            return [{"id": lzma.FILTER_LZMA2, "dict_size": _dictionary(size)}]
         return None
 
     def _decompress(self, data, size):

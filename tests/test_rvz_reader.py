@@ -199,3 +199,13 @@ def test_one_group_read_for_two_lengths_is_decoded_for_each_and_never_loops():
     worker.start()
     worker.join(5)
     assert done, "the read made no progress"
+
+
+@pytest.mark.parametrize("method, prop", [("lzma2", lambda d: d.__setitem__(0x48 + 0xD5, 40)),
+                                          ("lzma", lambda d: d.__setitem__(slice(0x48 + 0xD6, 0x48 + 0xDA),
+                                                                           b"\xff\xff\xff\xff"))])
+def test_an_lzma_dictionary_is_bounded_whatever_the_header_asks(method, prop):
+    """A header asking for a 4 GiB dictionary gets one no larger than a group, and still decodes."""
+    disc = rvz.RvzDisc(_rewrite(method, prop))
+    assert disc._filters[0]["dict_size"] <= rvz._slack(rvz.MAX_CHUNK)
+    assert hashlib.sha1(disc.read(0, SIZE)).hexdigest() == DATA_SHA1
