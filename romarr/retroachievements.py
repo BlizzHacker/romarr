@@ -344,7 +344,7 @@ def cache_stamp(path):
             continue
         try:
             track = (path.parent / relative).stat()
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a name with a NUL in it
             continue
         size += track.st_size
         parts.append((relative.as_posix(), track.st_size, track.st_mtime_ns))

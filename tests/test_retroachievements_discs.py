@@ -215,3 +215,11 @@ def test_multi_disc_releases_are_kept_for_cartridges_names_only_on_discs():
     rows = [{"name": "Game (Disc 1)"}, {"name": "Game (USA)"}]
     assert ra.single_discs("psx", rows) == [{"name": "Game (USA)"}]
     assert ra.single_discs("snes", rows) == rows
+
+
+def test_a_cue_naming_a_track_with_a_nul_gets_a_stamp_not_an_error(tmp_path):
+    """One corrupt sheet must not stop the Repairs scan that stamps every file."""
+    cue = tmp_path / "Game.cue"
+    cue.write_bytes(b'FILE "Game\x00(Track 1).bin" BINARY\n  TRACK 01 MODE2/2352\n')
+    size, _ = ra.cache_stamp(cue)
+    assert size == cue.stat().st_size
