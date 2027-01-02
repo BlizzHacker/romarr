@@ -66,10 +66,12 @@ sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
 `cdlz`, `cdzl`, `cdzs` and `cdfl` codecs; `cdzs` needs Python 3.14; or as
 `chdman createdvd` writes it, with `zlib`, `lzma`, `huff`, `flac` and `zstd`, which
 also needs Python 3.14)
-and checks the CRC of each hunk it reads. A CHD with a parent or another codec
-has no hash, nor has one whose map or a hunk the hash reads is damaged.
-Only those hunks are read, so a hash does not show the rest of the disc is
-intact. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
+and, in a compressed CHD, checks its map's CRC and the CRC of each hunk it reads.
+A CHD with a parent or another codec has no hash, nor has a compressed one
+whose map or a hunk the hash reads is damaged. An uncompressed CHD's map and
+hunks carry no CRC, so damage there is not necessarily noticed. Only the
+hunks the hash needs are read, so a hash does not show the rest of the disc
+is intact. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
 download, cannot be checked yet, so a repair refuses it rather than file it
 unchecked. A TurboGrafx-CD CHD whose data track has a pregap
 the image does not store, or a GameExpress disc, has no hash, since RAHasher

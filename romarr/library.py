@@ -2789,6 +2789,12 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     if converted is not None:
                         # A disc image that replaces a CHD is published as the
                         # CHD made from it, checked again, under the image's name.
+                        # The delivered image's SHA-1 says nothing of the CHD's.
+                        converted_sha1 = _converted_duplicate(Path(converted), hash_index, published_hashes,
+                                                              duplicate_roots or (library_root,))
+                        if isinstance(converted_sha1, ImportResult):
+                            results.append(converted_sha1)
+                            continue
                         final, published, replaced = _publish_converted_set(
                             Path(converted), Path(staging), destination.with_suffix(""), overwrite,
                             staged_check)
@@ -2797,11 +2803,15 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             continue
                         if not replaced:
                             newly_published_files.append(final)
+                        if converted_sha1:
+                            from .hashes import Entry
+                            published_hashes[converted_sha1] = Entry(converted_sha1, final.stem, platform.slug,
+                                                                     path=str(final.absolute()))
                         log.info("imported %s as %s", chosen.primary, final)
                         results.append(ImportResult(
                             True, final, verification=Match(
                                 UNKNOWN, detail="converted from the verified image by the staged conversion"),
-                            **_transfer_summary(source)))
+                            sha1=converted_sha1, **_transfer_summary(source)))
                         continue
                     existed_before = destination.exists() or destination.is_symlink()
                     publish_staged(staged, destination, overwrite)

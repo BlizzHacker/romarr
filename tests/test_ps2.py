@@ -255,3 +255,19 @@ def test_an_iso_whose_chd_would_take_the_replaced_files_name_is_filed_as_an_iso(
     assert client.calls == [], "nothing was converted"
     events = [(e["kind"], e["detail"]) for e in svc.store.history(50) if e["game"] == "Okami"]
     assert any(k == "convert" and "kept as ISO" in d and "already in the library" in d for k, d in events), events
+
+
+def test_the_chd_an_iso_became_is_indexed_by_its_own_sha1(tmp_path):
+    """Later duplicate checks know the CHD that was filed, not the ISO that was delivered."""
+    svc, lib, old = _repair(tmp_path, "dvd")
+    download = tmp_path / "dl"
+    download.mkdir()
+    iso = _disc(download, pad=True).rename(download / "Okami (USA).iso")
+    delivered = hashlib.sha1(iso.read_bytes(), usedforsecurity=False).hexdigest()
+    assert svc.request_replacement("Okami", "ps2", str(old), [RAHASHER])[0] == 200
+    item, results = _sweep(svc, download)
+    assert item.state == "imported", results
+    [filed] = [p for p in (lib / "ps2").rglob("*") if p.is_file()]
+    entry = svc.hashes.by_sha1(hashlib.sha1(filed.read_bytes(), usedforsecurity=False).hexdigest())
+    assert entry is not None and entry.path == "ps2/Okami (USA).chd", entry
+    assert svc.hashes.by_sha1(delivered) is None, "the ISO was never filed"
