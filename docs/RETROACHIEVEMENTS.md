@@ -10,7 +10,7 @@ or LXC install, set it in the service's environment.
 
 One switch in **Settings → Media Management**, **RetroAchievements
 compatibility** (`retroachievements_compatibility`, off by default), keeps
-your cartridge, PlayStation and Dreamcast games on releases RetroAchievements supports:
+your cartridge and disc games on releases RetroAchievements supports:
 
 - **Downloads.** A finished download on a platform ROMarr can hash
   is imported only if it is a supported release your preferences allow. See
@@ -28,7 +28,7 @@ it on starts with the switch on, and setting either through the API sets both.
 The game page's **Check RetroAchievements** and an expected hash on Manual
 Import or a patch work without the switch, as below.
 
-Open a local cartridge game on a platform listed below, or a PlayStation or Dreamcast game, and select **Check RetroAchievements**.
+Open a local game on a platform listed below and select **Check RetroAchievements**.
 ROMarr reads the exact local game once per check, compares its platform-specific
 hash with the official game catalogue, and shows a link to the supported
 achievement set when that exact dump matches. Similar names and artwork do not
@@ -50,19 +50,33 @@ RetroAchievements' rcheevos does:
 | Game Gear | `.gg` | the whole file |
 | Genesis / Mega Drive | `.md`, `.gen`, `.bin` (not interleaved `.smd`) | the whole file |
 
-And PlayStation discs: `.chd`, ISO9660 `.iso`, ordinary track-one `.bin`, and
-`.cue`/BIN, hashed by the boot executable's name and bytes, as rcheevos does.
-Dreamcast discs are hashed from a `.chd` only (chdman's GD-ROM CHDs), by
-IP.BIN's first 256 bytes and the boot file it names, as rcheevos does. A
-Dreamcast cue/bin or GDI download cannot be checked yet, so a repair refuses
-it rather than file it unchecked.
+And discs, hashed as rcheevos hashes them:
+
+| Platform | Images | Hashed |
+|---|---|---|
+| PlayStation | `.chd`, ISO9660 `.iso`, ordinary track-one `.bin`, `.cue`/BIN | the boot executable's name and bytes |
+| Dreamcast | `.chd` only | IP.BIN's first 256 bytes, then the boot file it names |
+| Sega CD | `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the first 512 bytes of the disc, its volume and ROM headers |
+| TurboGrafx-CD / PC Engine CD | `.chd` only | the boot header's title, then the boot program it points to |
+| PlayStation 2 | CD or DVD `.chd`, `.iso`, track-one `.bin`, `.cue`/BIN | the `BOOT2` executable's name and bytes |
+| PSP | DVD `.chd`, `.iso` (not `.cso`) | `PSP_GAME/PARAM.SFO`, then `PSP_GAME/SYSDIR/EBOOT.BIN` |
+
 A CHD is read without chdman: ROMarr decodes only the hunks holding the
 sectors it needs (CHD version 5, as `chdman createcd` writes it, with the
-`cdlz`, `cdzl`, `cdzs` and `cdfl` codecs; `cdzs` needs Python 3.14's
-`compression.zstd`) and checks the CRC of each hunk it reads. A CHD with a
-parent or another codec has no hash, nor has one whose map or a hunk the
-hash reads is damaged. Only those hunks are read, so a hash does not show
-the rest of the disc is intact. Famicom Disk
+`cdlz`, `cdzl`, `cdzs` and `cdfl` codecs; `cdzs` needs Python 3.14; or as
+`chdman createdvd` writes it, with `zlib`, `lzma`, `huff`, `flac` and `zstd`, which
+also needs Python 3.14)
+and, in a compressed CHD, checks its map's CRC and the CRC of each hunk it reads.
+A CHD with a parent or another codec has no hash, nor has a compressed one
+whose map or a hunk the hash reads is damaged. An uncompressed CHD's map and
+hunks carry no CRC, so damage there is not necessarily noticed. Only the
+hunks the hash needs are read, so a hash does not show the rest of the disc
+is intact. A Dreamcast cue/bin or GDI download, or a TurboGrafx-CD cue/bin
+download, cannot be checked yet, so a repair refuses it rather than file it
+unchecked. A TurboGrafx-CD CHD whose data track has a pregap
+the image does not store, or a GameExpress disc, has no hash, since RAHasher
+gives it none. RomM's platform name `turbografx-cd` is read as TurboGrafx-CD,
+and its games are filed in RomM's `turbografx-cd` folder. Famicom Disk
 System `.fds` files are not hashed. RomM's platform name `genesis` is read as Genesis / Mega Drive. A zip is read in memory, never extracted, and has no hash when
 it holds no ROM or several, or its ROM is encrypted, damaged, or larger than
 64 MiB. A multi-disc game in a folder of its own is checked disc by disc, for
@@ -149,8 +163,9 @@ the catalogue, or the key is missing, the import is refused without blaming the
 release, so the download is kept for a retry. A file ROMarr cannot hash, such
 as several discs in one download, cannot meet a requirement and is refused; a
 multi-disc repair takes its discs one download at a time (see Repairs). A single
-PlayStation disc is checked as a CHD or ISO, or as a cue with its tracks, and
-a Dreamcast disc as a CHD only.
+PlayStation, PlayStation 2 or Sega CD disc is checked as a CHD or ISO, or as
+a cue with its tracks; a PSP disc as a CHD or ISO; a Dreamcast or
+TurboGrafx-CD disc as a CHD.
 
 A matching RetroAchievements hash satisfies DAT verification. A download for
 a request with required hashes is not held to **Refuse cartridge downloads
@@ -168,7 +183,7 @@ does not support, each with the supported releases that would replace it,
 ranked by your criteria. Cases come from two places:
 
 - **ROMarr's own check.** Each file ROMarr can hash, a cartridge loose or zipped or a
-  single PlayStation or Dreamcast disc, is
+  single PlayStation disc, is
   looked up. An unsupported file whose set the title names becomes a case. A
   multi-disc game, which RomM lists as one row named after its folder, is read
   through the folder's `.m3u` (or, without one, its `(Disc 1)` to `(Disc N)`
@@ -261,15 +276,19 @@ case's `key` and the release's `hash`):
   `(CHD)`, or a `.chd` file in the name or in the file a torrent names), at
   each step: the releases the repair names, then the others. A release that
   says nothing about its format is tried after them. When the release
-  arrives as a cue sheet with its tracks, the set is
+  arrives as a cue sheet with its tracks, or as an ISO, it is
   checked by hash, then converted to CHD where it was staged, before anything
-  is published. The conversion runs on your
-  [Compressatorium](CONVERSION.md) (chdman's `createcd`), through the same
-  run the Conversion page uses: the CHD is restored and must match the
-  cue/bin byte for byte, and its manifest is kept with the Conversion page's
-  runs. The CHD is then hashed again and filed alone, under the set's name.
-  Without Compressatorium, or when chdman is unavailable or the conversion
-  fails, the cue/bin set is filed as delivered, in its own folder. Either way
+  is published: a cue sheet to a CD CHD, an ISO to a DVD CHD when the file it
+  replaces is one or the image is too large for a CD, otherwise to a CD CHD.
+  The conversion runs on your
+  [Compressatorium](CONVERSION.md) (chdman's `createcd` or `createdvd`),
+  through the same run the Conversion page uses: the CHD is restored and must
+  match the download byte for byte, and its manifest is kept with the
+  Conversion page's runs. The CHD is then hashed again and filed alone, under
+  the release's name. Without Compressatorium, or when chdman is unavailable
+  or the conversion fails, the download is filed as delivered (a cue/bin set
+  in its own folder). A PSP ISO is filed as delivered for now: the Conversion
+  page's format table records PPSSPP as reading CSO, not CHD. Either way
   History records a `convert` event saying which, and the case's **Verify**
   step shows it. Compressatorium must see the library at the paths ROMarr
   uses and be able to write in ROMarr's staging folders (run it as ROMarr's
@@ -402,7 +421,7 @@ and also reads `replaced` events in History.
 **Health → Revision Upgrades** normally recommends a newer revision by its
 name, so it prefers `Rev 1` over the original. With **RetroAchievements
 compatibility** on and the server's key, the scan also checks each cartridge
-file and PlayStation or Dreamcast disc ROMarr can hash. A file RetroAchievements supports
+file and PlayStation disc ROMarr can hash. A file RetroAchievements supports
 is not listed, because changing it would lose its achievements. An unsupported
 file whose set ROMarr can find by title is listed with a target: the supported
 release your criteria rank first, even when that is an older revision. Among

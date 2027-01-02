@@ -18,31 +18,42 @@ from . import chd_reader
 
 KEY_ENV = "ROMARR_RETROACHIEVEMENTS_API_KEY"
 SYSTEMS = {"snes": 3, "psx": 12, "gba": 5, "nes": 7, "gb": 4, "gbc": 6, "sms": 11, "gamegear": 15,
-           "genesis-slash-megadrive": 1, "dc": 40}
+           "genesis-slash-megadrive": 1, "dc": 40, "segacd": 9,
+           "turbografx-16-slash-pc-engine-cd": 76, "ps2": 21, "psp": 41}
 FORMATS = {"snes": {".smc", ".sfc"}, "psx": {".iso", ".bin", ".cue", ".chd"}, "gba": {".gba"}, "nes": {".nes"},
            "gb": {".gb", ".gbc"}, "gbc": {".gbc", ".gb"}, "sms": {".sms"}, "gamegear": {".gg"},
            # Not .smd: interleaved dumps hash differently from RetroAchievements' plain ROMs.
            "genesis-slash-megadrive": {".md", ".gen", ".bin"},
            # A GD-ROM is hashed from a CHD only, for now: its high-density area
            # is a separate track a cue sheet or GDI places at sector 45000.
-           "dc": {".chd"}}
+           "dc": {".chd"},
+           "segacd": {".chd", ".cue", ".iso", ".bin"},
+           # From a CHD only, for now: the disc boots from its first data
+           # track, usually track 2, which ROMarr does not find in a cue sheet,
+           # so a cue/bin download cannot be checked and a repair refuses it.
+           "turbografx-16-slash-pc-engine-cd": {".chd"},
+           # A CD or DVD CHD, an ISO, or a CD's cue sheet with its bin.
+           "ps2": {".chd", ".iso", ".cue", ".bin"},
+           # A UMD as a DVD CHD or an ISO; not a CSO, which ROMarr does not read.
+           "psp": {".chd", ".iso"}}
 _HOST = "retroachievements.org"
 _PATH = "/API/API_GetGameList.php"
 LIMIT = 64 << 20  # rcheevos MAX_BUFFER_SIZE
 HASH = re.compile(r"[0-9a-f]{32}")
 # Platforms content_hash can identify from bytes in memory.
 CARTRIDGES = {"snes", "gba", "nes", "gb", "gbc", "sms", "gamegear", "genesis-slash-megadrive"}
-#: Library backends name some platforms their own way: RomM files Genesis
-#: games under `genesis`, and ROMarr reads a library row's platform as given.
-ALIASES = {"genesis": "genesis-slash-megadrive"}
-for _alias, _slug in ALIASES.items():
-    SYSTEMS[_alias], FORMATS[_alias] = SYSTEMS[_slug], FORMATS[_slug]
-    CARTRIDGES.add(_alias)
 #: Disc platforms. Their hash is read from an image on disk (a CHD, an ISO, or
 #: a CUE with its tracks), never from bytes in memory, so patching stays
 #: cartridge-only. A Dreamcast disc is read from a CHD only: a downloaded
 #: cue/bin or GDI set cannot be checked yet, so it is refused, never filed.
-DISCS = {"psx", "dc"}
+DISCS = {"psx", "dc", "segacd", "turbografx-16-slash-pc-engine-cd", "ps2", "psp"}
+#: Library backends name some platforms their own way: RomM files Genesis
+#: games under `genesis` and TurboGrafx-CD games under `turbografx-cd`, and
+#: ROMarr reads a library row's platform as given.
+ALIASES = {"genesis": "genesis-slash-megadrive", "turbografx-cd": "turbografx-16-slash-pc-engine-cd"}
+for _alias, _slug in ALIASES.items():
+    SYSTEMS[_alias], FORMATS[_alias] = SYSTEMS[_slug], FORMATS[_slug]
+    (CARTRIDGES if _slug in CARTRIDGES else DISCS).add(_alias)
 #: Every platform ROMarr's RetroAchievements check covers.
 CHECKED = CARTRIDGES | DISCS
 #: The images of a disc set folder, in the order one is chosen to hash.
@@ -155,8 +166,10 @@ class _Disc:
         return (start, size) if start else None
 
 def _chd_disc(stream):
-    """The first track of a CD CHD, as an ISO9660 disc."""
-    chd = chd_reader.ChdCd(stream)
+    """The first track of a CD CHD, or a DVD CHD, as an ISO9660 disc."""
+    chd = chd_reader.open_chd(stream)
+    if isinstance(chd, chd_reader.ChdDvd):
+        return _Disc(chd_reader.DvdStream(chd), 0, ((chd_reader.DVD_SECTOR, 0),))
     track = chd.tracks[0]
     offset = chd_reader.DATA_OFFSET.get(track["type"].upper())
     if offset is None:
@@ -199,6 +212,135 @@ def _dreamcast_hash(chd):
     for i in range((size + 2047) // 2048):
         digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
     return digest.hexdigest()
+
+#: What a Sega CD's first sector opens with. rcheevos (`rc_hash_sega_cd`)
+#: accepts a Saturn's system ID as well, so ROMarr does too: a Saturn disc
+#: filed as a Sega CD gets the hash RetroAchievements gives it, which matches
+#: no Sega CD release.
+_SEGA_CD = (b"SEGADISCSYSTEM  ", b"SEGA SEGASATURN ")
+
+
+def _sega_cd_hash(head):
+    """RetroAchievements' Sega CD hash: the first 512 bytes of the disc, its volume and ROM headers."""
+    head = bytes(head[:512])
+    if len(head) < 512 or not head.startswith(_SEGA_CD):
+        return None
+    return hashlib.md5(head, usedforsecurity=False).hexdigest()  # nosec B324: public content identifier
+
+
+def _sega_cd_head(path, root):
+    """The first 512 bytes of a Sega CD's first track, from a CHD, a cue sheet, an ISO, or a bin."""
+    if path.suffix.lower() == ".chd":
+        with path.open("rb") as stream:
+            chd = chd_reader.ChdCd(stream)
+            track = chd.tracks[0]
+            offset = chd_reader.DATA_OFFSET.get(track["type"].upper())
+            if offset is None:
+                return b""
+            return chd_reader.TrackStream(chd, track).read(chd_reader.SECTOR)[offset:offset + 512]
+    image, track, layouts = _track(path, root)
+    with image.open("rb") as stream:
+        # A bare bin could be any layout; the system ID says which one it is.
+        for stride, offset in layouts:
+            stream.seek(track * stride + offset)
+            head = stream.read(512)
+            if head.startswith(_SEGA_CD):
+                return head
+    return b""
+
+
+#: Sector 1 of a PC Engine CD's first data track holds this at byte 32
+#: (http://shu.sheldows.com/shu/download/pcedocs/pce_cdrom.html).
+_PCE_CD = b"PC Engine CD-ROM SYSTEM"
+
+
+def _pce_cd_hash(chd):
+    """RetroAchievements' PC Engine CD (TurboGrafx-CD) hash, as rcheevos `rc_hash_pce_cd`.
+
+    The first data track's sector 1 is the boot header: its first three
+    bytes give the boot program's sector in the track, the fourth how many
+    sectors it fills, and its last 22 bytes the disc's title. The hash is the
+    title, then those sectors, counted from the track's first sector after
+    any pregap the CHD stores.
+
+    Two kinds of disc have no hash, as RAHasher 1.8.4 gives them none: a CHD
+    whose data track has a pregap the image does not store (chdman's PGTYPE
+    without `V`; RAHasher hashes the same disc as a cue sheet, but not as
+    such a CHD), and a GameExpress disc, which has no boot header and boots
+    `BOOT.BIN` from an ISO9660 volume, as newer rcheevos hashes it.
+    """
+    track = next((row for row in chd.tracks if row["type"].upper() != "AUDIO"), None)
+    if track is None:
+        return None
+    offset = chd_reader.DATA_OFFSET.get(track["type"].upper())
+    if offset is None or (track["pregap"] and not track["pgtype"].upper().startswith("V")):
+        return None
+    stream = chd_reader.TrackStream(chd, track)
+
+    def sector(number):
+        stream.seek(number * chd_reader.SECTOR + offset)
+        data = stream.read(2048)
+        if len(data) != 2048:
+            raise ValueError("Truncated disc")
+        return data
+
+    head = sector(1)[:128]
+    if head[32:32 + len(_PCE_CD)] != _PCE_CD:
+        return None
+    digest = hashlib.md5(head[106:128], usedforsecurity=False)  # nosec B324: public content identifier
+    first, count = int.from_bytes(head[:3], "big"), head[3]
+    for number in range(first, first + count):
+        digest.update(sector(number))
+    return digest.hexdigest()
+
+
+# rcheevos skips every backslash after the device, not only one.
+_PS2_BOOT = re.compile(rb"^BOOT2\s*=?\s*(?:cdrom0:)?\\*([^\s;]*)", re.M)
+
+
+def _ps2_hash(disc):
+    """RetroAchievements' PlayStation 2 hash: the boot executable's name, then its bytes.
+
+    As rcheevos `rc_hash_ps2`: SYSTEM.CNF's `BOOT2` line names the
+    executable (after `cdrom0:\\`, up to a `;` or a space, at most 63
+    characters). rcheevos only warns when the file is not an ELF; RAHasher
+    1.8.4 hashes it all the same, and so does ROMarr. Without the line or the
+    file, no hash.
+    """
+    cnf = disc.find(b"SYSTEM.CNF")
+    if cnf is None:
+        return None
+    boot = _PS2_BOOT.search(disc.sector(cnf[0])[:2047].split(b"\0", 1)[0])
+    name = boot[1][:63] if boot else b""
+    file = disc.find(name) if name else None
+    if file is None:
+        return None
+    sector, size = file
+    size = min(size, LIMIT)
+    if not size:
+        return None
+    digest = hashlib.md5(name, usedforsecurity=False)  # nosec B324: public content identifier
+    for i in range((size + 2047) // 2048):
+        digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
+    return digest.hexdigest()
+
+
+def _psp_hash(disc):
+    """RetroAchievements' PSP hash: PSP_GAME/PARAM.SFO, then PSP_GAME/SYSDIR/EBOOT.BIN.
+
+    As rcheevos `rc_hash_psp`: both files' bytes, each up to 64 MiB, in that
+    order. A disc without either has no hash.
+    """
+    files = [disc.find(b"PSP_GAME\\PARAM.SFO"), disc.find(b"PSP_GAME\\SYSDIR\\EBOOT.BIN")]
+    if None in files:
+        return None
+    digest = hashlib.md5(usedforsecurity=False)  # nosec B324: public content identifier
+    for sector, size in files:
+        size = min(size, LIMIT)
+        for i in range((size + 2047) // 2048):
+            digest.update(disc.sector(sector + i)[:min(2048, size - i * 2048)])
+    return digest.hexdigest()
+
 
 def _boot_hash(disc):
     """RetroAchievements' PlayStation hash: the boot executable's name, then its bytes."""
@@ -402,12 +544,18 @@ def rom_hash(path, platform, root):
         if platform == "dc":
             with path.open("rb") as stream:
                 return _dreamcast_hash(chd_reader.ChdCd(stream))
+        if platform == "segacd":
+            return _sega_cd_hash(_sega_cd_head(path, root))
+        if ALIASES.get(platform, platform) == "turbografx-16-slash-pc-engine-cd":
+            with path.open("rb") as stream:
+                return _pce_cd_hash(chd_reader.ChdCd(stream))
+        hasher = {"ps2": _ps2_hash, "psp": _psp_hash}.get(platform, _boot_hash)
         if path.suffix.lower() == ".chd":
             with path.open("rb") as stream:
-                return _boot_hash(_chd_disc(stream))
+                return hasher(_chd_disc(stream))
         image, track, layouts = _track(path, root)
         with image.open("rb") as stream:
-            return _boot_hash(_Disc(stream, track, layouts))
+            return hasher(_Disc(stream, track, layouts))
     except (OSError, ValueError, RuntimeError):
         return None
 

@@ -115,7 +115,7 @@ from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
-from . import conversion_api, disc_convert, lan_discovery, manual_upload
+from . import chd_reader, conversion_api, disc_convert, format_plan, lan_discovery, manual_upload
 from . import linked_search
 from . import release_push  # Paste a link (#593)
 from .decompress import run_batch as run_decompress_batch
@@ -13655,10 +13655,19 @@ class ROMarr:
         """
         if not disc_convert.wants_chd(platform.slug, replaces, retroachievements.DISCS):
             return None
+        replaced_dvd = chd_reader.media(replaces) == "dvd"
 
         def convert(folder: Path, destination: Path | None = None) -> Path | None:
             image = retroachievements.set_image(folder, platform.slug)
-            if image is None or image.suffix.lower() != ".cue":
+            suffix = image.suffix.lower() if image is not None else ""
+            if suffix == ".cue":
+                target, kept = disc_convert.CHD_CD, "cue/bin"
+            elif suffix == ".iso":
+                # A DVD stays a DVD; an ISO too large for a CD can only be one.
+                big = image.stat().st_size > format_plan.CD_LIMIT_BYTES
+                target = disc_convert.CHD_DVD if replaced_dvd or big else disc_convert.CHD_CD
+                kept = "ISO"
+            else:
                 return None
             taken = destination.with_name(destination.name + ".chd") if destination is not None else None
             if taken is not None and (taken.exists() or taken.is_symlink()):
@@ -13666,14 +13675,14 @@ class ROMarr:
                 # one it replaces included; the set is filed as delivered, as
                 # before conversion existed, and the old file retired after it.
                 self.store.record(Event(kind="convert", game=game, platform=platform.slug, release=release,
-                                        detail=f"{image.name} was kept as cue/bin, not converted to CHD: "
+                                        detail=f"{image.name} was kept as {kept}, not converted to CHD: "
                                                f"{taken.name} is already in the library"))
                 return None
             outcome = disc_convert.convert_set(folder, platform.slug, self._compressatorium_client(),
-                                               conversion_api.manifest_dir(self),
+                                               conversion_api.manifest_dir(self), target=target,
                                                romarr_version=VERSION)
             detail = (f"{image.name} {outcome.detail}" if outcome.path is not None else
-                      f"{image.name} was kept as cue/bin, not converted to CHD: {outcome.detail}")
+                      f"{image.name} was kept as {kept}, not converted to CHD: {outcome.detail}")
             self.store.record(Event(kind="convert", game=game, platform=platform.slug,
                                     release=release, detail=detail))
             return outcome.path
