@@ -464,6 +464,29 @@ class LedgerUnreadable(OSError):
     """A job list is there and cannot be read, so its jobs are not known."""
 
 
+#: How often, and how long apart, a Windows sharing violation on a job list is
+#: tried again: the file is being replaced (or read) by another thread for a moment.
+SHARING_TRIES, SHARING_WAIT = 20, 0.05
+_WINDOWS = os.name == "nt"
+
+
+def retry_sharing(action):
+    """`action()`, tried again on Windows while the file is briefly held by another thread.
+
+    Windows refuses to open a file that is being replaced, and to replace one
+    that is open, with PermissionError; both last only as long as the other
+    thread's read or write. Elsewhere, and after the last try, it raises.
+    """
+    for attempt in range(SHARING_TRIES):
+        try:
+            return action()
+        except PermissionError:
+            if not _WINDOWS or attempt == SHARING_TRIES - 1:
+                raise
+            time.sleep(SHARING_WAIT)
+    raise AssertionError("unreachable")
+
+
 def read_ledger(path: Path, kind: type):
     """The job list at `path`: a `kind` (list or dict), empty when there is no file yet.
 
@@ -472,7 +495,7 @@ def read_ledger(path: Path, kind: type):
     and downloads that are waiting would look dead.
     """
     try:
-        jobs = json.loads(path.read_text(encoding="utf-8"))
+        jobs = json.loads(retry_sharing(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return kind()
     except OSError as err:
@@ -613,7 +636,7 @@ class _MdmLedger:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(data, handle, indent=2)
-            os.replace(tmp, self.path)
+            retry_sharing(lambda: os.replace(tmp, self.path))
         finally:
             if os.path.exists(tmp):
                 try:
