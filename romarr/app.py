@@ -8709,7 +8709,7 @@ class ROMarr:
             if listed is None:
                 continue
             game, releases = listed
-            set_discs[(f["platform"], f["hash"])] = [
+            set_discs[(f["platform"], "+".join(d["hash"] for d in f["discs"]))] = [
                 {"disc": n, "name": d["name"], "hash": d["hash"], "supported": status == "available"}
                 for n, (d, status) in enumerate(zip(f["discs"], found), 1)]
             entries.append({"platform": f["platform"], "path": f["path"], "name": f["name"],
@@ -8776,7 +8776,7 @@ class ROMarr:
             # mode comes from that request; the top release only labels a case
             # nothing has been asked of yet.
             if case.discs:
-                row["current_discs"] = set_discs.get((case.platform, case.current_hash)) or [
+                row["current_discs"] = set_discs.get((case.platform, repairs.identity(case))) or [
                     {"disc": n, "name": name, "hash": h, "supported": False}
                     for n, (name, h) in enumerate(case.discs, 1)]
             row["progress"] = repairs.progress(

@@ -8,6 +8,7 @@ library holds and which replacements are on Wanted; nothing here is stored.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Container, Iterable, Mapping
@@ -62,7 +63,15 @@ class Case:
 
     @property
     def key(self) -> str:
-        return f"{self.platform}:{self.current_hash}"
+        """The case's name on the page and in the API: its platform and `identity`.
+
+        A set's every disc counts, as a short digest after disc 1's hash, so
+        two folders sharing disc 1 are two cases and a long set stays short.
+        """
+        if not self.discs:
+            return f"{self.platform}:{self.current_hash}"
+        whole = hashlib.blake2b(identity(self).encode(), digest_size=8).hexdigest()
+        return f"{self.platform}:{self.current_hash}+{whole}"
 
     def to_dict(self) -> dict:
         """Plain JSON-ready data for the case."""
@@ -299,12 +308,21 @@ def _combine(first: Case, second: Case) -> Case:
 
 
 def merge_cases(*groups: Iterable[Case]) -> list[Case]:
-    """One case per platform and hash, keeping first-seen order."""
+    """One case per platform and `identity`, keeping first-seen order.
+
+    Two sets sharing disc 1 stay two cases. A single file's case naming a
+    set's disc 1, as a handoff may, joins the first set seen with it.
+    """
     order: list[tuple[str, str]] = []
     merged: dict[tuple[str, str], Case] = {}
+    first_discs: dict[tuple[str, str], tuple[str, str]] = {}
     for group in groups:
         for case in group:
-            key = (case.platform, case.current_hash)
+            key = (case.platform, identity(case))
+            if case.discs:
+                first_discs.setdefault((case.platform, case.current_hash), key)
+            elif key not in merged:
+                key = first_discs.get(key, key)
             if key in merged:
                 merged[key] = _combine(merged[key], case)
             else:

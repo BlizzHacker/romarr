@@ -54,7 +54,7 @@ def test_a_multi_disc_game_is_one_case_offering_only_whole_sets(library):
     assert out["summary"]["sets"] == 1
     [case] = out["cases"]
     assert (case["current_file"], case["current_name"]) == (str(folder.resolve()), "Shenmue (USA)")
-    assert case["current_hash"] == owned[0] and case["key"] == f"psx:{owned[0]}"
+    assert case["current_hash"] == owned[0] and case["key"].startswith(f"psx:{owned[0]}+")
     assert [(d["name"], d["hash"], d["supported"]) for d in case["current_discs"]] == [
         (f"Shenmue (USA) (Disc {n}).chd", h, False) for n, h in enumerate(owned, 1)]
     [pick] = case["candidates"]
@@ -91,6 +91,32 @@ def test_a_supported_set_sharing_disc_1_does_not_hide_a_damaged_one(library):
     assert out["summary"]["sets"] == 2
     [case] = out["cases"]
     assert case["current_file"] == str(folder.resolve()) and case["also_at"] == [], case
+
+
+def test_two_damaged_sets_sharing_disc_1_are_two_cases_each_with_its_own_discs(library):
+    svc, folder, owned, europe, supported = library
+    other = folder.parent / "Shenmue (USA) [b]"
+    other.mkdir()
+    shutil.copy(folder / "Shenmue (USA) (Disc 1).chd", other / "Shenmue (USA) (Disc 1).chd")
+    disc_chd(other / "Shenmue (USA) (Disc 2).chd", "b2")
+    rows = [Game(str(p), p.name, platform="psx", library_id="folder1", source="ROMs", local_path=str(p),
+                 file_name=p.name) for p in (folder, other)]
+    svc._library_cache = (rows, 0, "")
+    cases = svc.repair_cases()["cases"]
+    assert sorted(c["current_file"] for c in cases) == sorted(str(f.resolve()) for f in (folder, other))
+    assert len({c["key"] for c in cases}) == 2
+    assert {c["current_file"]: len(c["current_discs"]) for c in cases} == {
+        str(folder.resolve()): 3, str(other.resolve()): 2}, "each folder shows its own discs"
+
+
+def test_a_handoff_case_naming_a_sets_first_disc_joins_that_set():
+    disc = tuple((f"d{n}", h * 32) for n, h in ((1, "1"), (2, "2")))
+    pick = (repairs.Candidate(EUROPE, "a" * 32, discs=(("e1", "a" * 32), ("e2", "b" * 32))),)
+    found = repairs.Case("psx", 3398, "Shenmue", "1" * 32, "/roms/psx/Shenmue", "Shenmue", pick, ("romarr",), disc)
+    handed = repairs.Case("psx", 3398, "Shenmue", "1" * 32, "", "Shenmue (Disc 1).chd",
+                          (repairs.Candidate(EUROPE, "a" * 32),), ("handoff",))
+    [case] = repairs.merge_cases([found], [handed])
+    assert case.sources == ("handoff", "romarr") and case.discs == disc
 
 
 def test_a_set_sharing_disc_1_with_a_supported_one_is_not_present(library):
