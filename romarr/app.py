@@ -8481,13 +8481,15 @@ class ROMarr:
     def _repairs_handoff_path(self) -> Path:
         return Path(self.store.path).parent / "repairs-handoff.json"
 
-    def _library_ra_files(self) -> list[dict]:
+    def _library_ra_files(self, unchecked: dict[str, set[str]] | None = None) -> list[dict]:
         """Each local library file ROMarr can hash for RetroAchievements, with its hash.
 
         Hashes are cached by path, size and modification time, so only new or
         changed files are read again. The cache is kept on disk as well, so a
         restart does not read the whole library again. Rows ROMarr cannot read
-        are left out.
+        are left out; with `unchecked`, the names of files that are there but
+        were not hashed (no hash slot in time, or no hash) are added to it by
+        platform. A file that is gone is not unchecked.
         """
         cache = self.__dict__.get("_ra_hash_cache")
         if cache is None:
@@ -8506,6 +8508,8 @@ class ROMarr:
             digest, new = self._cached_ra_hash(cache, path, slug, root)
             added += new
             if not digest:
+                if unchecked is not None:
+                    unchecked.setdefault(slug, set()).add(path.name)
                 continue
             seen.add(str(path))
             out.append({"platform": slug, "path": str(path), "name": path.name, "hash": digest, "row": row,
@@ -8675,7 +8679,11 @@ class ROMarr:
         See docs/RETROACHIEVEMENTS.md. A case's state comes from the library
         and Wanted; its log is the game's recent History.
         """
-        files = self._library_ra_files()
+        unchecked: dict[str, set[str]] = {}
+        files = self._library_ra_files(unchecked)
+        # Another release of the game confirms a case only once the whole
+        # library was read: a partial list may not have reached the old file.
+        partial = bool(getattr(self, "_library_partial", False))
         preferred, also_at = self._preferred_copies(files)
         sets = self._library_ra_sets()
         preferred_sets, sets_also_at = self._preferred_copies(sets)
@@ -8781,6 +8789,9 @@ class ROMarr:
             if "handoff" in case.sources and "romarr" not in case.sources and key:
                 title = self._ra_catalogue.title(case.platform, key, case.game_id) or title
             ranked, hidden = self._repair_candidates(case)
+            # Not while the old file may be in the library unread.
+            confirming = (() if partial or case.current_name in unchecked.get(case.platform, ())
+                          else supported_games.get(case.platform, set()))
             row = case.to_dict()
             known = resolve(case.platform)
             row.update(title=title, hidden=hidden, multi_disc=self._multi_disc_releases(case),
@@ -8793,8 +8804,7 @@ class ROMarr:
                        also_at=(sets_also_at if case.discs else also_at).get(
                            (case.platform, repairs.identity(case)), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
-                                                requested=requested,
-                                                supported_games=supported_games.get(case.platform, set())),
+                                                requested=requested, supported_games=confirming),
                        candidates=[self._repair_candidate(case, c, bases) for c in ranked],
                        history=self._repair_history(recent, case, title),
                        # A repaired case's own file is gone: its supported copy's cover stands in.

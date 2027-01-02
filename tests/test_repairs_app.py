@@ -5,6 +5,7 @@ import hashlib
 import json
 import threading
 import zipfile
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -197,6 +198,29 @@ def test_a_handoff_case_repaired_with_a_release_it_does_not_list_is_confirmed(li
     cases = {c["game_id"]: c for c in svc.repair_cases()["cases"]}
     assert cases[2374]["state"] == "confirmed", "the clean base in the library is a supported release of the game"
     assert cases[9999]["state"] == "missing", "a supported file of another game confirms nothing"
+
+
+def test_another_release_confirms_nothing_while_the_old_file_may_be_there_unread(library, monkeypatch):
+    """A partial library read, or an old file ROMarr could not hash, is not a repaired case."""
+    svc, root, rev1, base, old_ct = library
+    item = handoff_for(old_ct)
+    item["items"][0]["candidates"] = [{"name": "Clock Tower (Japan) (Rev 9)", "expected_hash": "c" * 32,
+                                       "english": "unknown", "english_detail": ""}]
+    assert svc.save_repairs_handoff(item)[0] == 200
+    real = ra.rom_hash
+    monkeypatch.setattr(ra, "rom_hash", lambda path, *a, **k: None if Path(path).name == old_ct.name
+                        else real(path, *a, **k))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "the old file is in the library, only unread"
+    monkeypatch.setattr(ra, "rom_hash", real)
+    old_ct.unlink()
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.file_name != old_ct.name], 0, "")
+    svc._library_partial = True
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "the library is still being read"
+    svc._library_partial = False
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed"
 
 
 def test_a_confirmed_case_keeps_its_log(library):
