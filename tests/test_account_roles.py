@@ -34,7 +34,9 @@ def server(tmp_path):
             request_headers.setdefault("Content-Type", "application/json")
             request_headers.setdefault("X-ROMarr-Request", "1")
             body = json.dumps(body)
-        with_connection = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        # Longer than the server waits for a locked SQLite file (5 s for the
+        # inbox, 30 s for the state database), so a slow runner is not a failure.
+        with_connection = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=60)
         try:
             with_connection.request(method, path, body, request_headers)
             response = with_connection.getresponse()
@@ -171,6 +173,25 @@ def test_oidc_role_map_rejects_insecure_modes_and_duplicate_groups():
             load_oidc_roles(value, mode)
 
 
+def _unlink_once_released(path, wait=5.0):
+    """Delete a file the server just sent, once its handler has closed it.
+
+    The client has every byte before the handler's `with` block closes the
+    file; Windows refuses to delete a file that is still open.
+    """
+    import time
+
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            path.unlink()
+            return
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
 def test_member_download_stays_in_the_indexed_library(server, tmp_path):
     from types import SimpleNamespace
 
@@ -196,7 +217,7 @@ def test_member_download_stays_in_the_indexed_library(server, tmp_path):
     url = result["items"][1]["download"]
     assert call("GET", url, user="alice")[0] == 403
     assert call("GET", url, user="bob") == (200, b"synthetic cartridge")
-    rom.unlink()
+    _unlink_once_released(rom)
     assert call("GET", url, user="bob")[0] == 404
 
 
@@ -383,3 +404,32 @@ def test_oidc_role_admin_cross_site_steam_and_cloud_callbacks_succeed(server, mo
 
     # Admin presenting admin cookie can still reach /api/v1/connect/steam.
     assert call("GET", "/api/v1/connect/steam", headers=admin_cookie)[0] == 303
+
+
+def test_a_key_is_issued_while_another_writer_holds_the_inbox(server):
+    """A write waits for a locked inbox, as a busy runner's did for over 3 s, and still answers."""
+    import sqlite3
+    import time
+    from types import SimpleNamespace
+
+    from romarr import account_roles
+
+    svc, call = server
+    svc.sso = None
+    svc.forward_roles = None
+    svc.oidc_roles = {"players": "member"}
+    svc.oidc = SimpleNamespace(verify_signature=True, issuer="https://idp.example", client_id="test")
+    policy = account_roles.oidc_policy(svc.oidc, svc.oidc_roles)
+    session = svc.auth.issue_session(subject="oidc:alice", role="member", policy=policy)
+    other = sqlite3.connect(svc.account_inbox.path, isolation_level=None, check_same_thread=False)
+    other.execute("BEGIN EXCLUSIVE")
+    release = threading.Timer(3.5, lambda: other.execute("COMMIT"))
+    started = time.monotonic()
+    release.start()
+    try:
+        status, item = call("POST", account_roles.KEYS, headers={"Cookie": f"{SESSION_COOKIE}={session}"}, body={})
+        assert status == 201 and item["key"], (status, item)
+        assert time.monotonic() - started >= 3, "the write waited for the lock"
+    finally:
+        release.join()
+        other.close()
