@@ -13271,38 +13271,63 @@ class ROMarr:
                     return found, plat_slug, ""
             return None, plat_slug, "the indexed file is unavailable or its SHA1 differs"
 
-        # 1. Exact filename lookup under configured platform folders.
+        # 1. Exact filename lookup under configured platform folders (with
+        #    NFC-normalized fallback so accented titles like Pokémon match
+        #    across NFC/NFD filesystems and SMB/RomM shares).
         if file_name:
+            import unicodedata as _ud
             safe_rel = Path(file_name.replace(chr(92), "/")).name
+            safe_nfc = _ud.normalize("NFC", safe_rel).casefold()
             for root, cfg in lib_entries:
                 search_dirs = _plat_dirs(root, cfg)
                 for folder in search_dirs:
                     found = _safe_file(folder / safe_rel, root) or _safe_dir(folder / safe_rel, root)
                     if found is not None:
                         return found, plat_slug, ""
-                # Subfolder match inside the configured platform directory
+                # Subfolder and NFC/case-insensitive match inside the configured platform directory
                 if plat_slug and search_dirs and search_dirs[0].is_dir():
                     for child in search_dirs[0].rglob("*"):
-                        if child.name != safe_rel:
+                        if (child.name != safe_rel
+                                and _ud.normalize("NFC", child.name).casefold() != safe_nfc):
                             continue
                         found = _safe_file(child, root)
                         if found is not None:
                             return found, plat_slug, ""
 
-        # 2. Stem-based match inside the configured platform folder
+        # 2. Stem-based match inside the configured platform folder:
+        #    exact name/stem first, then accent-folded title-normalized match
+        #    so IGDB/RomM titles like "Pokémon Brilliant Diamond" match tagged
+        #    or ASCII filenames like "Pokemon Brilliant Diamond [0100000011D90000][v0].nsp".
+        import unicodedata as _ud
+
+        def _clean_stem_title(text: str) -> str:
+            folded = "".join(
+                ch for ch in _ud.normalize("NFKD", str(text or ""))
+                if not _ud.combining(ch)
+            )
+            return re.sub(r"\[[^\]]*\]", " ", folded)
+
+        matched_cf = matched.name.casefold()
+        matched_folded = _clean_stem_title(matched.name)
         for root, cfg in lib_entries:
             search_dirs = _plat_dirs(root, cfg)
             for folder in search_dirs:
                 if not folder.is_dir():
                     continue
                 try:
-                    for entry in folder.iterdir():
-                        if matched.name.casefold() in (entry.stem.casefold(), entry.name.casefold()):
-                            found = _safe_file(entry, root) or _safe_dir(entry, root)
-                            if found is not None:
-                                return found, plat_slug, ""
+                    entries = list(folder.iterdir())
                 except OSError:
                     continue
+                for entry in entries:
+                    if matched_cf in (entry.stem.casefold(), entry.name.casefold()):
+                        found = _safe_file(entry, root) or _safe_dir(entry, root)
+                        if found is not None:
+                            return found, plat_slug, ""
+                for entry in entries:
+                    if _titles_are_same(matched_folded, _clean_stem_title(entry.stem)):
+                        found = _safe_file(entry, root) or _safe_dir(entry, root)
+                        if found is not None:
+                            return found, plat_slug, ""
         return None, plat_slug, "file is not stored locally on disk on this friend's server"
 
     def peer_request(self, peer, title: str, platform: str) -> dict:

@@ -475,3 +475,26 @@ def test_the_linked_search_route_answers(linked):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_peer_resolve_file_matches_accented_romm_title_against_tagged_ascii_filename(linked):
+    """A RomM title like 'Pokémon Brilliant Diamond' resolves a tagged ASCII Switch NSP on disk."""
+    from romarr.clients import Game
+
+    borb, borb_peer = linked["borb"], linked["borb_peer"]
+    borb_peer.scope = "all"
+    borb_peer.access = "fetch"
+    sw = borb.library / "switch"
+    sw.mkdir(parents=True, exist_ok=True)
+    nsp = sw / "Pokemon Brilliant Diamond [0100000011D90000][v0].nsp"
+    nsp.write_bytes(b"PFS0" + b"\x00" * 32)
+
+    orig_cache = borb._library_cache
+    borb._library_cache = ([Game(id=1, name="Pokémon Brilliant Diamond", platform="switch", file_name="", local_path="")], 0.0, "")
+    try:
+        found, slug, err = borb.peer_resolve_file(borb_peer, "Pokémon Brilliant Diamond", "switch")
+        assert err == ""
+        assert slug == "switch"
+        assert found == nsp.resolve()
+    finally:
+        borb._library_cache = orig_cache
