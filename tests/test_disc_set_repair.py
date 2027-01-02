@@ -430,10 +430,16 @@ def test_a_numbered_cue_bin_folder_without_a_playlist_is_a_set(tmp_path):
     folder = tmp_path / "Game"
     folder.mkdir()
     for n in (1, 2):
-        (folder / f"Game (Disc {n}).cue").write_text(f'FILE "Game (Disc {n}) (Track 1).bin" BINARY\n')
+        (folder / f"Game (Disc {n}).cue").write_text(
+            f'FILE "Game (Disc {n}) (Track 1).bin" BINARY\nFILE "Game (Disc {n}) (Track 2).bin" BINARY\n')
         (folder / f"Game (Disc {n}) (Track 1).bin").write_bytes(b"\0" * 2352)
         (folder / f"Game (Disc {n}) (Track 2).bin").write_bytes(b"\0" * 2352)
     assert [p.name for p in sets.set_discs(folder, {".cue", ".bin"})] == ["Game (Disc 1).cue", "Game (Disc 2).cue"]
+    stray = folder / "Other Game (Disc 1).bin"
+    stray.write_bytes(b"\0" * 2352)
+    with pytest.raises(ValueError):
+        sets.set_discs(folder, {".cue", ".bin"})  # a .bin no cue names is another image
+    stray.unlink()
     (folder / "Game (Disc 2) (Alt).cue").write_text("")
     with pytest.raises(ValueError):
         sets.set_discs(folder, {".cue", ".bin"})
@@ -450,3 +456,18 @@ def test_disc_names_a_playlist_would_misread_are_written_so_they_read_back(tmp_p
     folder = sets.file_set(held, parent, "Game", _hash)
     assert [p.name for p in sets.set_discs(folder, {".chd"})] == [p.name for p, _ in held]
     assert sets.holds_set(folder, "Game", [h for _, h in held], _hash)
+
+
+
+def test_the_chosen_folder_is_known_by_its_cues_tracks_and_times_too(tmp_path):
+    folder = tmp_path / "Game"
+    folder.mkdir()
+    cue = folder / "Game (Disc 1).cue"
+    cue.write_text('FILE "Game (Disc 1).bin" BINARY\n')
+    track = folder / "Game (Disc 1).bin"
+    track.write_bytes(b"\0" * 2352)
+    chosen = sets.chosen_files([cue])
+    assert sorted(chosen) == sorted([cue.name, track.name]) and sets.unlike(folder, chosen) == ""
+    track.write_bytes(b"\1" * 2352)  # the same size, patched
+    os.utime(track, ns=(1, 1))
+    assert sets.unlike(folder, chosen) == f"{track.name} changed"

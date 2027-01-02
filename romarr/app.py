@@ -19102,7 +19102,7 @@ class ROMarr:
         self._clear_hold(game, platform.slug, keep=[Path(h["path"]) for h in held.values()])
         # `request` names this request, so work begun for an earlier one never writes to it.
         # What the chosen folder held, so a different folder at its path is never retired.
-        chosen = {p.name: p.stat().st_size for p in owned}
+        chosen = disc_set_repair.chosen_files(owned)
         disc_set = {"title": title, "discs": discs, "held": held, "format_of": str(owned[0]),
                     "request": uuid.uuid4().hex, "chosen": chosen}
         missing = [d["name"] for d in discs if str(d["disc"]) not in held]
@@ -19346,13 +19346,14 @@ class ROMarr:
             self.store.record(Event(kind="replaced", game=game, platform=slug, library=label, release=release,
                                     detail=f"{old} replaced by {folder}, filed before ROMarr stopped"))
             return finish(folder, "the set was filed before ROMarr stopped", True)
+        publish = folder.parent / disc_set_repair.waiting_name(title) if waits else final
+        filed_already = publish.exists() and disc_set_repair.holds_set(publish, title, hashes, check)
         chosen = ds.get("chosen") or {}
-        changed = disc_set_repair.unlike(folder, chosen) if chosen else ""
+        changed = disc_set_repair.unlike(folder, chosen) if chosen and not filed_already else ""
         if changed:
             return stop(f"{folder} is not the folder that was chosen ({changed}); it and the held "
                         "discs are kept: choose the repair again")
-        publish = folder.parent / disc_set_repair.waiting_name(title) if waits else final
-        if publish.exists() and disc_set_repair.holds_set(publish, title, hashes, check):
+        if filed_already:
             new = publish  # filed before ROMarr stopped, and checked again just now
         elif gone:
             for d in gone:

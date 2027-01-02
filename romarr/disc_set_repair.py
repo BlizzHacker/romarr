@@ -90,6 +90,49 @@ def _playlist_entries(text: str) -> list[str]:
     return entries
 
 
+_CUE_FILE = re.compile(r'\s*FILE\s+(?:"([^"]+)"|(\S+))\s+\w+\s*', re.I)
+
+
+def cue_tracks(cue: Path) -> list[str]:
+    """The files beside a cue sheet that its FILE lines name, in order; [] when it cannot be read."""
+    try:
+        if Path(cue).stat().st_size > 256 << 10:
+            return []
+        text = Path(cue).read_bytes().decode("utf-8-sig", "replace")
+    except (OSError, ValueError):
+        return []
+    names = []
+    for line in text.splitlines():
+        match = _CUE_FILE.fullmatch(line)
+        if match:
+            name = (match[1] or match[2]).replace("\\", "/")
+            if "/" not in name and name not in (".", ".."):
+                names.append(name)
+    return names
+
+
+def chosen_files(discs: Iterable[Path]) -> dict[str, list[int]]:
+    """What a chosen folder's discs are, to know it again: each disc and each track
+    its cue names, by name, size and modification time."""
+    out = {}
+    for disc in discs:
+        disc = Path(disc)
+        names = [disc.name, *(cue_tracks(disc) if disc.suffix.lower() == ".cue" else ())]
+        for name in names:
+            try:
+                found = os.lstat(disc.parent / name)
+            except OSError:
+                continue
+            out[name] = [found.st_size, found.st_mtime_ns]
+    return out
+
+
+def _same(found: os.stat_result, noted) -> bool:
+    """Whether a file still is as noted: [size, mtime_ns], or a bare size from an older request."""
+    size, mtime = (noted, None) if isinstance(noted, int) else (noted[0], noted[1])
+    return stat.S_ISREG(found.st_mode) and found.st_size == size and (mtime is None or found.st_mtime_ns == mtime)
+
+
 def set_discs(folder: Path, suffixes: Iterable[str]) -> list[Path]:
     """The discs of the multi-disc game in `folder`, in order, or ValueError saying why not.
 
@@ -126,10 +169,13 @@ def set_discs(folder: Path, suffixes: Iterable[str]) -> list[Path]:
         if found is not None:
             numbered.setdefault(found[1], []).append(path)
     for n, paths in numbered.items():
-        # A cue sheet and the tracks it names are one disc, read through the cue.
+        # A cue sheet and the tracks it names are one disc, read through the
+        # cue; a .bin it does not name is another image, so the number is unclear.
         cues = [p for p in paths if p.suffix.lower() == ".cue"]
-        if len(cues) == 1 and all(p.suffix.lower() == ".bin" for p in paths if p not in cues):
-            numbered[n] = cues
+        if len(cues) == 1:
+            named = set(cue_tracks(cues[0]))
+            if all(p.suffix.lower() == ".bin" and p.name in named for p in paths if p not in cues):
+                numbered[n] = cues
     numbers = sorted(numbered)
     if (len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1))
             or any(len(numbered[n]) != 1 for n in numbers)):
@@ -414,20 +460,20 @@ def _write(folder: Path, name: str, fds: list[int], *, source: Path | None = Non
                 shutil.copyfileobj(data, out, 1 << 20)
 
 
-def unlike(folder: Path, expect: Mapping[str, int]) -> str:
-    """Why `folder` is not the one whose discs were `expect` (name to size), or "" when it is."""
-    for name, size in expect.items():
+def unlike(folder: Path, expect: Mapping[str, object]) -> str:
+    """Why `folder` is not the one whose files were `expect` (see `chosen_files`), or "" when it is."""
+    for name, noted in expect.items():
         try:
             found = os.lstat(Path(folder) / name)
         except OSError:
             return f"{name} is gone"
-        if not stat.S_ISREG(found.st_mode) or found.st_size != size:
+        if not _same(found, noted):
             return f"{name} changed"
     return ""
 
 
 def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = (),
-                  expect: Mapping[str, int] | None = None) -> Retired:
+                  expect: Mapping[str, object] | None = None) -> Retired:
     """Delete a replaced set's folder: every file in it, then the folder. Never raises.
 
     The folder must still be one `folder_target` accepts, hold only regular
@@ -470,9 +516,9 @@ def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()
                 kept_ids.add((seen.st_dev, seen.st_ino))
             except OSError:
                 continue
-        for name, size in (expect or {}).items():
-            # Through the opened folder: still the one chosen, by its discs' names and sizes.
-            if name not in found or not stat.S_ISREG(found[name].st_mode) or found[name].st_size != size:
+        for name, noted in (expect or {}).items():
+            # Through the opened folder: still the one chosen (see `chosen_files`).
+            if name not in found or not _same(found[name], noted):
                 return Retired(False, shown, "not retired: it is not the folder that was chosen")
         for name in names:
             if not stat.S_ISREG(found[name].st_mode):

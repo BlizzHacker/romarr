@@ -172,7 +172,7 @@ ranked by your criteria. Cases come from two places:
   looked up. An unsupported file whose set the title names becomes a case. A
   multi-disc game, which RomM lists as one row named after its folder, is read
   through the folder's `.m3u` (or, without one, its `(Disc 1)` to `(Disc N)`
-  files, a cue sheet and its `.bin` tracks counting as one disc) and every disc is hashed; it is a case when any disc is unsupported,
+  files, a cue sheet and the `.bin` tracks it names counting as one disc) and every disc is hashed; it is a case when any disc is unsupported,
   and the page lists each disc with whether it is supported. One
   visit fetches up to 50 release lists; the rest follow on later visits.
   File hashes are cached by path, size, and modification time, in memory and in
@@ -301,9 +301,9 @@ case's `key` and the release's `hash`):
   every disc is hashed again there, and the folder is renamed into place.
   Then the old folder is deleted with everything in it, its playlist and
   any OnionOS `.m3u.onion.bak` included, but only while it still holds the
-  discs it held when the set was chosen (by name and size; a different
-  folder moved to its path is kept, with the held discs, until the set is
-  chosen again), and RomM's entry for it is cleaned
+  discs it held when the set was chosen (by name, size and modification
+  time, a cue sheet's tracks included; a different or changed folder at its
+  path is kept, with the held discs, until the set is chosen again), and RomM's entry for it is cleaned
   up as for a file. A folder holding a subfolder or a link is kept. Until
   the last disc arrives the library is unchanged. If the set cannot be
   filed (a folder with its name is in the way, say), the old folder stays,

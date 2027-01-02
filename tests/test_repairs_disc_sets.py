@@ -1045,3 +1045,30 @@ def test_a_different_folder_at_the_chosen_path_is_never_retired(service):
     assert sorted(svc.store.disc_set("Shenmue", "psx")["held"]) == ["1", "2", "3"], "the discs stay held"
     events = [e["detail"] for e in svc.store.history(50) if e["kind"] == "failed"]
     assert any("not the folder that was chosen" in d for d in events), events
+
+
+def test_a_set_whose_retirement_stopped_partway_is_finished_on_the_next_attempt(service, monkeypatch):
+    """The set is filed and an old disc deleted before ROMarr stopped: the retry finishes, keeping the rest."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    unlinking, calls = os.unlink, []
+
+    def stop_after_one(path, *args, **kwargs):
+        out = unlinking(path, *args, **kwargs)
+        if Path(str(path)).name.startswith("Shenmue (USA)"):  # one of the old folder's files
+            calls.append(path)
+            raise _Stop
+        return out
+
+    monkeypatch.setattr(disc_set_repair.os, "unlink", stop_after_one)
+    with pytest.raises(_Stop):
+        _arrive(svc, downloads, 3)
+    monkeypatch.undo()
+    assert (lib / "psx" / EUROPE).is_dir() and len(_files(old)) == 4, "filed, one old file gone"
+    out = svc.request("Shenmue", "psx")
+    assert out["ok"] and out["filed"]["ok"], out
+    assert not svc.store.wants("Shenmue", "psx") and (lib / "psx" / EUROPE).is_dir()
+    events = [e["detail"] for e in svc.store.history(50) if e["kind"] == "failed"]
+    assert any("the old folder was kept" in d for d in events), events
