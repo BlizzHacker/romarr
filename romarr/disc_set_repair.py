@@ -228,7 +228,7 @@ def playlist_text(names: Sequence[str]) -> str:
 
 
 def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
-             check: Callable[[Path], str | None], *, name: str = "") -> Path:
+             check: Callable[[Path], str | None], *, name: str = "", root: Path | None = None) -> Path:
     """Publish verified discs as `parent/<title>/`, with a playlist; return the folder.
 
     `name`, when given, is the folder's name instead (the playlist keeps the
@@ -246,21 +246,39 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
     Where folders can be pinned (`PINNED`), the discs and the playlist are
     written through the staging folder's own descriptor, and the folder is
     renamed only while it is still the one ROMarr made, so a staging folder
-    swapped for a link writes nothing elsewhere.
+    swapped for a link writes nothing elsewhere. With `root`, the library
+    root `parent` lies in, `parent` is opened from it one folder at a time
+    without following links, and the staging folder is made through that, so
+    a folder above `parent` swapped for a link files nothing outside.
     """
     playlist = folder_name(title)
     name = folder_name(name) if name else playlist
     target = Path(parent) / name
     if target.exists() or target.is_symlink():
         raise FileExistsError(f"{target} already exists")
-    staging = Path(tempfile.mkdtemp(prefix=".romarr-import-", dir=parent))
+    pins = _pin(Path(parent), Path(root)) if PINNED and root is not None else []
     fds: list[int] = []
     try:
+        if pins:
+            fds = [os.dup(pins[-1])]
+            staging = Path(parent) / f".romarr-import-{os.urandom(6).hex()}"
+            os.mkdir(staging.name, 0o700, dir_fd=fds[0])
+        else:
+            staging = Path(tempfile.mkdtemp(prefix=".romarr-import-", dir=parent))
+            if PINNED:
+                fds = [os.open(parent, _DIRECTORY)]
+    except BaseException:
+        for fd in (*pins, *fds):
+            os.close(fd)
+        raise
+    try:
         if PINNED:
-            fds = [os.open(parent, _DIRECTORY)]
-            fds.append(os.open(staging.name, _DIRECTORY, dir_fd=fds[0]))
-            if os.listdir(fds[1]):
-                raise ValueError(f"{staging.name} changed before the set was filed; nothing was filed")
+            opened = os.open(staging.name, _DIRECTORY, dir_fd=fds[0])
+            if os.listdir(opened):
+                # Not the folder ROMarr made: refused, and left as it is.
+                os.close(opened)
+                raise _Foreign(f"{staging.name} changed before the set was filed; nothing was filed")
+            fds.append(opened)
         names = []
         for source, expected in held:
             source = Path(source)
@@ -289,13 +307,19 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
             os.rename(staging.name, name, src_dir_fd=fds[0], dst_dir_fd=fds[0])
         else:
             os.rename(staging, target)
+    except _Foreign:
+        raise
     except BaseException:
         _discard(staging, fds)
         raise
     finally:
-        for fd in fds:
+        for fd in (*pins, *fds):
             os.close(fd)
     return target
+
+
+class _Foreign(ValueError):
+    """The staging name holds a folder ROMarr did not make; it is never cleaned up."""
 
 
 def _discard(staging: Path, fds: list[int]) -> None:
@@ -425,8 +449,14 @@ def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()
             if ((found[name].st_dev, found[name].st_ino) in kept_ids
                     or any(_same_file(target / name, k) for k in kept)):
                 return Retired(False, shown, f"not retired: it holds {name}, which was just filed")
-        for name in names:
+        for done, name in enumerate(names):
             if fds:
+                now = os.stat(name, dir_fd=fds[-1], follow_symlinks=False)
+                if ((now.st_dev, now.st_ino) != (found[name].st_dev, found[name].st_ino)
+                        or (now.st_dev, now.st_ino) in kept_ids):
+                    # Another file was moved onto the name since it was checked.
+                    why = f"{name} changed while the folder was retired"
+                    return Retired(False, shown, f"could not delete it: {why}" if done else f"not retired: {why}")
                 os.unlink(name, dir_fd=fds[-1])
             else:
                 os.unlink(target / name)

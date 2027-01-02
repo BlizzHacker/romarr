@@ -9422,15 +9422,25 @@ class ROMarr:
         platform = resolve(platform_name) if platform_name else None
         slug = (platform.slug if platform is not None
                 else str(platform_name or "").strip())
-        removed = self.store.unwant(game, slug)
-        if not removed and not slug:
-            # Fallback if an entry was stored under whitespace or None
-            removed = self.store.unwant(game, "")
-        if removed:
-            self._forget_hold(game, slug)
-            self.store.record(Event(kind="ignored", game=game, platform=slug,
-                                    detail="request dropped"))
+        with self._unless_set_filing(game, slug) as free:
+            if not free:
+                return False  # its set is being filed; see `set_being_filed`
+            removed = self.store.unwant(game, slug)
+            if not removed and not slug:
+                # Fallback if an entry was stored under whitespace or None
+                removed = self.store.unwant(game, "")
+            if removed:
+                self._forget_hold(game, slug)
+                self.store.record(Event(kind="ignored", game=game, platform=slug,
+                                        detail="request dropped"))
         return removed
+
+    def set_being_filed(self, game: str, platform_name: str) -> bool:
+        """Whether a game's set is being filed right now, so its request cannot change."""
+        platform = resolve(platform_name) if platform_name else None
+        slug = platform.slug if platform is not None else str(platform_name or "").strip()
+        with self._unless_set_filing(game, slug) as free:
+            return not free
 
     def drop_requests(self, items: list[dict]) -> int:
         """Drop multiple Wanted/Wishlist requests in one store write."""
@@ -18881,8 +18891,14 @@ class ROMarr:
         either way; the request is fulfilled, since its download arrived.
 
         A disc of a set request returns what became of it (see `_hold_disc`);
-        anything else returns None.
+        anything else returns None. The request is checked and acted on under
+        the game's set lock, so a set chosen meanwhile waits (HTTP 409) rather
+        than take over an import checked for another request.
         """
+        with self._set_filing_lock(queue_item.game, platform.slug):
+            return self._retire_replaced_locked(queue_item, platform, outcomes, target_cfg, label)
+
+    def _retire_replaced_locked(self, queue_item, platform, outcomes, target_cfg, label: str) -> dict | None:
         game, slug = queue_item.game, platform.slug
         old = self.store.replaces(game, slug)
         required = self.store.required_hashes(game, slug)
@@ -19333,7 +19349,7 @@ class ROMarr:
         else:
             try:
                 new = disc_set_repair.file_set(discs, folder.parent, title, check,
-                                               name=publish.name if waits else "")
+                                               name=publish.name if waits else "", root=root)
             except disc_set_repair.DiscChanged as err:
                 # The held copy no longer has its hash: it is downloaded again,
                 # and the other discs stay held.

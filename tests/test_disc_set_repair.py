@@ -349,3 +349,68 @@ def test_a_long_title_in_a_wide_script_is_named_within_the_file_systems_limit(tm
     assert len(folder.name.encode()) <= sets.NAME_BYTES and folder.is_dir()
     assert len(sets.waiting_name(title).encode()) <= sets.NAME_BYTES
     assert sets.waiting_name(title) != sets.folder_name(title)
+
+
+@PINNED_ONLY
+def test_a_folder_put_at_the_staging_name_is_refused_and_left_as_it_is(tmp_path, monkeypatch):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    held = _held(tmp_path, "Game", 2)
+    opening, kept = os.open, []
+
+    def replaced_before_open(path, flags, *args, dir_fd=None, **kwargs):
+        if dir_fd is not None and str(path).startswith(".romarr-import-") and not kept:
+            staging = parent / str(path)
+            staging.rename(tmp_path / "moved")
+            staging.mkdir()
+            (staging / "keep.txt").write_text("not ROMarr's\\n")
+            kept.append(staging / "keep.txt")
+        return opening(path, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(sets.os, "open", replaced_before_open)
+    with pytest.raises(ValueError, match="changed before the set was filed"):
+        sets.file_set(held, parent, "Game", _hash)
+    monkeypatch.undo()
+    assert kept[0].read_text() == "not ROMarr's\\n"
+
+
+@PINNED_ONLY
+def test_a_folder_above_the_platform_folder_linked_elsewhere_files_nothing_outside(tmp_path):
+    root = tmp_path / "roms"
+    parent = root / "vendor" / "psx"
+    parent.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    (outside / "psx").mkdir(parents=True)
+    held = _held(tmp_path, "Game", 2)
+    (root / "vendor").rename(root / "vendor-moved")
+    (root / "vendor").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        sets.file_set(held, parent, "Game", _hash, root=root)
+    assert list((outside / "psx").iterdir()) == [], "nothing was written through the link"
+
+
+@PINNED_ONLY
+def test_a_file_moved_onto_a_checked_name_is_not_deleted(tmp_path, monkeypatch):
+    """Retiring rechecks each file just before it is removed; a newly filed one moved there stays."""
+    root = tmp_path / "roms"
+    old = root / "psx" / "Game"
+    owned_set(old, "Game", 2)
+    new = root / "psx" / "Game (Europe)"
+    owned_set(new, "Game (Europe)", 1)
+    filed = new / "Game (Europe) (Disc 1).chd"
+    kept_bytes = filed.read_bytes()
+    stating, seen = os.stat, {}
+
+    def moved_after_the_check(path, *args, dir_fd=None, **kwargs):
+        name = str(path)
+        if dir_fd is not None and name == "Game (Disc 1).chd":
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] == 2:  # the recheck: someone moves a filed disc onto the name first
+                os.rename(filed, old / name)
+        return stating(path, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(sets.os, "stat", moved_after_the_check)
+    done = sets.retire_folder(old, [root], keep=[filed])
+    monkeypatch.undo()
+    assert not done.ok and "changed while the folder was retired" in done.detail, done
+    assert (old / "Game (Disc 1).chd").read_bytes() == kept_bytes, "the filed disc was not deleted"

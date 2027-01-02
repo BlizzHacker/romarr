@@ -352,13 +352,20 @@ controlled.
   only what that descriptor holds, never a folder moved onto the staging name.
   The request stores the old folder resolved, and a folder that resolves
   anywhere else by the time it is retired (a folder above it linked elsewhere
-  since) is kept. Protected by
+  since) is kept. The new set's folder is made through its platform folder
+  opened from the library root the same way, a staging name that holds a
+  folder ROMarr did not make is refused and left alone, and each old file is
+  checked again just before it is removed, so a file moved onto its name
+  meanwhile is kept. Protected by
   `tests/test_disc_set_repair.py::test_only_a_game_folder_inside_a_platform_folder_can_be_replaced`,
   `tests/test_disc_set_repair.py::test_a_folder_holding_a_subfolder_a_link_or_a_new_file_is_kept`,
   `tests/test_disc_set_repair.py::test_a_platform_folder_swapped_for_a_link_while_retiring_deletes_nothing_outside`,
   `tests/test_disc_set_repair.py::test_a_staging_folder_swapped_for_a_link_while_filing_writes_nothing_outside`,
   `tests/test_disc_set_repair.py::test_a_platform_folder_linked_elsewhere_since_the_request_retires_nothing`,
-  `tests/test_disc_set_repair.py::test_a_folder_moved_onto_the_staging_name_is_not_removed`
+  `tests/test_disc_set_repair.py::test_a_folder_moved_onto_the_staging_name_is_not_removed`,
+  `tests/test_disc_set_repair.py::test_a_folder_above_the_platform_folder_linked_elsewhere_files_nothing_outside`,
+  `tests/test_disc_set_repair.py::test_a_folder_put_at_the_staging_name_is_refused_and_left_as_it_is`,
+  `tests/test_disc_set_repair.py::test_a_file_moved_onto_a_checked_name_is_not_deleted`
   and `tests/test_repairs_disc_sets.py::test_a_set_that_cannot_be_filed_keeps_the_old_folder_and_its_held_discs`.
   Where Python cannot open folders that way (`disc_set_repair.PINNED` is
   false, as on Windows), the same checks run on paths just before the

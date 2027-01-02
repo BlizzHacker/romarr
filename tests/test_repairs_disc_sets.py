@@ -958,3 +958,51 @@ def test_a_loose_disc_a_handoff_named_beside_a_set_does_not_make_it_present():
                         ("handoff", "romarr"), (("d1", "a" * 32), ("d2", "b" * 32)))
     present = {repairs.identity(case), "e" * 32}
     assert repairs.case_state(case, library_hashes=present, requested=()) == "open"
+
+
+# -- CodeRabbit's fifth round ------------------------------------------------------
+
+def test_the_chat_tool_cannot_drop_a_request_whose_set_is_being_filed(service, monkeypatch):
+    from romarr import chat_agent
+
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    filing, answers = disc_set_repair.file_set, []
+
+    def dropped_by_chat(*args, **kwargs):
+        asker = threading.Thread(target=lambda: answers.append(
+            chat_agent._drop(svc, {"game": "Shenmue", "platform": "psx"}, None)))
+        asker.start()
+        asker.join()
+        return filing(*args, **kwargs)
+
+    monkeypatch.setattr(disc_set_repair, "file_set", dropped_by_chat)
+    _arrive(svc, downloads, 3)
+    assert answers[0]["ok"] is False and "being filed" in answers[0]["error"], answers
+    assert _files(lib / "psx") == [EUROPE], "the set was filed and the old folder retired"
+
+
+def test_an_import_checked_for_one_request_is_not_dispatched_into_another(service, monkeypatch):
+    """The request is checked and acted on under the set lock; a set chosen meanwhile waits."""
+    import sys
+
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    replaces, answers = svc.store.replaces, []
+    other = dict(_set(europe), name="Shenmue (Europe) (Rev 1)")
+
+    def chosen_while_checked(game, slug):
+        out = replaces(game, slug)
+        if sys._getframe(1).f_code.co_name.startswith("_retire_replaced") and not answers:
+            asker = threading.Thread(target=lambda: answers.append(
+                svc.request_disc_set("Shenmue", "psx", str(old), other)))
+            asker.start()
+            asker.join()
+        return out
+
+    monkeypatch.setattr(svc.store, "replaces", chosen_while_checked)
+    _arrive(svc, downloads, 1)
+    assert answers and answers[0][0] == 409, answers
+    assert svc.store.disc_set("Shenmue", "psx")["title"] == EUROPE
