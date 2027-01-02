@@ -278,12 +278,34 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
         else:
             os.rename(staging, target)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        _discard(staging, fds)
         raise
     finally:
         for fd in fds:
             os.close(fd)
     return target
+
+
+def _discard(staging: Path, fds: list[int]) -> None:
+    """Remove a failed filing's staging folder: only ROMarr's own, through its descriptor when pinned.
+
+    A folder moved onto the staging folder's name is left as it is.
+    """
+    if len(fds) < 2:
+        shutil.rmtree(staging, ignore_errors=True)
+        return
+    try:
+        for name in os.listdir(fds[1]):
+            try:
+                os.unlink(name, dir_fd=fds[1])
+            except OSError:
+                continue
+        ours = os.fstat(fds[1])
+        found = os.stat(staging.name, dir_fd=fds[0], follow_symlinks=False)
+        if (found.st_dev, found.st_ino) == (ours.st_dev, ours.st_ino):
+            os.rmdir(staging.name, dir_fd=fds[0])
+    except OSError:
+        pass
 
 
 def holds_set(folder: Path, title: str, hashes: Sequence[str], check: Callable[[Path], str | None]) -> bool:
@@ -342,6 +364,10 @@ def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()
         target = folder_target(shown, roots)
     except ValueError as exc:
         return Retired(False, shown, f"not retired: {exc}")
+    if target != Path(shown):
+        # The request stored the folder resolved; a folder above it swapped
+        # for a link since then points somewhere else, which is never deleted.
+        return Retired(False, shown, f"not retired: it now leads to {target}, not the folder that was chosen")
     kept = [Path(k) for k in keep]
     root = max((r for r in (Path(r).resolve() for r in roots) if _inside_a_root(target, [r])),
                key=lambda r: len(r.parts))

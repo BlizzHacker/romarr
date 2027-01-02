@@ -19271,6 +19271,9 @@ class ROMarr:
                                             detail=f"{old} replaced by {done}, filed before ROMarr stopped"))
                     return finish(done, "the set was filed before ROMarr stopped", True)
             return stop(f"{old} cannot be replaced: {err}")
+        if folder != Path(old):
+            # Stored resolved; a folder above it linked elsewhere since leads to another game.
+            return stop(f"{old} now leads to {folder}, not the folder that was chosen")
         gone = [d for d, (path, _) in zip(ds["discs"], discs) if not path.is_file()]
         final = folder.parent / disc_set_repair.folder_name(title)
         waits = final == folder  # the set takes the old folder's own name

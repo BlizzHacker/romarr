@@ -348,11 +348,17 @@ controlled.
   each file is checked and removed through it, so a folder above it swapped
   for a symlink during the deletion deletes nothing outside; the new set's
   discs and playlist are written through its staging folder's descriptor, and
-  a staging folder swapped for a symlink files nothing. Protected by
+  a staging folder swapped for a symlink files nothing; a failed filing removes
+  only what that descriptor holds, never a folder moved onto the staging name.
+  The request stores the old folder resolved, and a folder that resolves
+  anywhere else by the time it is retired (a folder above it linked elsewhere
+  since) is kept. Protected by
   `tests/test_disc_set_repair.py::test_only_a_game_folder_inside_a_platform_folder_can_be_replaced`,
   `tests/test_disc_set_repair.py::test_a_folder_holding_a_subfolder_a_link_or_a_new_file_is_kept`,
   `tests/test_disc_set_repair.py::test_a_platform_folder_swapped_for_a_link_while_retiring_deletes_nothing_outside`,
-  `tests/test_disc_set_repair.py::test_a_staging_folder_swapped_for_a_link_while_filing_writes_nothing_outside`
+  `tests/test_disc_set_repair.py::test_a_staging_folder_swapped_for_a_link_while_filing_writes_nothing_outside`,
+  `tests/test_disc_set_repair.py::test_a_platform_folder_linked_elsewhere_since_the_request_retires_nothing`,
+  `tests/test_disc_set_repair.py::test_a_folder_moved_onto_the_staging_name_is_not_removed`
   and `tests/test_repairs_disc_sets.py::test_a_set_that_cannot_be_filed_keeps_the_old_folder_and_its_held_discs`.
   Where Python cannot open folders that way (`disc_set_repair.PINNED` is
   false, as on Windows), the same checks run on paths just before the

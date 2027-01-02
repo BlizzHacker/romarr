@@ -261,3 +261,42 @@ def test_a_staging_folder_swapped_for_a_link_while_filing_writes_nothing_outside
     assert list(outside.iterdir()) == [], "no playlist or disc was written through the link"
     assert not (parent / "Game").exists()
     assert outside.stat().st_mode & 0o777 == 0o750, "its mode was not changed through the link"
+
+
+@PINNED_ONLY
+def test_a_platform_folder_linked_elsewhere_since_the_request_retires_nothing(tmp_path):
+    """The request stored the folder resolved; a link above it since leads elsewhere, and is refused."""
+    root = tmp_path / "roms"
+    old = root / "psx" / "Game"
+    owned_set(old, "Game", 2)
+    unrelated = root / "other" / "Game"
+    owned_set(unrelated, "Game", 2)
+    (root / "psx").rename(root / "psx-moved")
+    (root / "psx").symlink_to(root / "other", target_is_directory=True)
+    done = sets.retire_folder(old, [root])
+    assert not done.ok and "not the folder that was chosen" in done.detail, done
+    assert len(list(unrelated.iterdir())) == 3, "the folder the link leads to is kept"
+
+
+@PINNED_ONLY
+def test_a_folder_moved_onto_the_staging_name_is_not_removed(tmp_path):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    held = _held(tmp_path, "Game", 2)
+    seen, unrelated = [], []
+
+    def check_then_replace(path):
+        seen.append(path)
+        if len(seen) == len(held):
+            staging = path.parent
+            staging.rename(tmp_path / "moved-staging")
+            staging.mkdir()
+            (staging / "keep.txt").write_text("not ROMarr's\n")
+            unrelated.append(staging / "keep.txt")
+            return _hash(tmp_path / "moved-staging" / path.name)
+        return _hash(path)
+
+    with pytest.raises(ValueError, match="changed while the set was filed"):
+        sets.file_set(held, parent, "Game", check_then_replace)
+    assert unrelated[0].read_text() == "not ROMarr's\n", "the folder now at the staging name is left"
+    assert not (parent / "Game").exists()
