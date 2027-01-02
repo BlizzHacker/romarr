@@ -160,3 +160,23 @@ def test_a_psp_disc_of_another_game_is_refused(tmp_path):
     item, results = _sweep(svc, download)
     assert (item.state, item.release_fault) == ("import-failed", True), results
     assert RAHASHER in results[0]["reason"] and old.exists()
+
+
+def test_a_multi_disc_psp_game_is_not_repaired_as_a_set_yet(tmp_path):
+    """Its discs would have to be held as CHDs, which PPSSPP is not recorded as reading."""
+    from romarr.app import ROMarr
+    lib = tmp_path / "roms"
+    folder = lib / "psp" / "Game"
+    folder.mkdir(parents=True)
+    for n in (1, 2):
+        (folder / f"Game (Disc {n}).iso").write_bytes(b"\0" * 4096)
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_PATH": str(lib),
+                      "ROMARR_API_KEY": "k"}, defer_dats=True)
+    svc.store.put_item("libraries", {"type": "folder", "name": "Local", "path": str(lib),
+                                     "is_default": True, "enable": True})
+    svc.reload_libraries()
+    code, out = svc.request_disc_set("Game", "psp", str(folder), {
+        "name": "Game (Europe)", "discs": [{"disc": n, "name": f"Game (Europe) (Disc {n})", "hash": c * 32}
+                                           for n, c in ((1, "a"), (2, "b"))]})
+    assert code == 400 and "cannot be repaired as a set yet" in out["error"], out
+    assert not svc.store.wants("Game", "psp")
