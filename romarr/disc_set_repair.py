@@ -291,7 +291,9 @@ def holds_set(folder: Path, title: str, hashes: Sequence[str], check: Callable[[
 def _write(folder: Path, name: str, fds: list[int], *, source: Path | None = None, text: str = "") -> None:
     """Create `folder/name` afresh with a copy of `source`, or with `text`: through `fds[1]` when pinned."""
     if fds:
-        out = os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+        # 0o666 less the umask, as `open` creates it: RomM or a player running
+        # as another user reads the filed set like the library's other files.
+        out = os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666,
                                 dir_fd=fds[1]), "wb")
     else:
         out = open(folder / name, "xb")

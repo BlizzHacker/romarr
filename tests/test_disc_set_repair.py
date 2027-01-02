@@ -149,6 +149,21 @@ def test_a_verified_set_is_filed_as_one_folder_with_its_playlist(tmp_path):
     assert all(p.is_file() for p, _ in held), "the held discs are the caller's to remove"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_a_filed_set_is_readable_like_the_librarys_other_files(tmp_path):
+    """Pinned or not, discs and playlist follow the umask, not a private 0600."""
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    held = _held(tmp_path, "Shenmue (Europe)", 2)
+    old = os.umask(0o022)
+    try:
+        folder = sets.file_set(held, parent, "Shenmue (Europe)", _hash)
+    finally:
+        os.umask(old)
+    assert {p.name: oct(p.stat().st_mode & 0o777) for p in folder.iterdir()} == {
+        p.name: "0o644" for p in folder.iterdir()}
+
+
 def test_a_disc_that_changed_since_it_was_held_files_nothing(tmp_path):
     parent = tmp_path / "psx"
     parent.mkdir()
