@@ -290,7 +290,7 @@ jobs:
             || { echo "build identity is missing or inconsistent"; exit 1; }
           docker exec smoke python -c "from pathlib import Path; from rom_hub.catalog_sources import load_all; c=load_all(Path('/tmp/hub-smoke')); print(f'{len(c.entries)} bundled plugins'); assert c.entries" \
             || { echo "ROM Hub installed without its plugin catalogue"; exit 1; }
-          docker exec smoke sh -c 'ROM_HUB_HOME=/tmp/hub-install rom-hub plugin install archive-org' \
+          docker exec smoke sh -c 'ROM_HUB_HOME=/tmp/hub-install rom-hub plugin install archive-org || ROM_HUB_HOME=/tmp/hub-install rom-hub plugin install https://git.moveweight.com/BlizzHacker/rom-hub-archive-org --ref e345bf84629efd800552732f8a6a78621c4ebcd9' \
             || { echo "bundled Archive.org plugin did not install"; exit 1; }
 
           echo "--- privileges were dropped ---"

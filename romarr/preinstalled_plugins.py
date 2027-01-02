@@ -21,7 +21,6 @@ import logging
 import os
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
@@ -70,32 +69,6 @@ def _write_marker(home: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def _install_verified_mirror(reg, mirror_repo: str, ref: str, expected_commit: str,
-                             home: Path, slug: str) -> None:
-    """Clone `mirror_repo` at `ref`, require `HEAD == expected_commit`, then install."""
-    with tempfile.TemporaryDirectory(prefix=f".mirror-{slug}-") as tmp:
-        checkout = Path(tmp) / slug
-        subprocess.run(
-            ["git", "clone", "--depth", "1", "--branch", ref, mirror_repo, str(checkout)],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        actual = subprocess.run(
-            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        ).stdout.strip()
-        if actual != expected_commit:
-            raise RuntimeError(
-                f"mirror commit mismatch for {slug}@{ref}: got {actual}, expected {expected_commit}"
-            )
-        _install_bundled(reg, checkout, home, slug)
-
-
 def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
                env: Mapping[str, str] | None = None,
                fallback: tuple[str, str] | None = None) -> str:
@@ -104,8 +77,9 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
     The marker preserves an operator's disable or removal. A missing manifest
     can be restored while the same managed source is still registered and enabled.
     When `repo` is unreachable and a verified `(mirror_repo, expected_commit)`
-    fallback is configured, clones the mirror only if its tag resolves to the
-    exact pinned commit (#932).
+    fallback is configured, installs from the mirror pinned directly to
+    `expected_commit` so it works without `git` (e.g. Android) and preserves a
+    remote source for future updates (#932).
     """
     if not hub.available():
         return "no-hub"
@@ -126,7 +100,8 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
             entry = hub._read_plugin_state(home).get(slug)
             source = entry.get("source") if isinstance(entry, dict) else None
             managed_source = source == str(home / SOURCES_DIR / slug) or (
-                source == repo and entry.get("ref") == ref)
+                source == repo and entry.get("ref") == ref) or (
+                fallback is not None and source == fallback[0] and entry.get("ref") == fallback[1])
             missing_manifest = not (home / "plugins" / slug / "manifest.toml").is_file()
             repair = bool(managed_source and entry.get("enabled", True) and missing_manifest)
             if slug in marker and not repair:
@@ -146,10 +121,10 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
                             raise
                         mirror_repo, expected_commit = fallback
                         log.warning(
-                            "primary source failed for %s (%s); trying verified mirror %s",
-                            slug, primary_exc, mirror_repo,
+                            "primary source failed for %s (%s); trying verified mirror %s@%s",
+                            slug, primary_exc, mirror_repo, expected_commit,
                         )
-                        _install_verified_mirror(reg, mirror_repo, ref, expected_commit, home, slug)
+                        reg.install(mirror_repo, ref=expected_commit)
                 outcome = "repaired" if repair else "installed"
             marker[slug] = ref
             _write_marker(home, marker)

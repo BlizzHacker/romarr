@@ -38,10 +38,9 @@ def test_default_plugins_have_verified_moveweight_fallbacks():
         assert len(sha) == 40 and all(c in "0123456789abcdef" for c in sha)
 
 
-def test_preinstall_falls_back_to_verified_mirror_and_rejects_commit_mismatch(monkeypatch, tmp_path):
-    """Primary-first install falls back to the pinned mirror when primary fails, refusing a mismatched SHA (#932)."""
+def test_preinstall_and_hub_install_fall_back_to_pinned_mirror_commit(monkeypatch, tmp_path):
+    """Primary-first install falls back to the mirror pinned to the exact verified commit (#932)."""
     from contextlib import contextmanager
-    import subprocess
 
     class FakeReg:
         def __init__(self, _home):
@@ -67,15 +66,6 @@ def test_preinstall_falls_back_to_verified_mirror_and_rejects_commit_mismatch(mo
     )
     monkeypatch.setattr(pp, "bundled_dir", lambda _env=None: tmp_path / "no-bundled")
 
-    def fake_run(cmd, **_kw):
-        if cmd[1] == "clone":
-            dest = pp.Path(cmd[-1])
-            dest.mkdir(parents=True, exist_ok=True)
-            (dest / "manifest.toml").write_text("[plugin]\nslug='archive-org'\n", encoding="utf-8")
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout="e345bf84629efd800552732f8a6a78621c4ebcd9\n", stderr="")
-
-    monkeypatch.setattr(pp.subprocess, "run", fake_run)
     outcome = pp.preinstall(
         "archive-org",
         "https://git.romarr.app/romarr/rom-hub-archive-org",
@@ -83,20 +73,23 @@ def test_preinstall_falls_back_to_verified_mirror_and_rejects_commit_mismatch(mo
         home=tmp_path,
     )
     assert outcome == "installed"
-    assert len(fake_reg.installed) == 1
+    assert fake_reg.installed == [
+        ("https://git.moveweight.com/BlizzHacker/rom-hub-archive-org", "e345bf84629efd800552732f8a6a78621c4ebcd9")
+    ]
 
-    # A wrong commit from the mirror must be refused.
-    monkeypatch.setattr(
-        pp.subprocess,
-        "run",
-        lambda cmd, **_kw: subprocess.CompletedProcess(
-            cmd, 0, stdout="0000000000000000000000000000000000000000\n", stderr=""
-        ),
-    )
-    bad = pp.preinstall(
-        "homebrew",
-        "https://git.romarr.app/romarr/rom-hub-homebrew",
-        "v0.3.0",
-        home=tmp_path,
-    )
-    assert bad.startswith("failed:") and "commit mismatch" in bad
+    cli_calls = []
+
+    def fake_cli(*args):
+        cli_calls.append(args)
+        if args == ("plugin", "install", "archive-org"):
+            return {"ok": False, "err": "502 Bad Gateway", "out": "", "code": 1}
+        return {"ok": True, "err": "", "out": "installed", "code": 0}
+
+    monkeypatch.setattr(pp.hub, "_run_cli", fake_cli)
+    res = pp.hub.install("archive-org")
+    assert res["ok"] is True
+    assert cli_calls == [
+        ("plugin", "install", "archive-org"),
+        ("plugin", "install", "https://git.moveweight.com/BlizzHacker/rom-hub-archive-org",
+         "--ref", "e345bf84629efd800552732f8a6a78621c4ebcd9"),
+    ]
