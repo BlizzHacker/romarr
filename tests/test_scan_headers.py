@@ -116,6 +116,7 @@ PLAYSTATION = rom(0x9600, **{str(37657): b"CD001\x01\x00PLAYSTATION"})
     ("Game (USA).md", GENESIS, "genesis-slash-megadrive"),
     ("Game (USA).nes", rom(**{"0": b"NES\x1a"}), "nes"),
     ("Game (USA).gg", GAME_GEAR, "gamegear"),
+    ("Game (USA).bin", rom(**{"1": b"ATARI7800"}), "atari7800"),
 ])
 def test_a_zipped_rom_gets_the_platform_its_header_names(scan, tmp_path, member, blob, platform):
     """None of these claim .zip, but the name is not wrong either (#935)."""
@@ -147,14 +148,19 @@ def test_a_zipped_rom_with_the_wrong_extension_is_only_flagged(scan, tmp_path):
 @pytest.mark.parametrize("folder", ["arcade", "mame"])
 def test_a_folder_that_names_another_platform_beats_the_header(scan_folder, tmp_path, folder):
     row = scan_folder(folder, "game.zip", zipped(tmp_path, "game.bin", GENESIS))
-    assert row["platform"] != "genesis-slash-megadrive"
+    assert row["platform"] == "arcade"
     assert row["header_says"] == "genesis-slash-megadrive"
 
 
-def test_a_folder_settles_a_disc_that_fits_two_consoles(scan_folder, tmp_path):
-    row = scan_folder("ps2", "game.zip", zipped(tmp_path, "game.bin", PLAYSTATION))
-    assert row["platform"] == "ps2"
-    assert row["header_chose"] == "ps2"
+@pytest.mark.parametrize("folder, member, blob", [
+    ("ps2", "game.bin", PLAYSTATION),
+    ("gamegear", "game.sms", GAME_GEAR),
+])
+def test_a_folder_settles_a_header_that_fits_two_consoles(
+        scan_folder, tmp_path, folder, member, blob):
+    row = scan_folder(folder, "game.zip", zipped(tmp_path, member, blob))
+    assert row["platform"] == folder
+    assert row["header_chose"] == folder
 
 
 def test_a_zip_with_no_recognisable_header_keeps_the_guess(scan, tmp_path):
