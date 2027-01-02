@@ -311,7 +311,9 @@ case's `key` and the release's `hash`):
   numbered 1 to N without a gap, one hash per disc, such as `Shenmue
   (Europe) (En,Fr,De,Es)` Discs 1 to 3. A bonus disc without a number
   (`Shenmue Passport`) is not part of one, and one disc of several never
-  replaces one disc. The request requires every disc's hash and searches for
+  replaces one disc (a multi-disc GameCube or PSP game is not repaired as a
+  set yet: the discs are held as CHDs, which GameCube has no hash for and
+  PPSSPP is not recorded as reading). The request requires every disc's hash and searches for
   the discs by name, one at a time. Each download that has one of them is
   held in `held-discs/` beside ROMarr's data, outside the library, so RomM
   and your frontends never see part of a set; History records a `held`

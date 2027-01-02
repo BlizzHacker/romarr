@@ -269,3 +269,17 @@ def test_an_rvz_delivered_for_an_rvz_records_no_conversion(tmp_path):
     item, results = _sweep(svc, download)
     assert item.state == "imported", results
     assert not [d for k, d in _events(svc) if k == "convert"], _events(svc)
+
+
+def test_a_multi_disc_gamecube_game_is_not_repaired_as_a_set_yet(tmp_path):
+    """Its discs would have to be held as CHDs, and GameCube has no CHD hash."""
+    svc, lib, old = _repair(tmp_path)
+    folder = lib / "ngc" / "Tales of Symphonia (USA)"
+    folder.mkdir()
+    for n in (1, 2):
+        (folder / f"Tales of Symphonia (USA) (Disc {n}).rvz").write_bytes(b"RVZ\x01" + bytes(4096))
+    code, out = svc.request_disc_set("Tales of Symphonia", "ngc", str(folder), {
+        "name": "Tales of Symphonia (Europe)",
+        "discs": [{"disc": n, "name": f"Tales of Symphonia (Europe) (Disc {n})", "hash": c * 32}
+                  for n, c in ((1, "a"), (2, "b"))]})
+    assert code == 400 and "cannot be repaired as a set yet" in out["error"], out
