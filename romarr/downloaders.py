@@ -62,6 +62,7 @@ from .mdm import (
     MdmTorrentClient,
     MdmTorrentConfig,
     read_ledger,
+    retry_sharing,
 )
 from .nntp import BuiltinNzbClient, BuiltinNzbConfig, _origin_key
 
@@ -6272,7 +6273,7 @@ class _LedgerClient:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             partial.write_text(json.dumps(rows, indent=1), encoding="utf-8")
-            partial.replace(path)
+            retry_sharing(lambda: partial.replace(path))
         except OSError as err:
             log.warning("could not record the %s download queue: %s",
                         self._LEDGER_LABEL, err)
