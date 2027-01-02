@@ -288,7 +288,11 @@ case's `key` and the release's `hash`):
   searched for again, and a copy of it elsewhere in the library does not
   stop it being held. A disc that arrives as a cue sheet is converted to CHD
   first, as above, whatever format the old folder holds; a disc ROMarr
-  cannot hold as one CHD is refused, and its download fails. Integrations
+  cannot hold as one CHD is refused, and its download fails. One that has its
+  hash but could not be converted (no Compressatorium, or a failed
+  conversion) is not blamed on its release: the set waits until **Repair With
+  This Release** is chosen again. Dropping the request, clearing its hashes
+  or asking for an ordinary replacement deletes the discs it held. Integrations
   are told the game is available only once the set is filed, at its own
   paths. Choosing the same set again keeps its held discs, even if the old
   folder was moved; choosing another set clears them. When the last disc is held, the set is filed
@@ -306,8 +310,11 @@ case's `key` and the release's `hash`):
   beside it as `<name> (replacement)` and takes the name once the old
   folder is gone. If ROMarr stops partway, the next attempt (**Repair With
   This Release**, or the request's next search) recognises a set already
-  filed by its discs' hashes and finishes, never filing it twice; any
-  other folder of that name is still never filed over. While a set is being
+  filed by its discs' hashes and finishes, never filing it twice (a
+  frontend's own file beside it, such as `.m3u.onion.bak`, does not stop
+  that); any other folder of that name is still never filed over. A set's
+  folder name is kept within 200 UTF-8 bytes, so a long title in a wide
+  script still fits the file system's limit. While a set is being
   filed, choosing a set for the same game again, changing its required
   hashes, asking for an ordinary replacement or dropping the request is
   refused (409) until it finishes, and work begun for an earlier request

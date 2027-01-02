@@ -1,6 +1,7 @@
 """Multi-disc sets: reading a library folder, grouping releases, filing and retiring a set."""
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -300,3 +301,51 @@ def test_a_folder_moved_onto_the_staging_name_is_not_removed(tmp_path):
         sets.file_set(held, parent, "Game", check_then_replace)
     assert unrelated[0].read_text() == "not ROMarr's\n", "the folder now at the staging name is left"
     assert not (parent / "Game").exists()
+
+
+
+@PINNED_ONLY
+def test_a_folder_moved_onto_the_staging_name_before_it_was_opened_is_left(tmp_path, monkeypatch):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    held = _held(tmp_path, "Game", 2)
+    opening, kept = os.open, []
+
+    def swapped_before_open(path, flags, *args, dir_fd=None, **kwargs):
+        if dir_fd is not None and str(path).startswith(".romarr-import-") and not kept:
+            staging = parent / str(path)
+            staging.rename(tmp_path / "moved")
+            opened = FileNotFoundError(2, "No such file or directory")
+            staging.mkdir()
+            (staging / "keep.txt").write_text("not ROMarr's\n")
+            kept.append(staging / "keep.txt")
+            raise opened
+        return opening(path, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(sets.os, "open", swapped_before_open)
+    with pytest.raises(FileNotFoundError):
+        sets.file_set(held, parent, "Game", _hash)
+    monkeypatch.undo()
+    assert kept[0].read_text() == "not ROMarr's\n"
+
+
+def test_a_filed_set_with_a_frontends_backup_beside_it_is_still_the_set(tmp_path):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    held = _held(tmp_path, "Game", 2)
+    folder = sets.file_set(held, parent, "Game", _hash)
+    (folder / "Game.m3u.onion.bak").write_text("left by OnionOS\n")
+    assert sets.holds_set(folder, "Game", [h for _, h in held], _hash)
+    shutil.copy(held[0][0], folder / "Game (Disc 3).chd")
+    assert not sets.holds_set(folder, "Game", [h for _, h in held], _hash), "another image is not the set"
+
+
+def test_a_long_title_in_a_wide_script_is_named_within_the_file_systems_limit(tmp_path):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    title = "\u30b7\u30a7\u30f3\u30e0\u30fc" * 18  # 90 characters, 270 UTF-8 bytes
+    held = _held(tmp_path, "Game", 2)
+    folder = sets.file_set(held, parent, title, _hash)
+    assert len(folder.name.encode()) <= sets.NAME_BYTES and folder.is_dir()
+    assert len(sets.waiting_name(title).encode()) <= sets.NAME_BYTES
+    assert sets.waiting_name(title) != sets.folder_name(title)

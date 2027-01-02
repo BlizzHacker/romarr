@@ -7981,6 +7981,7 @@ class ROMarr:
                 return 409, {"ok": False, "error": "this game's set is being filed; try again once it has finished"}
             self.store.request_replacement(game, platform.slug, str(target), required,
                                            names=wanted_names, bases=base_list)
+            self._forget_hold(game, platform.slug)
         base_list = self.store.base_hashes(game, platform.slug)
         lifted = self._lift_hash_blocks(game, platform.slug, required + base_list)
         detail = f"replacement for {target}; required RetroAchievements hashes: {', '.join(required)}"
@@ -9426,6 +9427,7 @@ class ROMarr:
             # Fallback if an entry was stored under whitespace or None
             removed = self.store.unwant(game, "")
         if removed:
+            self._forget_hold(game, slug)
             self.store.record(Event(kind="ignored", game=game, platform=slug,
                                     detail="request dropped"))
         return removed
@@ -9443,7 +9445,17 @@ class ROMarr:
             platform = resolve(platform_name) if platform_name else None
             slug = (platform.slug if platform is not None else platform_name)
             targets.append((game, slug))
-        removed = self.store.unwant_many(targets)
+        # A game whose set is being filed is skipped, as a single drop answers 409.
+        with ExitStack() as held_locks:
+            free = []
+            for game, slug in targets:
+                lock = self._set_filing_lock(game, slug)
+                if lock.acquire(blocking=False):
+                    held_locks.callback(lock.release)
+                    free.append((game, slug))
+            removed = self.store.unwant_many(free)
+            for game, slug in removed:
+                self._forget_hold(game, slug)
         if removed:
             if len(removed) <= 10:
                 for game, slug in removed:
@@ -18964,6 +18976,17 @@ class ROMarr:
                                 release=queue_item.release, detail=detail))
         return {"state": "refused"}
 
+    def _forget_hold(self, game: str, slug: str) -> None:
+        """Delete a game's held discs once no set request is left to own them.
+
+        Called with the game's set lock held, after a change that may have
+        ended its set request: dropping it, clearing its hashes, or asking for
+        an ordinary replacement. A set request still stored keeps its discs.
+        """
+        if not str(game or "").strip() or self.store.disc_set(game, slug):
+            return
+        shutil.rmtree(self._disc_hold_folder(game, slug), ignore_errors=True)
+
     def _disc_hold_root(self, platform, queue_item) -> Path | None:
         """Where a download for a set request is imported, or None for any other download."""
         game = getattr(queue_item, "game", "") if queue_item is not None else ""
@@ -19076,15 +19099,16 @@ class ROMarr:
         """Keep one verified disc of a set request; file the set when it is the last one.
 
         Returns {"state": ...}: "refused" (nothing kept; the row failed),
-        "held" (kept, the set not filed yet), or "filed" with the filed
-        set's `paths`, the only paths this import put in the library.
+        "held" (kept, the set not filed yet; `search` asks the caller to look
+        for the next disc once the row is marked imported), or "filed" with
+        the filed set's `paths`, the only paths this import put in the library.
         """
         game, slug = queue_item.game, platform.slug
         ds = self.store.disc_set(game, slug)
         imported = [Path(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None)]
         hold = self._disc_hold_folder(game, slug)
 
-        def refuse(detail: str) -> None:
+        def refuse(detail: str, fault: bool = True) -> None:
             for path in imported:
                 # Only what this download put in the hold; a cue/bin set is a folder.
                 if path.resolve().is_relative_to(hold.resolve()):
@@ -19092,11 +19116,21 @@ class ROMarr:
                         shutil.rmtree(path, ignore_errors=True)
                     else:
                         path.unlink(missing_ok=True)
-            queue_item.state, queue_item.release_fault = "import-failed", True
+            queue_item.state, queue_item.release_fault = "import-failed", fault
             queue_item.detail = detail
             self.store.record(Event(kind="failed", game=game, platform=slug, library=label,
                                     release=queue_item.release, detail=detail))
 
+        if len(imported) == 1 and (imported[0].is_dir() or imported[0].suffix.lower() != ".chd"):
+            # It passed the hash check, so it is the right disc; only its CHD
+            # could not be made (no converter, or the conversion failed; History
+            # says which). Not the release's fault: the set waits, rather than
+            # fetch the same disc again, until Repair With This Release is chosen.
+            self.store.set_monitored(game, slug, False)
+            refuse(f"{queue_item.release} has its hash but arrived as {imported[0].name}, and no CHD "
+                   "could be made of it, so it was not held; the set waits until conversion works "
+                   "and Repair With This Release is chosen again", fault=False)
+            return {"state": "refused"}
         if len(imported) != 1 or imported[0].suffix.lower() != ".chd" or not imported[0].is_file():
             names = ", ".join(p.name for p in imported) or "nothing"
             refuse(f"{queue_item.release} arrived as {names}; a disc of a set is held as one CHD, so "
@@ -19122,29 +19156,32 @@ class ROMarr:
             return any(h.get("path") == str(path)
                        for h in (self.store.disc_set(game, slug).get("held") or {}).values())
 
-        if self.store.disc_set(game, slug).get("request") != ds.get("request"):
-            return chosen_again()
-        disc = next((d for d in ds["discs"] if d["hash"] == digest), None)
-        if disc is None:
-            refuse(f"RetroAchievements hash {digest} is not one this request requires")
-            return {"state": "refused"}
-        held = ds.setdefault("held", {})
-        number, total = str(disc["disc"]), len(ds["discs"])
-        earlier = held.get(number)
-        if earlier and Path(str(earlier.get("path") or "")).is_file() and Path(earlier["path"]) != image:
-            image.unlink(missing_ok=True)  # the same disc again: one copy is enough
-        else:
-            held[number] = {"path": str(image), "hash": digest, "release": queue_item.release}
-        missing = [d for d in ds["discs"] if str(d["disc"]) not in held]
-        if not self.store.update_disc_set(game, slug, ds, [d["name"] for d in missing]):
-            return chosen_again()
+        # Accepted under the game's set lock, so choosing a set again never
+        # clears a disc between its acceptance and its write (it answers 409).
+        with self._set_filing_lock(game, slug):
+            if (not ds.get("request") or not ds.get("discs")
+                    or self.store.disc_set(game, slug).get("request") != ds.get("request")):
+                return chosen_again()
+            disc = next((d for d in ds["discs"] if d["hash"] == digest), None)
+            if disc is None:
+                refuse(f"RetroAchievements hash {digest} is not one this request requires")
+                return {"state": "refused"}
+            held = ds.setdefault("held", {})
+            number, total = str(disc["disc"]), len(ds["discs"])
+            earlier = held.get(number)
+            if earlier and Path(str(earlier.get("path") or "")).is_file() and Path(earlier["path"]) != image:
+                image.unlink(missing_ok=True)  # the same disc again: one copy is enough
+            else:
+                held[number] = {"path": str(image), "hash": digest, "release": queue_item.release}
+            missing = [d for d in ds["discs"] if str(d["disc"]) not in held]
+            if not self.store.update_disc_set(game, slug, ds, [d["name"] for d in missing]):
+                return chosen_again()
         self.store.record(Event(
             kind="held", game=game, platform=slug, library=label, release=queue_item.release,
             detail=(f"Disc {number} of {total}, {disc['name']}, has its RetroAchievements hash {digest}; "
                     f"{len(held)} of {total} held until the whole set has arrived")))
         if missing:
-            self._search_next_disc(game, slug)
-            return {"state": "held"}
+            return {"state": "held", "search": True}
         filed = self._file_disc_set(game, slug, target_cfg, label, queue_item.release, str(ds.get("request") or ""))
         return {"state": "filed", "paths": filed["paths"]} if filed["ok"] else {"state": "held"}
 
@@ -19338,9 +19375,12 @@ class ROMarr:
             self.store.record(Event(kind="replaced", game=game, platform=slug, library=label,
                                     release=release, detail=f"{result.path} replaced by {new}"))
         else:
-            log.warning("set replacement for %s kept the old folder: %s", game, result.detail)
+            kept = result.detail.startswith("not retired")
+            log.warning("set replacement for %s did not retire the old folder: %s", game, result.detail)
             self.store.record(Event(kind="failed", game=game, platform=slug, library=label, release=release,
-                                    detail=f"{result.path} {result.detail}; the old folder was kept"))
+                                    detail=f"{result.path} {result.detail}; " + (
+                                        "the old folder was kept" if kept else
+                                        "retiring it stopped partway, so the old folder may be partly deleted")))
         return finish(new, result.detail, result.ok)
 
     def _rescan_after_set(self, slug: str) -> None:
@@ -20502,6 +20542,9 @@ class ROMarr:
                 if all_ok:
                     queue_item.imported_at = now_iso()
                     self._note_import_success(queue_item.game, queue_item.platform)
+                    if set_outcome is not None and set_outcome.get("search"):
+                        # Only now: a grab for the game is skipped while this row is `grabbed`.
+                        self._search_next_disc(queue_item.game, platform.slug)
                     if (getattr(queue_item, "damaged_fetches", 0)
                             and str(queue_item.detail or "").startswith("the download arrived damaged")):
                         # The fresh copy imported: the row no longer says it is
@@ -20602,7 +20645,9 @@ class ROMarr:
                 self._retire_replaced(queue_item, platform, outcomes, target_cfg, label)
             if all_ok:
                 kind = "romm_import" if isinstance(target_lib, Romm) else "import"
-                self.discord_bot.publish(kind, game_title, platform.slug)
+                if not holding or (set_outcome or {}).get("state") == "filed":
+                    # A held disc is outside the library; the set arrives when it is filed.
+                    self.discord_bot.publish(kind, game_title, platform.slug)
                 if set_outcome is not None and set_outcome["state"] == "filed":
                     notify(imported(game_title, platform.slug, outcomes[-1].verification,
                                     external_request_id=req_id, assets=tuple(set_outcome["paths"])))
@@ -25927,6 +25972,7 @@ def make_handler(service: ROMarr):
                         ok = service.store.set_required_hashes(game, platform.slug, cleaned)
                     except ValueError as err:
                         return self._json(400, {"ok": False, "error": str(err)})
+                    service._forget_hold(game, platform.slug)
                 return self._json(200 if ok else 404, {"ok": ok, "required_hashes": cleaned})
             if route.path == "/api/v1/wanted/replacement":
                 code, result = service.request_replacement(

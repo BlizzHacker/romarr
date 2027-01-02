@@ -344,7 +344,9 @@ def identity(item: Case | Candidate) -> str:
 def case_state(case: Case, *, library_hashes: Container[str], requested: Container[str]) -> str:
     """Where the repair stands, from the library's identities on the case's platform
     (see `identity`) and the files Wanted replacement requests point at."""
-    supported = any(identity(c) in library_hashes for c in case.candidates)
+    # A set is replaced only by a whole set: a loose disc a handoff named beside it counts for nothing.
+    candidates = [c for c in case.candidates if c.discs] if case.discs else case.candidates
+    supported = any(identity(c) in library_hashes for c in candidates)
     if identity(case) in library_hashes:
         if supported:
             return "both-present"

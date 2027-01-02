@@ -1,5 +1,6 @@
 """A multi-disc game through Repairs: found as one case, repaired only with a whole set."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -309,9 +310,11 @@ def test_a_disc_that_arrives_as_cue_bin_is_not_held(service):
     svc.queue = [item]
     svc.clients = [_Client(cue_folder, "Shenmue cue")]
     results = svc._import_finished()
-    assert (item.state, item.release_fault) == ("import-failed", True), results
-    assert "held as one CHD" in item.detail
-    assert [r["ok"] for r in results] == [False] and "held as one CHD" in results[0]["reason"], results
+    # It has its hash: only the CHD could not be made, which is not the release's fault.
+    assert (item.state, item.release_fault) == ("import-failed", False), results
+    assert "no CHD could be made of it" in item.detail
+    assert [r["ok"] for r in results] == [False] and "no CHD could be made" in results[0]["reason"], results
+    assert not next(w for w in svc.store.wanted if w.game == "Shenmue").monitored, "the set waits"
     assert not item.imported_paths, "nothing of it is in the library"
     assert svc.store.disc_set("Shenmue", "psx")["held"] == {}
     assert not [p for p in svc._disc_hold_folder("Shenmue", "psx").rglob("*") if p.is_file()]
@@ -673,10 +676,11 @@ def test_a_request_cancelled_while_its_set_is_filed_keeps_the_old_folder(service
         return filing(*args, **kwargs)
 
     monkeypatch.setattr(disc_set_repair, "file_set", cancelled_while_filed)
+    before = {p.name: p.read_bytes() for p in old.iterdir()}
     _arrive(svc, downloads, 3)
     assert answers[0][0] == 409 and "being filed" in answers[0][1]["error"], answers
     assert sorted(_files(lib / "psx")) == sorted([EUROPE, old.name]), "the old folder stays"
-    assert _files(old), "with everything in it"
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == before, "with everything in it, unchanged"
     events = [e["detail"] for e in svc.store.history(50) if e["kind"] == "failed"]
     assert any("was kept: the set request changed" in d for d in events), events
 
@@ -812,3 +816,145 @@ def test_a_set_filed_from_held_discs_answers_the_request_that_asked(service, mon
     [(rid, status, assets)] = answered
     assert (rid, status) == ("ext-1", "available") and assets == out["filed"]["paths"]
     assert [m.external_request_id for m in sent if m.title == "Imported Shenmue"] == ["ext-1"]
+
+
+
+# -- CodeRabbit's fourth round ---------------------------------------------------
+
+def test_the_next_disc_is_searched_for_once_the_row_is_imported(service):
+    """A grab for the game is skipped while its row is `grabbed`, so the search waits for `imported`."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    seen = []
+    svc._search_next_disc = lambda game, slug: seen.append([q.state for q in svc.queue])
+    _arrive(svc, downloads, 1)
+    assert seen == [["imported"]], seen
+
+
+def test_a_bulk_drop_skips_a_game_whose_set_is_being_filed(service, monkeypatch):
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    filing, dropped = disc_set_repair.file_set, []
+
+    def dropped_while_filed(*args, **kwargs):
+        asker = threading.Thread(target=lambda: dropped.append(
+            svc.drop_requests([{"game": "Shenmue", "platform": "psx"}])))
+        asker.start()
+        asker.join()
+        return filing(*args, **kwargs)
+
+    monkeypatch.setattr(disc_set_repair, "file_set", dropped_while_filed)
+    _arrive(svc, downloads, 3)
+    assert dropped == [0], "nothing dropped while the set was filed"
+    assert _files(lib / "psx") == [EUROPE] and not svc.store.wants("Shenmue", "psx"), "the set was filed"
+
+
+@pytest.mark.parametrize("cancel", ["drop", "bulk-drop", "ordinary-replacement", "clear-hashes"])
+def test_a_cancelled_set_request_leaves_no_held_discs(service, cancel):
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    hold = svc._disc_hold_folder("Shenmue", "psx")
+    assert [p for p in hold.rglob("*") if p.is_file()], "disc 1 is held"
+    if cancel == "drop":
+        assert svc.drop_request("Shenmue", "psx")
+    elif cancel == "bulk-drop":
+        assert svc.drop_requests([{"game": "Shenmue", "platform": "psx"}]) == 1
+    elif cancel == "ordinary-replacement":
+        disc = old / "Shenmue (USA) (Disc 1).chd"
+        assert svc.request_replacement("Shenmue", "psx", str(disc), ["f" * 32])[0] == 200
+    else:
+        import requests
+        from http.server import ThreadingHTTPServer
+        from romarr.app import make_handler
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            out = requests.post(f"http://127.0.0.1:{server.server_port}/api/v1/wanted/required-hashes",
+                                json={"game": "Shenmue", "platform": "psx", "hashes": []},
+                                headers={"X-Api-Key": "k"}, timeout=5)
+            assert out.status_code == 200, out.text
+        finally:
+            server.shutdown()
+            server.server_close()
+    assert not [p for p in hold.rglob("*") if p.is_file()], "the abandoned disc is deleted"
+
+
+def test_a_disc_accepted_while_the_set_is_chosen_again_is_kept_or_refused_never_lost(service, monkeypatch):
+    """Acceptance holds the set lock: choosing the set again meanwhile answers 409."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    updating, answers = svc.store.update_disc_set, []
+
+    def chosen_again_meanwhile(*args, **kwargs):
+        asker = threading.Thread(target=lambda: answers.append(
+            svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))))
+        asker.start()
+        asker.join()
+        return updating(*args, **kwargs)
+
+    monkeypatch.setattr(svc.store, "update_disc_set", chosen_again_meanwhile)
+    item, results = _arrive(svc, downloads, 1)
+    assert answers and answers[0][0] == 409, answers
+    held = svc.store.disc_set("Shenmue", "psx")["held"]
+    assert sorted(held) == ["1"] and Path(held["1"]["path"]).is_file(), held
+
+
+def test_a_request_cancelled_before_its_disc_is_read_refuses_it(service, monkeypatch):
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    holding = svc._hold_disc
+
+    def cancelled_first(*args, **kwargs):
+        svc.store.set_required_hashes("Shenmue", "psx", [])
+        return holding(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "_hold_disc", cancelled_first)
+    item, results = _arrive(svc, downloads, 1)
+    assert item.state == "import-failed" and not item.release_fault, (item.state, item.detail)
+
+
+def test_a_retirement_that_stopped_partway_says_so(service, monkeypatch):
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    unlinking, calls = os.unlink, []
+
+    def second_fails(path, *args, **kwargs):
+        if "dir_fd" in kwargs or Path(str(path)).parent == old:
+            calls.append(path)
+            if len(calls) == 2:
+                raise PermissionError(13, "Permission denied")
+        return unlinking(path, *args, **kwargs)
+
+    monkeypatch.setattr(disc_set_repair.os, "unlink", second_fails)
+    _arrive(svc, downloads, 3)
+    monkeypatch.undo()
+    events = [e["detail"] for e in svc.store.history(50) if e["kind"] == "failed"]
+    assert any("may be partly deleted" in d for d in events), events
+    assert not any("the old folder was kept" in d for d in events), events
+
+
+def test_a_disc_that_is_only_held_is_not_announced_on_discord(service):
+    svc, lib, old, owned, europe, downloads = service
+    published = []
+    svc.discord_bot.publish = lambda kind, game, slug: published.append((kind, game))
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    assert published == []
+    _arrive(svc, downloads, 3)
+    assert [g for _, g in published] == ["Shenmue"], published
+
+
+def test_a_loose_disc_a_handoff_named_beside_a_set_does_not_make_it_present():
+    case = repairs.Case("psx", 3398, "Shenmue", "a" * 32, "/roms/psx/Shenmue", "Shenmue",
+                        (repairs.Candidate("Shenmue (Europe)", "c" * 32,
+                                           discs=(("e1", "c" * 32), ("e2", "d" * 32))),
+                         repairs.Candidate("Shenmue (Disc 1)", "e" * 32)),
+                        ("handoff", "romarr"), (("d1", "a" * 32), ("d2", "b" * 32)))
+    present = {repairs.identity(case), "e" * 32}
+    assert repairs.case_state(case, library_hashes=present, requested=()) == "open"

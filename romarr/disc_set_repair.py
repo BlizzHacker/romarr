@@ -132,9 +132,19 @@ def set_discs(folder: Path, suffixes: Iterable[str]) -> list[Path]:
     return [numbered[n][0] for n in numbers]
 
 
+#: A set's folder name, in characters and in UTF-8 bytes: a file system's
+#: name limit is 255 bytes, which leaves room for the playlist's `.m3u` and `WAITING`.
+NAME_CHARS, NAME_BYTES = 180, 200
+
+
+def _fit(name: str, limit: int) -> str:
+    """`name` cut to at most `limit` UTF-8 bytes, never inside a character."""
+    return name.encode("utf-8")[:limit].decode("utf-8", "ignore").rstrip(" .")
+
+
 def folder_name(title: str) -> str:
     """A folder name for a set: its release title, without characters a path cannot hold."""
-    name = _UNSAFE.sub("_", str(title or "")).strip().strip(".")[:180].strip()
+    name = _fit(_UNSAFE.sub("_", str(title or "")).strip().strip(".")[:NAME_CHARS].strip(), NAME_BYTES)
     if not name:
         raise ValueError("the set has no usable name")
     return name
@@ -146,7 +156,7 @@ WAITING = " (replacement)"
 
 def waiting_name(title: str) -> str:
     """`folder_name(title)` with `WAITING` after it, shortened first so the two always differ."""
-    return folder_name(title)[:180 - len(WAITING)].rstrip(" .") + WAITING
+    return _fit(folder_name(title)[:NAME_CHARS - len(WAITING)], NAME_BYTES - len(WAITING)) + WAITING
 
 
 class DiscChanged(ValueError):
@@ -249,6 +259,8 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
         if PINNED:
             fds = [os.open(parent, _DIRECTORY)]
             fds.append(os.open(staging.name, _DIRECTORY, dir_fd=fds[0]))
+            if os.listdir(fds[1]):
+                raise ValueError(f"{staging.name} changed before the set was filed; nothing was filed")
         names = []
         for source, expected in held:
             source = Path(source)
@@ -292,7 +304,17 @@ def _discard(staging: Path, fds: list[int]) -> None:
     A folder moved onto the staging folder's name is left as it is.
     """
     if len(fds) < 2:
-        shutil.rmtree(staging, ignore_errors=True)
+        # Nothing was written yet. Pinned, only an empty folder is removed, so
+        # a folder moved onto the staging name before it was opened stays.
+        try:
+            if PINNED and fds:
+                os.rmdir(staging.name, dir_fd=fds[0])
+            elif PINNED:
+                os.rmdir(staging)
+            else:
+                shutil.rmtree(staging, ignore_errors=True)
+        except OSError:
+            pass
         return
     try:
         for name in os.listdir(fds[1]):
@@ -323,9 +345,18 @@ def holds_set(folder: Path, title: str, hashes: Sequence[str], check: Callable[[
         names = {p.name for p in folder.iterdir()}
     except (OSError, ValueError):
         return False
-    if not playlist.is_file() or names != {p.name for p in discs} | {playlist.name} or len(discs) != len(hashes):
+    others = names - {p.name for p in discs} - {playlist.name}
+    # A frontend's own file beside the set (OnionOS's `.m3u.onion.bak`) is
+    # allowed; another image, playlist, folder or link is not.
+    if (not playlist.is_file() or len(discs) != len(hashes)
+            or any(Path(n).suffix.lower() in _FOREIGN or (folder / n).is_symlink()
+                   or not (folder / n).is_file() for n in others)):
         return False
     return [check(p) for p in discs] == list(hashes)
+
+
+#: Files beside a filed set that make it some other folder.
+_FOREIGN = {".chd", ".cue", ".bin", ".iso", ".gdi", ".cdi", ".img", ".rvz", ".m3u", ".pbp", ".cso"}
 
 
 def _write(folder: Path, name: str, fds: list[int], *, source: Path | None = None, text: str = "") -> None:
