@@ -504,6 +504,22 @@ _FAMILIES = (("sms", "gamegear"), ("gb", "gbc"), ("nes", "famicom", "fds"),
 def _same_family(a: str, b: str) -> bool:
     return any(a in family and b in family for family in _FAMILIES)
 
+
+def _archived_platform(sniffed, folder) -> str:
+    """The platform to propose for an archive whose member's header was read.
+
+    The archive's own extension says nothing, so the member's has to agree with
+    the header, as a loose file's does. `folder` is the platform the containing
+    folder names, if any; it wins, so a header that contradicts it gives "".
+    """
+    fits = [slug for slug in _claimants(sniffed.member)
+            if slug in (sniffed.platform, sniffed.also)
+            or _same_family(slug, sniffed.platform)]
+    if folder is not None:
+        return folder.slug if folder.slug in fits else ""
+    return sniffed.platform if sniffed.platform in fits else next(iter(fits), "")
+
+
 def _archive_tool_path() -> str:
     """The libarchive bsdtar ROMarr found, or an empty string."""
     try:
@@ -10034,7 +10050,7 @@ class ROMarr:
     def scan(self, directory: str, *, offset: int = 0, limit: int = 2000,
              name_filter: str = "", progress_cb=None) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
-        from .sniff import ARCHIVE_SUFFIXES, identify_file, looks_hollow
+        from .sniff import identify_file, looks_hollow
 
         hash_cache = getattr(self, "_manual_scan_hash_cache", None)
         if hash_cache is None:
@@ -10083,6 +10099,8 @@ class ROMarr:
                     row["header_chose"] = sniffed.platform
             elif sniffed is not None:
                 claimants = _claimants(row.get("filename", ""))
+                folder = resolve(Path(row["path"]).parent.name)
+                archived = _archived_platform(sniffed, folder) if sniffed.member else ""
                 if sniffed.platform in claimants:
                     # The extension is shared and detection had to pick one.
                     # `.bin` alone is claimed by twenty platforms, so the
@@ -10094,14 +10112,15 @@ class ROMarr:
                                      f"{len(claimants)} platforms sharing this "
                                      f"extension")
                     row["header_chose"] = sniffed.platform
-                elif (Path(row["path"]).suffix.lower() in ARCHIVE_SUFFIXES
-                      and Path(row["path"]).parent.name.lower() != guessed):
+                elif archived:
                     # Few platforms claim archives, but any ROM can be zipped,
-                    # so the name is not wrong: it says nothing. A folder named
-                    # after the guessed platform does, and is left to the flag.
-                    row["platform"] = sniffed.platform
-                    row["reason"] = f"{sniffed.detail} — chosen by the header"
-                    row["header_chose"] = sniffed.platform
+                    # so the archive's name is not wrong: it says nothing.
+                    row["platform"] = archived
+                    if sniffed.also and folder is None:
+                        row["reason"] = f"{sniffed.detail} -- confirm before importing"
+                    else:
+                        row["reason"] = f"{sniffed.detail} — chosen by the header"
+                        row["header_chose"] = archived
                 elif not _same_family(sniffed.platform, guessed):
                     # Not a claimant at all: the name is simply wrong. Flagged,
                     # never silently overridden -- an operator may know better.
