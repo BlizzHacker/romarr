@@ -5089,9 +5089,11 @@ class ROMarr:
             # (or to finish, if ROMarr stopped while filing it).
             routed = self.library_for(platform.slug)
             cfg = routed[0] if routed else {}
-            filed = self._file_disc_set(game, platform.slug, cfg, str(cfg.get("name") or "library"), "")
+            filed = self._file_disc_set(game, platform.slug, cfg, str(cfg.get("name") or "library"), "",
+                                        str(ds.get("request") or ""))
             if filed["ok"]:
                 self._rescan_after_set(platform.slug)
+                self._complete_filed_set(game, platform.slug, filed["paths"], external_request_id)
             return {"ok": filed["ok"], "filed": filed, **({} if filed["ok"] else {"error": filed["detail"]})}
 
         releases = self._search_releases(game, platform)
@@ -7974,8 +7976,11 @@ class ROMarr:
             target = replacement.replacement_target(str(current_file or ""), self._replacement_roots())
         except ValueError as err:
             return 400, {"ok": False, "error": f"file: {err}"}
-        self.store.request_replacement(game, platform.slug, str(target), required,
-                                       names=wanted_names, bases=base_list)
+        with self._unless_set_filing(game, platform.slug) as free:
+            if not free:
+                return 409, {"ok": False, "error": "this game's set is being filed; try again once it has finished"}
+            self.store.request_replacement(game, platform.slug, str(target), required,
+                                           names=wanted_names, bases=base_list)
         base_list = self.store.base_hashes(game, platform.slug)
         lifted = self._lift_hash_blocks(game, platform.slug, required + base_list)
         detail = f"replacement for {target}; required RetroAchievements hashes: {', '.join(required)}"
@@ -18934,6 +18939,31 @@ class ROMarr:
             except OSError:
                 continue
 
+    def _drop_stale_hold(self, queue_item, platform, outcomes, label: str) -> dict:
+        """Remove a disc imported into the hold for a set request that is gone or changed.
+
+        It was imported outside the library, for a request that has since
+        been cancelled or chosen again, so it is neither held nor filed. Not
+        the release's fault; a disc the current request holds stays.
+        """
+        game, slug = queue_item.game, platform.slug
+        hold = self._disc_hold_folder(game, slug).resolve()
+        kept = {str(h.get("path") or "") for h in (self.store.disc_set(game, slug).get("held") or {}).values()}
+        for outcome in outcomes:
+            path = Path(str(getattr(outcome, "destination", "") or ""))
+            if not outcome.ok or not path.name or str(path) in kept or not path.resolve().is_relative_to(hold):
+                continue
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        detail = (f"{queue_item.release} was not held: its set request was cancelled or changed "
+                  "while it was imported")
+        queue_item.state, queue_item.detail = "import-failed", detail
+        self.store.record(Event(kind="failed", game=game, platform=slug, library=label,
+                                release=queue_item.release, detail=detail))
+        return {"state": "refused"}
+
     def _disc_hold_root(self, platform, queue_item) -> Path | None:
         """Where a download for a set request is imported, or None for any other download."""
         game = getattr(queue_item, "game", "") if queue_item is not None else ""
@@ -18968,6 +18998,7 @@ class ROMarr:
             return 409, {"ok": False, "error": "this game's set is being filed; choose again once it has finished"}
         try:
             code, result = self._request_disc_set(game, platform_name, current_folder, release)
+            request = str(self.store.disc_set(name, platform.slug).get("request") or "")
         finally:
             lock.release()
         if code != 200:
@@ -18976,8 +19007,10 @@ class ROMarr:
             routed = self.library_for(platform.slug)
             cfg = routed[0] if routed else {}
             result["filed"] = self._file_disc_set(name, platform.slug, cfg,
-                                                  str(cfg.get("name") or "library"), "")
+                                                  str(cfg.get("name") or "library"), "", request)
             self._rescan_after_set(platform.slug)
+            if result["filed"]["ok"]:
+                self._complete_filed_set(name, platform.slug, result["filed"]["paths"])
         elif search:
             result["search"] = self.request(name, platform.slug)
         return code, result
@@ -19112,8 +19145,22 @@ class ROMarr:
         if missing:
             self._search_next_disc(game, slug)
             return {"state": "held"}
-        filed = self._file_disc_set(game, slug, target_cfg, label, queue_item.release)
+        filed = self._file_disc_set(game, slug, target_cfg, label, queue_item.release, str(ds.get("request") or ""))
         return {"state": "filed", "paths": filed["paths"]} if filed["ok"] else {"state": "held"}
+
+    def _complete_filed_set(self, game: str, slug: str, paths: list[str], external_request_id: str = "") -> None:
+        """Announce a set filed outside an import: its request and any waiting ones have their assets.
+
+        An import that files the set does this itself (`_import_finished`);
+        filing discs already held, from Repairs or a request, comes here.
+        """
+        if not paths:
+            return
+        for request_id in dict.fromkeys(
+                [external_request_id, *self.store.waiting_seerr_requests(game, slug)]):
+            if request_id:
+                self.store.update_seerr_request(request_id, assets=list(paths), status="available")
+        self.notify(imported(game, slug, None, external_request_id=external_request_id, assets=tuple(paths)))
 
     def _search_next_disc(self, game: str, slug: str) -> None:
         """Search for a set's next missing disc in the background, as a sweep would."""
@@ -19124,7 +19171,8 @@ class ROMarr:
                 log.warning("search for the next disc of %s failed", game, exc_info=True)
         threading.Thread(target=run, name="romarr-next-disc", daemon=True).start()
 
-    def _file_disc_set(self, game: str, slug: str, target_cfg: dict, label: str, release: str) -> dict:
+    def _file_disc_set(self, game: str, slug: str, target_cfg: dict, label: str, release: str,
+                       request: str) -> dict:
         """File a set request's held discs as one folder beside the old one, then retire the old one.
 
         Every disc's hash is checked again where it is filed. If the set
@@ -19138,24 +19186,51 @@ class ROMarr:
         stopped is recognised by its discs' hashes and finished, never filed
         twice. A set named like the old folder waits beside it as
         `<name> (replacement)` and takes the name once the old one is gone.
+
+        `request` is the set request the caller saw complete. Filing acts only
+        on it: a newer request, or none, is left as it is. The old folder is
+        retired only while the request is still stored, so one cancelled or
+        replaced during the copy keeps its folder.
         """
         with self._set_filing_lock(game, slug):
-            return self._file_disc_set_locked(game, slug, target_cfg, label, release)
+            return self._file_disc_set_locked(game, slug, target_cfg, label, release, request)
 
-    def _file_disc_set_locked(self, game: str, slug: str, target_cfg: dict, label: str, release: str) -> dict:
+    @contextlib.contextmanager
+    def _unless_set_filing(self, game: str, slug: str):
+        """Yield whether the game's set lock was free, holding it meanwhile.
+
+        For changes to a set request that must not land while its set is
+        filed; their callers answer 409 instead of waiting for the copy.
+        """
+        lock = self._set_filing_lock(str(game or "").strip(), slug)
+        free = lock.acquire(blocking=False)
+        try:
+            yield free
+        finally:
+            if free:
+                lock.release()
+
+    def _file_disc_set_locked(self, game: str, slug: str, target_cfg: dict, label: str, release: str,
+                              request: str) -> dict:
         ds = self.store.disc_set(game, slug)
         old = self.store.replaces(game, slug)
         root = Path(self.library_root(target_cfg)).resolve()
-        request = str(ds.get("request") or "")
+        if not request or str(ds.get("request") or "") != request:
+            return {"ok": False, "detail": "the set request changed before it was filed; "
+                                           "the newer request files its own discs", "paths": []}
+
+        def current() -> bool:
+            return (str(self.store.disc_set(game, slug).get("request") or "") == request
+                    and self.store.replaces(game, slug) == old)
 
         def stop(detail: str) -> dict:
             self.store.set_monitored(game, slug, False)
             self.store.record(Event(kind="failed", game=game, platform=slug, library=label,
                                     release=release, detail=f"the set was not filed: {detail}"))
-            return {"ok": False, "detail": detail}
+            return {"ok": False, "detail": detail, "paths": []}
 
         if not ds or not old:
-            return {"ok": False, "detail": "the set request is no longer on Wanted"}
+            return {"ok": False, "detail": "the set request is no longer on Wanted", "paths": []}
         held = ds.get("held") or {}
         discs = [(Path(str(held.get(str(d["disc"]), {}).get("path") or "")), d["hash"]) for d in ds["discs"]]
         hashes = [h for _, h in discs]
@@ -19177,17 +19252,35 @@ class ROMarr:
         try:
             folder = disc_set_repair.folder_target(old, [root])
         except ValueError as err:
-            done = Path(old).parent / disc_set_repair.folder_name(title)
-            if not Path(old).exists() and disc_set_repair.holds_set(done, title, hashes, check):
-                # Filed, and the old folder retired, before ROMarr stopped.
-                self.store.record(Event(kind="replaced", game=game, platform=slug, library=label, release=release,
-                                        detail=f"{old} replaced by {done}, filed before ROMarr stopped"))
-                return finish(done, "the set was filed before ROMarr stopped", True)
+            final = Path(old).parent / disc_set_repair.folder_name(title)
+            waiting = Path(old).parent / disc_set_repair.waiting_name(title)
+            if not Path(old).exists():
+                for done in (final, waiting):
+                    if not disc_set_repair.holds_set(done, title, hashes, check):
+                        continue
+                    # Filed, and the old folder retired, before ROMarr stopped;
+                    # a set waiting for the old folder's name takes it now.
+                    if done == waiting and not (final.exists() or final.is_symlink()):
+                        try:
+                            os.rename(waiting, final)
+                            done = final
+                        except OSError:
+                            pass
+                    self.store.record(Event(kind="replaced", game=game, platform=slug, library=label,
+                                            release=release,
+                                            detail=f"{old} replaced by {done}, filed before ROMarr stopped"))
+                    return finish(done, "the set was filed before ROMarr stopped", True)
             return stop(f"{old} cannot be replaced: {err}")
         gone = [d for d, (path, _) in zip(ds["discs"], discs) if not path.is_file()]
         final = folder.parent / disc_set_repair.folder_name(title)
         waits = final == folder  # the set takes the old folder's own name
-        publish = folder.parent / disc_set_repair.folder_name(f"{title} (replacement)") if waits else final
+        if waits and disc_set_repair.holds_set(folder, title, hashes, check):
+            # Filed, the old folder retired and the set renamed, before ROMarr
+            # stopped: the folder of the old name is the set itself.
+            self.store.record(Event(kind="replaced", game=game, platform=slug, library=label, release=release,
+                                    detail=f"{old} replaced by {folder}, filed before ROMarr stopped"))
+            return finish(folder, "the set was filed before ROMarr stopped", True)
+        publish = folder.parent / disc_set_repair.waiting_name(title) if waits else final
         if publish.exists() and disc_set_repair.holds_set(publish, title, hashes, check):
             new = publish  # filed before ROMarr stopped, and checked again just now
         elif gone:
@@ -19201,12 +19294,30 @@ class ROMarr:
             try:
                 new = disc_set_repair.file_set(discs, folder.parent, title, check,
                                                name=publish.name if waits else "")
+            except disc_set_repair.DiscChanged as err:
+                # The held copy no longer has its hash: it is downloaded again,
+                # and the other discs stay held.
+                for number, h in list(held.items()):
+                    if Path(str(h.get("path") or "")) == Path(err.source):
+                        held.pop(number)
+                Path(err.source).unlink(missing_ok=True)
+                self.store.update_disc_set(game, slug, ds, [d["name"] for d in ds["discs"]
+                                                            if str(d["disc"]) not in held])
+                return stop(f"{err}; Repair With This Release downloads that disc again")
             except (OSError, ValueError) as err:
                 return stop(str(err))
         filed = sorted(new.iterdir())
         self.store.record(Event(kind="imported", game=game, platform=slug, library=label, release=release,
                                 detail=(f"{new}/ filed with {len(discs)} discs and its playlist; every "
                                         "disc has its RetroAchievements hash where it was filed")))
+        if not current():
+            # Cancelled or chosen again while the set was copied: the old folder stays.
+            detail = (f"{folder} was kept: the set request changed while {new.name} was filed; "
+                      "both folders are in the library")
+            self.store.record(Event(kind="failed", game=game, platform=slug, library=label,
+                                    release=release, detail=detail))
+            return {"ok": True, "folder": str(new), "retired": False, "detail": detail,
+                    "paths": [str(path) for path in filed]}
         entries = self._entries_for(folder, folder=True)
         result = disc_set_repair.retire_folder(folder, [root], keep=filed)
         if result.ok:
@@ -20340,8 +20451,7 @@ class ROMarr:
             dat_loaded = self._dat_entry_for(platform) is not None
             requested_game = _requested_for(queue_item)
             # A disc held for a set is not the game arriving: it is announced once the set is filed.
-            holding = bool(queue_item is not None and queue_item.game
-                           and self._disc_hold_root(platform, queue_item) is not None)
+            holding = hold_root is not None
             for outcome in outcomes:
                 if outcome.ok:
                     if outcome.sha1:
@@ -20372,6 +20482,15 @@ class ROMarr:
                                             detail=outcome.reason))
                     notify(failed(game_title, str(outcome.reason),
                                   platform=platform.slug, external_request_id=req_id))
+            set_outcome = None
+            if holding and all_ok and fulfils_base and queue_item is not None and queue_item.game:
+                # Accepted or refused before the row, the client or cleanup count
+                # this download as imported, so a refused disc keeps its download.
+                set_outcome = self._retire_replaced(queue_item, platform, outcomes, target_cfg, label)
+                if set_outcome is None:
+                    set_outcome = self._drop_stale_hold(queue_item, platform, outcomes, label)
+                if set_outcome["state"] == "refused":
+                    all_ok = False  # the row failed and what it imported was removed
             if queue_item is not None:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
@@ -20475,12 +20594,9 @@ class ROMarr:
                         pass
                 keep_roots.extend(o.destination for o in outcomes if getattr(o, "destination", None))
                 imported_jobs.append((queue_item, torrent, download_path, keep_roots))
-            set_outcome = None
-            if all_ok and fulfils_base and queue_item is not None and queue_item.game:
+            if not holding and all_ok and fulfils_base and queue_item is not None and queue_item.game:
                 # Before the rescan, so the library sees the old file gone.
-                set_outcome = self._retire_replaced(queue_item, platform, outcomes, target_cfg, label)
-                if set_outcome is not None and set_outcome["state"] == "refused":
-                    all_ok = False  # `_hold_disc` failed the row and removed what it imported
+                self._retire_replaced(queue_item, platform, outcomes, target_cfg, label)
             if all_ok:
                 kind = "romm_import" if isinstance(target_lib, Romm) else "import"
                 self.discord_bot.publish(kind, game_title, platform.slug)
@@ -25801,10 +25917,13 @@ def make_handler(service: ROMarr):
                 if cleaned is None:
                     return self._json(400, {"error": "hashes must be a list of up to 64 "
                                                      "32-character RetroAchievements hashes"})
-                try:
-                    ok = service.store.set_required_hashes(game, platform.slug, cleaned)
-                except ValueError as err:
-                    return self._json(400, {"ok": False, "error": str(err)})
+                with service._unless_set_filing(game, platform.slug) as free:
+                    if not free:
+                        return self._json(409, {"ok": False, "error": "this game's set is being filed; try again once it has finished"})
+                    try:
+                        ok = service.store.set_required_hashes(game, platform.slug, cleaned)
+                    except ValueError as err:
+                        return self._json(400, {"ok": False, "error": str(err)})
                 return self._json(200 if ok else 404, {"ok": ok, "required_hashes": cleaned})
             if route.path == "/api/v1/wanted/replacement":
                 code, result = service.request_replacement(
@@ -26415,7 +26534,11 @@ def make_handler(service: ROMarr):
                 if not game or not has_platform:
                     return self._json(400, {
                         "error": "game and platform are both required"})
-                removed = service.drop_request(game, platform)
+                known = resolve(platform) if platform else None
+                with service._unless_set_filing(game, known.slug if known else platform) as free:
+                    if not free:
+                        return self._json(409, {"deleted": False, "error": "this game's set is being filed; try again once it has finished"})
+                    removed = service.drop_request(game, platform)
                 return self._json(200 if removed else 404, {"deleted": removed})
             if route.path.startswith("/api/v1/blocklist/"):
                 # Lifting a block is a decision, so it is its own verb rather

@@ -308,9 +308,15 @@ case's `key` and the release's `hash`):
   This Release**, or the request's next search) recognises a set already
   filed by its discs' hashes and finishes, never filing it twice; any
   other folder of that name is still never filed over. While a set is being
-  filed, choosing a set for the same game again is refused until it
-  finishes, and work begun for an earlier request never changes a newer
-  one or its held discs.
+  filed, choosing a set for the same game again, changing its required
+  hashes, asking for an ordinary replacement or dropping the request is
+  refused (409) until it finishes, and work begun for an earlier request
+  never changes a newer one or its held discs. A request that changes
+  anyway while its set is copied keeps the old folder beside the new set.
+  A held disc whose copy no longer has its hash where it is filed is held
+  no more, and **Repair With This Release** downloads it again. Filed discs
+  and the playlist are created like the library's other files (mode 0666
+  less the umask), so RomM and players running as another user read them.
 - **A patched release with no base known at all**, such as a fix patch made
   for the very release you have, is built from the case's own file. So is
   one whose base is the case's own file. ROMarr

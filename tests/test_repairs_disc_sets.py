@@ -631,3 +631,184 @@ def test_a_disc_checked_for_a_request_chosen_again_meanwhile_is_not_held(service
     now = svc.store.disc_set("Shenmue", "psx")
     assert now["title"] == other["name"] and now["held"] == {}, now
     assert not [p for p in svc._disc_hold_folder("Shenmue", "psx").rglob("*") if p.is_file()]
+
+
+# -- CodeRabbit's third round: filing acts on its own request, and only safely ----
+
+def test_filing_leaves_a_newer_request_as_it_is(service, monkeypatch):
+    """A request stored between the last disc's update and filing is not filed or stopped."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    updating, other = svc.store.update_disc_set, dict(_set(europe), name="Shenmue (Europe) (Rev 1)")
+
+    def newer_after_update(*args, **kwargs):
+        done = updating(*args, **kwargs)
+        if done and len(args[2].get("held") or {}) == 3:
+            svc._request_disc_set("Shenmue", "psx", str(old), other)  # in the window before the lock
+        return done
+
+    monkeypatch.setattr(svc.store, "update_disc_set", newer_after_update)
+    item, results = _arrive(svc, downloads, 3)
+    wanted = next(w for w in svc.store.wanted if w.game == "Shenmue")
+    assert wanted.monitored, "the newer request keeps searching"
+    assert svc.store.disc_set("Shenmue", "psx")["title"] == other["name"]
+    assert _files(lib / "psx") == ["Shenmue (USA)"], "nothing filed, the old folder kept"
+
+
+def test_a_request_cancelled_while_its_set_is_filed_keeps_the_old_folder(service, monkeypatch):
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    filing, answers = disc_set_repair.file_set, []
+
+    def cancelled_while_filed(*args, **kwargs):
+        asker = threading.Thread(target=lambda: answers.append(svc.request_replacement(
+            "Shenmue", "psx", str(old / "Shenmue (USA) (Disc 1).chd"), ["f" * 32])))
+        asker.start()
+        asker.join()
+        svc.store.set_required_hashes("Shenmue", "psx", [])  # a change that bypassed the lock
+        return filing(*args, **kwargs)
+
+    monkeypatch.setattr(disc_set_repair, "file_set", cancelled_while_filed)
+    _arrive(svc, downloads, 3)
+    assert answers[0][0] == 409 and "being filed" in answers[0][1]["error"], answers
+    assert sorted(_files(lib / "psx")) == sorted([EUROPE, old.name]), "the old folder stays"
+    assert _files(old), "with everything in it"
+    events = [e["detail"] for e in svc.store.history(50) if e["kind"] == "failed"]
+    assert any("was kept: the set request changed" in d for d in events), events
+
+
+def test_a_held_disc_that_changed_is_held_no_longer(service):
+    """Its copy fails the hash check where it is filed: it is downloaded again, the others stay."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    held = svc.store.disc_set("Shenmue", "psx")["held"]
+    disc_chd(Path(held["2"]["path"]), "changed")
+    _arrive(svc, downloads, 3)
+    now = svc.store.disc_set("Shenmue", "psx")
+    assert sorted(now["held"]) == ["1", "3"], now["held"]
+    assert not Path(held["2"]["path"]).exists()
+    wanted = next(w for w in svc.store.wanted if w.game == "Shenmue")
+    assert wanted.release_names == [f"{EUROPE} (Disc 2)"], wanted.release_names
+    assert _files(lib / "psx") == ["Shenmue (USA)"]
+
+
+def test_a_same_name_set_stopped_before_taking_its_name_is_finished(service, monkeypatch):
+    svc, lib, old, owned, europe, downloads = service
+    same = dict(_set(europe), name=old.name)
+    svc.request_disc_set("Shenmue", "psx", str(old), same)
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    retiring = disc_set_repair.retire_folder
+
+    def retire_then_stop(*args, **kwargs):
+        retiring(*args, **kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(disc_set_repair, "retire_folder", retire_then_stop)
+    with pytest.raises(_Stop):
+        _arrive(svc, downloads, 3)
+    monkeypatch.undo()
+    assert _files(lib / "psx") == [f"{old.name} (replacement)"]
+    out = svc.request("Shenmue", "psx")
+    assert out["ok"] and out["filed"]["ok"], out
+    assert _files(lib / "psx") == [old.name] and not svc.store.wants("Shenmue", "psx")
+    assert [ra.rom_hash(p, "psx", old) for p in disc_set_repair.set_discs(old, {".chd"})] == europe
+
+
+def test_a_same_name_set_stopped_after_taking_its_name_is_not_filed_again(service, monkeypatch):
+    svc, lib, old, owned, europe, downloads = service
+    same = dict(_set(europe), name=old.name)
+    svc.request_disc_set("Shenmue", "psx", str(old), same)
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+
+    def stop(*a, **k):
+        raise _Stop
+
+    monkeypatch.setattr(svc.store, "finish_disc_set", stop)
+    with pytest.raises(_Stop):
+        _arrive(svc, downloads, 3)
+    monkeypatch.undo()
+    assert _files(lib / "psx") == [old.name]
+
+    def never(*a, **k):
+        raise AssertionError("filed again")
+
+    monkeypatch.setattr(disc_set_repair, "file_set", never)
+    out = svc.request("Shenmue", "psx")
+    assert out["ok"] and out["filed"]["ok"], out
+    assert _files(lib / "psx") == [old.name] and not svc.store.wants("Shenmue", "psx")
+
+
+def test_a_waiting_name_differs_from_a_long_titles_own():
+    long = "Shenmue " + "x" * 200
+    assert disc_set_repair.waiting_name(long) != disc_set_repair.folder_name(long)
+    assert len(disc_set_repair.waiting_name(long)) <= 180
+    assert disc_set_repair.waiting_name("Shenmue (USA)") == "Shenmue (USA) (replacement)"
+
+
+def test_a_disc_imported_for_a_request_cancelled_meanwhile_is_not_counted(service, monkeypatch):
+    """The hold was chosen, then the request went: the disc is neither held nor in the library."""
+    import romarr.app as app_module
+
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    confirming, sent = app_module.confirm_in_library, []
+    monkeypatch.setattr(svc, "notify", lambda message, **k: sent.append(message.title))
+
+    def cancelled_meanwhile(outcomes, root):
+        svc.store.set_required_hashes("Shenmue", "psx", [])
+        return confirming(outcomes, root)
+
+    monkeypatch.setattr(app_module, "confirm_in_library", cancelled_meanwhile)
+    item, results = _arrive(svc, downloads, 1)
+    assert item.state == "import-failed" and not item.release_fault, (item.state, item.detail)
+    assert "cancelled or changed while it was imported" in item.detail
+    assert not item.imported_paths and not any(t.startswith("Imported") for t in sent), sent
+    assert not [p for p in svc._disc_hold_folder("Shenmue", "psx").rglob("*") if p.is_file()]
+    assert _files(lib / "psx") == ["Shenmue (USA)"]
+
+
+def test_a_refused_disc_keeps_its_download(service):
+    """Refused after it imported into the hold: the download is not cleaned up as imported."""
+    svc, lib, old, owned, europe, downloads = service
+    svc._compressatorium_client = lambda: None
+    cue_folder = downloads / "cue"
+    cue_folder.mkdir()
+    cue, digest = _cue(cue_folder)
+    svc.request_disc_set("Shenmue", "psx", str(old), _set([digest, europe[1], europe[2]]))
+    item = QueueItem(game="Shenmue", platform="psx", release="Shenmue cue", indexer="x", seeders=1,
+                     state="grabbed", download_id="dl", download_client="fake-1")
+    client = _Client(cue_folder, "Shenmue cue")
+    client.remove_completed = True
+    removed = []
+    svc._remove_imported_job = lambda *job: removed.append(job)
+    svc.queue, svc.clients = [item], [client]
+    svc._import_finished()
+    assert item.state == "import-failed" and removed == [], removed
+    assert cue.exists()
+
+
+def test_a_set_filed_from_held_discs_answers_the_request_that_asked(service, monkeypatch):
+    """An integration's request reaching a set whose discs are all held gets the filed paths."""
+    svc, lib, old, owned, europe, downloads = service
+    (lib / "psx" / EUROPE).mkdir()  # in the way, so the discs stay held
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    for n in (1, 2, 3):
+        _arrive(svc, downloads, n)
+    (lib / "psx" / EUROPE).rmdir()
+    answered, sent = [], []
+    monkeypatch.setattr(svc.store, "update_seerr_request",
+                        lambda rid, **k: answered.append((rid, k["status"], k["assets"])))
+    monkeypatch.setattr(svc, "notify", lambda message, **k: sent.append(message))
+    out = svc.request("Shenmue", "psx", external_request_id="ext-1")
+    assert out["ok"], out
+    [(rid, status, assets)] = answered
+    assert (rid, status) == ("ext-1", "available") and assets == out["filed"]["paths"]
+    assert [m.external_request_id for m in sent if m.title == "Imported Shenmue"] == ["ext-1"]

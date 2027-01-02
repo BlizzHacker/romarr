@@ -140,6 +140,23 @@ def folder_name(title: str) -> str:
     return name
 
 
+#: What a set that must wait beside an old folder of its own name is called meanwhile.
+WAITING = " (replacement)"
+
+
+def waiting_name(title: str) -> str:
+    """`folder_name(title)` with `WAITING` after it, shortened first so the two always differ."""
+    return folder_name(title)[:180 - len(WAITING)].rstrip(" .") + WAITING
+
+
+class DiscChanged(ValueError):
+    """A held disc that no longer has its hash where it was copied; `source` is the held file."""
+
+    def __init__(self, message: str, source: Path):
+        super().__init__(message)
+        self.source = source
+
+
 def folder_target(current: str, roots: Iterable[Path]) -> Path:
     """Resolve the folder of a multi-disc game that may be retired, or raise ValueError.
 
@@ -212,7 +229,8 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
     there again, since those are the bytes that will be filed. Only then is
     the playlist written and the staging folder renamed into place, so the
     library sees the whole set at once or nothing. Raises FileExistsError
-    when the folder already exists, ValueError when a disc fails its check;
+    when the folder already exists, ValueError when a disc fails its check
+    (`DiscChanged`, naming it);
     the staging folder is removed either way, and `held` is left as it was.
 
     Where folders can be pinned (`PINNED`), the discs and the playlist are
@@ -239,8 +257,8 @@ def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
             _write(staging, source.name, fds, source=source)
             found = check(staging / source.name)
             if found != expected:
-                raise ValueError(f"{source.name} has RetroAchievements hash {found}, "
-                                 f"not {expected}, where it was copied; nothing was filed")
+                raise DiscChanged(f"{source.name} has RetroAchievements hash {found}, "
+                                  f"not {expected}, where it was copied; nothing was filed", source)
             names.append(source.name)
         _write(staging, f"{playlist}{PLAYLIST}", fds, text=playlist_text(names))
         # A private staging folder is made 0700; the filed one is like its neighbours.
