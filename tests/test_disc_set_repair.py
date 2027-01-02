@@ -414,3 +414,39 @@ def test_a_file_moved_onto_a_checked_name_is_not_deleted(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert not done.ok and "changed while the folder was retired" in done.detail, done
     assert (old / "Game (Disc 1).chd").read_bytes() == kept_bytes, "the filed disc was not deleted"
+
+
+def test_a_folder_retired_with_expected_discs_of_other_sizes_is_kept(tmp_path):
+    root = tmp_path / "roms"
+    old = root / "psx" / "Game"
+    owned_set(old, "Game", 2)
+    expect = {p.name: p.stat().st_size + 1 for p in sets.set_discs(old, {".chd"})}
+    done = sets.retire_folder(old, [root], expect=expect)
+    assert not done.ok and "not the folder that was chosen" in done.detail, done
+    assert len(list(old.iterdir())) == 3
+
+
+def test_a_numbered_cue_bin_folder_without_a_playlist_is_a_set(tmp_path):
+    folder = tmp_path / "Game"
+    folder.mkdir()
+    for n in (1, 2):
+        (folder / f"Game (Disc {n}).cue").write_text(f'FILE "Game (Disc {n}) (Track 1).bin" BINARY\n')
+        (folder / f"Game (Disc {n}) (Track 1).bin").write_bytes(b"\0" * 2352)
+        (folder / f"Game (Disc {n}) (Track 2).bin").write_bytes(b"\0" * 2352)
+    assert [p.name for p in sets.set_discs(folder, {".cue", ".bin"})] == ["Game (Disc 1).cue", "Game (Disc 2).cue"]
+    (folder / "Game (Disc 2) (Alt).cue").write_text("")
+    with pytest.raises(ValueError):
+        sets.set_discs(folder, {".cue", ".bin"})
+
+
+def test_disc_names_a_playlist_would_misread_are_written_so_they_read_back(tmp_path):
+    parent = tmp_path / "roms" / "psx"
+    parent.mkdir(parents=True)
+    hold = tmp_path / "held"
+    hold.mkdir()
+    held = []
+    for n, name in ((1, "#Game (Disc 1).chd"), (2, " Game (Disc 2).chd")):
+        held.append((hold / name, disc_chd(hold / name, f"odd{n}")))
+    folder = sets.file_set(held, parent, "Game", _hash)
+    assert [p.name for p in sets.set_discs(folder, {".chd"})] == [p.name for p, _ in held]
+    assert sets.holds_set(folder, "Game", [h for _, h in held], _hash)

@@ -1006,3 +1006,42 @@ def test_an_import_checked_for_one_request_is_not_dispatched_into_another(servic
     _arrive(svc, downloads, 1)
     assert answers and answers[0][0] == 409, answers
     assert svc.store.disc_set("Shenmue", "psx")["title"] == EUROPE
+
+
+# -- CodeRabbit's sixth round ------------------------------------------------------
+
+def test_a_disc_whose_staged_copy_was_cleared_meanwhile_is_not_blamed(service, monkeypatch):
+    """Choosing again or dropping clears the hold; the disc being staged there is not the release's fault."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    checking = svc._retroachievements_import_check
+
+    def cleared_first(platform, queue_item):
+        check = checking(platform, queue_item)
+
+        def run(path):
+            shutil.rmtree(svc._disc_hold_folder("Shenmue", "psx"), ignore_errors=True)
+            return check(path)
+        return run
+
+    monkeypatch.setattr(svc, "_retroachievements_import_check", cleared_first)
+    item, results = _arrive(svc, downloads, 1)
+    assert item.state == "import-failed" and not item.release_fault, (item.state, item.detail)
+
+
+def test_a_different_folder_at_the_chosen_path_is_never_retired(service):
+    """The request notes the chosen folder's discs; another folder moved to its path is kept."""
+    svc, lib, old, owned, europe, downloads = service
+    svc.request_disc_set("Shenmue", "psx", str(old), _set(europe))
+    _arrive(svc, downloads, 1)
+    _arrive(svc, downloads, 2)
+    old.rename(old.with_name("Shenmue (USA) moved"))
+    owned_set(old, "Shenmue (USA)", 2)  # another real folder, now at the chosen path
+    (old / "keep.txt").write_text("someone else's\n")
+    before = {p.name: p.read_bytes() for p in old.iterdir()}
+    _arrive(svc, downloads, 3)
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == before, "the folder at the path is untouched"
+    assert not (lib / "psx" / EUROPE).exists(), "nothing was filed"
+    assert sorted(svc.store.disc_set("Shenmue", "psx")["held"]) == ["1", "2", "3"], "the discs stay held"
+    events = [e["detail"] for e in svc.store.history(50) if e["kind"] == "failed"]
+    assert any("not the folder that was chosen" in d for d in events), events

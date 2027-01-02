@@ -18734,6 +18734,11 @@ class ROMarr:
             raise ValueError(detail)
 
         def check(path: Path) -> str | None:
+            if not path.exists() and not path.is_symlink():
+                # Removed while it was staged: a set request chosen again or
+                # dropped meanwhile cleared its hold. Not the release's fault.
+                refuse("The staged file was removed before it could be checked (its set request "
+                       "changed meanwhile); nothing was imported.", False)
             # A disc set (a cue with its tracks) is checked through its one image.
             image = retroachievements.set_image(path, platform.slug) if path.is_dir() else path
             if (image is None or not image.is_file()
@@ -19069,6 +19074,9 @@ class ROMarr:
             return 400, {"ok": False, "error": "game and platform are required"}
         if platform.slug not in retroachievements.DISCS:
             return 400, {"ok": False, "error": "only a disc platform's game is a multi-disc set"}
+        if platform.slug in disc_set_repair.NOT_HELD_AS_CHD:
+            return 400, {"ok": False, "error": f"a multi-disc {platform.name} game cannot be repaired as a set "
+                                               "yet: its discs are held as CHDs, which it cannot use"}
         discs = release.get("discs") if isinstance(release, dict) else None
         hashes = _required_hash_list([d.get("hash") for d in discs]) if isinstance(discs, list) and all(
             isinstance(d, dict) for d in discs) else None
@@ -19093,8 +19101,10 @@ class ROMarr:
                     if wanted.get(n) == h.get("hash") and Path(str(h.get("path") or "")).is_file()}
         self._clear_hold(game, platform.slug, keep=[Path(h["path"]) for h in held.values()])
         # `request` names this request, so work begun for an earlier one never writes to it.
+        # What the chosen folder held, so a different folder at its path is never retired.
+        chosen = {p.name: p.stat().st_size for p in owned}
         disc_set = {"title": title, "discs": discs, "held": held, "format_of": str(owned[0]),
-                    "request": uuid.uuid4().hex}
+                    "request": uuid.uuid4().hex, "chosen": chosen}
         missing = [d["name"] for d in discs if str(d["disc"]) not in held]
         self.store.request_replacement(game, platform.slug, str(target), hashes, names=missing,
                                        disc_set=disc_set)
@@ -19336,6 +19346,11 @@ class ROMarr:
             self.store.record(Event(kind="replaced", game=game, platform=slug, library=label, release=release,
                                     detail=f"{old} replaced by {folder}, filed before ROMarr stopped"))
             return finish(folder, "the set was filed before ROMarr stopped", True)
+        chosen = ds.get("chosen") or {}
+        changed = disc_set_repair.unlike(folder, chosen) if chosen else ""
+        if changed:
+            return stop(f"{folder} is not the folder that was chosen ({changed}); it and the held "
+                        "discs are kept: choose the repair again")
         publish = folder.parent / disc_set_repair.waiting_name(title) if waits else final
         if publish.exists() and disc_set_repair.holds_set(publish, title, hashes, check):
             new = publish  # filed before ROMarr stopped, and checked again just now
@@ -19375,7 +19390,7 @@ class ROMarr:
             return {"ok": True, "folder": str(new), "retired": False, "detail": detail,
                     "paths": [str(path) for path in filed]}
         entries = self._entries_for(folder, folder=True)
-        result = disc_set_repair.retire_folder(folder, [root], keep=filed)
+        result = disc_set_repair.retire_folder(folder, [root], keep=filed, expect=chosen)
         if result.ok:
             self._remember_retired(result.path, slug)
             for entry, rom_id in entries:

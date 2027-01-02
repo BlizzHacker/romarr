@@ -125,6 +125,11 @@ def set_discs(folder: Path, suffixes: Iterable[str]) -> list[Path]:
         found = disc_of(path.name) if path.suffix.lower() in allowed else None
         if found is not None:
             numbered.setdefault(found[1], []).append(path)
+    for n, paths in numbered.items():
+        # A cue sheet and the tracks it names are one disc, read through the cue.
+        cues = [p for p in paths if p.suffix.lower() == ".cue"]
+        if len(cues) == 1 and all(p.suffix.lower() == ".bin" for p in paths if p not in cues):
+            numbered[n] = cues
     numbers = sorted(numbered)
     if (len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1))
             or any(len(numbered[n]) != 1 for n in numbers)):
@@ -196,6 +201,11 @@ def folder_target(current: str, roots: Iterable[Path]) -> Path:
     return target
 
 
+#: Disc platforms whose sets cannot be repaired yet: every held disc is a CHD,
+#: and GameCube has no CHD hash while PSP's CHD is not recorded as playable.
+NOT_HELD_AS_CHD = frozenset({"ngc", "psp"})
+
+
 #: Whether folders can be opened one component at a time without following links
 #: (POSIX). Elsewhere, such as Windows, paths are used as they are; see SECURITY.md.
 PINNED = (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
@@ -223,8 +233,12 @@ def _pin(folder: Path, root: Path) -> list[int]:
 
 
 def playlist_text(names: Sequence[str]) -> str:
-    """An `.m3u` listing the discs beside it, one per line, as the library's playlists are."""
-    return "".join(f"{name}\n" for name in names)
+    """An `.m3u` listing the discs beside it, one per line, as the library's playlists are.
+
+    A name a playlist would read otherwise (one starting with `#`, a comment,
+    or with a space) is written as `./name`.
+    """
+    return "".join(f"./{name}\n" if name[:1] in ("#", " ", "\t") else f"{name}\n" for name in names)
 
 
 def file_set(held: Sequence[tuple[Path, str]], parent: Path, title: str,
@@ -400,7 +414,20 @@ def _write(folder: Path, name: str, fds: list[int], *, source: Path | None = Non
                 shutil.copyfileobj(data, out, 1 << 20)
 
 
-def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()) -> Retired:
+def unlike(folder: Path, expect: Mapping[str, int]) -> str:
+    """Why `folder` is not the one whose discs were `expect` (name to size), or "" when it is."""
+    for name, size in expect.items():
+        try:
+            found = os.lstat(Path(folder) / name)
+        except OSError:
+            return f"{name} is gone"
+        if not stat.S_ISREG(found.st_mode) or found.st_size != size:
+            return f"{name} changed"
+    return ""
+
+
+def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = (),
+                  expect: Mapping[str, int] | None = None) -> Retired:
     """Delete a replaced set's folder: every file in it, then the folder. Never raises.
 
     The folder must still be one `folder_target` accepts, hold only regular
@@ -443,6 +470,10 @@ def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()
                 kept_ids.add((seen.st_dev, seen.st_ino))
             except OSError:
                 continue
+        for name, size in (expect or {}).items():
+            # Through the opened folder: still the one chosen, by its discs' names and sizes.
+            if name not in found or not stat.S_ISREG(found[name].st_mode) or found[name].st_size != size:
+                return Retired(False, shown, "not retired: it is not the folder that was chosen")
         for name in names:
             if not stat.S_ISREG(found[name].st_mode):
                 return Retired(False, shown, f"not retired: it holds {name}, which is not a plain file")
