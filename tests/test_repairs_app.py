@@ -5,6 +5,7 @@ import hashlib
 import json
 import threading
 import zipfile
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -180,6 +181,46 @@ def test_a_fetched_or_uploaded_patch_can_replace_the_old_file(library):
     assert result["replaced"]["ok"] is True and not old_ct.exists()
     assert base.read_bytes() == SNES_BASE, "the clean base stays"
     assert base.with_name("Clock Tower (Japan) [English].sfc").read_bytes() == SNES_TARGET
+
+
+def test_a_handoff_case_repaired_with_a_release_it_does_not_list_is_confirmed(library):
+    """The handoff names one release; the library now holds another the game supports."""
+    svc, root, rev1, base, old_ct = library
+    item = handoff_for(old_ct)
+    item["items"][0]["candidates"] = [{"name": "Clock Tower (Japan) (Rev 9)", "expected_hash": "c" * 32,
+                                       "english": "unknown", "english_detail": ""}]
+    other = json.loads(json.dumps(item["items"][0]))
+    other.update(game_id=9999, current_file={**other["current_file"], "hash": "d" * 32})
+    item["items"].append(other)
+    assert svc.save_repairs_handoff(item)[0] == 200
+    old_ct.unlink()
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.file_name != old_ct.name], 0, "")
+    cases = {c["game_id"]: c for c in svc.repair_cases()["cases"]}
+    assert cases[2374]["state"] == "confirmed", "the clean base in the library is a supported release of the game"
+    assert cases[9999]["state"] == "missing", "a supported file of another game confirms nothing"
+
+
+def test_another_release_confirms_nothing_while_the_old_file_may_be_there_unread(library, monkeypatch):
+    """A partial library read, or an old file ROMarr could not hash, is not a repaired case."""
+    svc, root, rev1, base, old_ct = library
+    item = handoff_for(old_ct)
+    item["items"][0]["candidates"] = [{"name": "Clock Tower (Japan) (Rev 9)", "expected_hash": "c" * 32,
+                                       "english": "unknown", "english_detail": ""}]
+    assert svc.save_repairs_handoff(item)[0] == 200
+    real = ra.rom_hash
+    monkeypatch.setattr(ra, "rom_hash", lambda path, *a, **k: None if Path(path).name == old_ct.name
+                        else real(path, *a, **k))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "the old file is in the library, only unread"
+    monkeypatch.setattr(ra, "rom_hash", real)
+    old_ct.unlink()
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.file_name != old_ct.name], 0, "")
+    svc._library_partial = True
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "the library is still being read"
+    svc._library_partial = False
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed"
 
 
 def test_a_confirmed_case_keeps_its_log(library):
@@ -394,3 +435,96 @@ def test_the_steps_read_the_whole_attempt_not_only_the_log(library):
     [alien] = svc.repair_cases()["cases"]
     assert len(alien["history"]) == 5, "the log stays short"
     assert alien["progress"]["stages"][0]["summary"] == "On Wanted", "the request is still found"
+
+
+def _only_listing_the_game_elsewhere(svc, old_ct):
+    item = handoff_for(old_ct)
+    item["items"][0]["candidates"] = [{"name": "Clock Tower (Japan) (Rev 9)", "expected_hash": "c" * 32,
+                                       "english": "unknown", "english_detail": ""}]
+    assert svc.save_repairs_handoff(item)[0] == 200
+
+
+def test_the_library_list_and_its_partial_flag_are_read_together(library, monkeypatch):
+    """A complete list published while a partial one is hashed does not make that one count as whole."""
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    full = svc._library_cache
+    svc._library_cache = ([g for g in full[0] if g.file_name != old_ct.name], 0, "")
+    svc._library_partial = True
+    reading = svc._library_ra_files
+
+    def published_meanwhile(*args, **kwargs):
+        out = reading(*args, **kwargs)
+        svc._library_cache, svc._library_partial = full, False
+        return out
+
+    monkeypatch.setattr(svc, "_library_ra_files", published_meanwhile)
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "judged by the partial list it read"
+
+
+def test_an_unread_file_of_the_same_name_in_another_library_confirms_nothing_away(library, monkeypatch, tmp_path):
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    old_ct.unlink()
+    other = tmp_path / "other"
+    (other / "snes").mkdir(parents=True)
+    (other / "snes" / old_ct.name).write_bytes(b"")
+    rows = [g for g in svc._library_cache[0] if g.file_name != old_ct.name]
+    rows.append(Game(str(other / "snes" / old_ct.name), old_ct.stem, platform="snes", library_id="folder2",
+                     source="Other", local_path=str(other / "snes" / old_ct.name), file_name=old_ct.name))
+    svc.game_libraries = svc.game_libraries + [({"id": "folder2", "name": "Other", "path": str(other)},
+                                                FolderLibrary(FolderConfig(root=str(other))))]
+    svc._library_cache = (rows, 0, "")
+    assert svc.library_for("snes")[0]["id"] == "folder1"
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed", "judged in the library the platform imports into"
+
+
+def test_an_old_file_that_cannot_be_read_is_not_taken_for_gone(library, monkeypatch):
+    """A file ROMarr cannot reach (a folder it may not read) may still be there; a deleted one is gone."""
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    owned = svc._owned_media
+    monkeypatch.setattr(svc, "_owned_media", lambda row, slug: "unreadable" if row.file_name == old_ct.name
+                        else owned(row, slug))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "it is still there, only unreadable"
+    old_ct.unlink()
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed", "a row left for a deleted file does not hold the case open"
+
+
+def test_a_row_named_only_by_its_file_is_not_taken_for_gone_either(library, monkeypatch):
+    """A server's row carries a file name, found under the library's path; it is checked there."""
+    from dataclasses import replace as changed
+
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    rows = [changed(g, local_path="") if g.file_name == old_ct.name else g for g in svc._library_cache[0]]
+    svc._library_cache = (rows, 0, "")
+    owned = svc._owned_media
+    monkeypatch.setattr(svc, "_owned_media", lambda row, slug: "unreadable" if row.file_name == old_ct.name
+                        else owned(row, slug))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "it is still there under the library's path"
+    old_ct.unlink()
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "confirmed"
+
+
+def test_an_unreadable_file_under_another_name_holds_the_case_open(library, monkeypatch):
+    """A handoff's file name need not be the library's; a file that could not be read may be the old one."""
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    renamed = old_ct.with_name("Clock Tower (renamed).sfc")
+    old_ct.rename(renamed)
+    rows = [g for g in svc._library_cache[0] if g.file_name != old_ct.name]
+    rows.append(Game(str(renamed), renamed.stem, platform="snes", library_id="folder1", source="ROMs",
+                     local_path=str(renamed), file_name=renamed.name))
+    svc._library_cache = (rows, 0, "")
+    owned = svc._owned_media
+    monkeypatch.setattr(svc, "_owned_media", lambda row, slug: "unreadable" if row.file_name == renamed.name
+                        else owned(row, slug))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "the unreadable file may be the old one"

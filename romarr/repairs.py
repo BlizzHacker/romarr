@@ -341,9 +341,17 @@ def identity(item: Case | Candidate) -> str:
     return item.hash if isinstance(item, Candidate) else item.current_hash
 
 
-def case_state(case: Case, *, library_hashes: Container[str], requested: Container[str]) -> str:
+def case_state(case: Case, *, library_hashes: Container[str], requested: Container[str],
+               supported_games: Container[int] = ()) -> str:
     """Where the repair stands, from the library's identities on the case's platform
-    (see `identity`) and the files Wanted replacement requests point at."""
+    (see `identity`) and the files Wanted replacement requests point at.
+
+    `supported_games` are the RetroAchievements games a single file on the
+    platform is a supported release of. Once the old file is gone, any of them
+    repairs a single-file case, not only its own candidates: a handoff lists the
+    releases RAChecker knew, and a repair may bring in one it did not, such as a
+    patched translation. A disc set is repaired only by a whole supported set.
+    """
     # A set is replaced only by a whole set: a loose disc a handoff named beside it counts for nothing.
     candidates = [c for c in case.candidates if c.discs] if case.discs else case.candidates
     supported = any(identity(c) in library_hashes for c in candidates)
@@ -353,6 +361,8 @@ def case_state(case: Case, *, library_hashes: Container[str], requested: Contain
         if case.current_file and case.current_file in requested:
             return "requested"
         return "open"
+    if not supported and not case.discs and case.game_id in supported_games:
+        supported = True
     return "confirmed" if supported else "missing"
 
 

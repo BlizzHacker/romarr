@@ -209,7 +209,9 @@ ranked by your criteria. Cases come from two places:
 
 A case is **Open**, **Requested** (a replacement is on Wanted), **A supported
 copy is already in the library** (beside the old file, perhaps in another
-language), **Confirmed** (the old file is gone and a supported copy is in), or
+language), **Confirmed** (the old file is gone and a supported copy is in, of any release
+RetroAchievements supports for the game, not only those the case lists; a multi-disc
+game only by a whole supported set), or
 **Not in this library**. Every state with the old file present offers the
 actions. The page shows a case's state as **Open**, **In Progress**, **Needs
 Attention**, **Retrying**, **Supported Copy Present**, or **Repaired**, beside

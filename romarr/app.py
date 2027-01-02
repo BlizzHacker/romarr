@@ -8387,6 +8387,21 @@ class ROMarr:
         finally:
             catalogue.hash_slots.release()
 
+    def _row_file(self, row, slug: str) -> Path | None:
+        """Where a library row's file would be, found as `_owned_media` finds it, or None."""
+        if row.local_path:
+            return Path(row.local_path)
+        entry = self._library_source(row.source, row.library_id)
+        cfg = entry[0] if entry else {}
+        if not cfg.get("path") or not row.file_name or Path(row.file_name).name != row.file_name:
+            return None
+        try:
+            root = self.library_root(cfg)
+            return platform_dir(root, slug, layout=self.library_layout(cfg),
+                                platform_folders=self.platform_folders(cfg)) / row.file_name
+        except (OSError, RuntimeError, ValueError):
+            return None
+
     def _owned_media(self, row, slug: str, *, folder: bool = False) -> tuple[Path, Path] | str:
         """The one local file a library row names and its library root, or why not.
 
@@ -8483,13 +8498,19 @@ class ROMarr:
     def _repairs_handoff_path(self) -> Path:
         return Path(self.store.path).parent / "repairs-handoff.json"
 
-    def _library_ra_files(self) -> list[dict]:
+    def _library_ra_files(self, unchecked: dict[str, set[tuple[str, str, str]]] | None = None,
+                          rows: list | None = None) -> list[dict]:
         """Each local library file ROMarr can hash for RetroAchievements, with its hash.
 
         Hashes are cached by path, size and modification time, so only new or
         changed files are read again. The cache is kept on disk as well, so a
         restart does not read the whole library again. Rows ROMarr cannot read
-        are left out.
+        are left out; with `unchecked`, the (library id, name, why) of files
+        that are there but were not hashed are added to it by platform: why is
+        "access" when the file could not be read or waited too long for a hash
+        slot, "nohash" when it was read and has no hash (a format ROMarr cannot
+        hash). A file that is gone is not unchecked. `rows`
+        is the library list to read, when the caller took it already.
         """
         cache = self.__dict__.get("_ra_hash_cache")
         if cache is None:
@@ -8497,17 +8518,31 @@ class ROMarr:
         added = 0
         seen: set[str] = set()
         out = []
-        for row in list((self._library_cache or (None,))[0] or ()):
+        if rows is None:
+            rows = list((self._library_cache or (None,))[0] or ())
+        for row in rows:
             slug = self._slug_of(row)
             if slug not in retroachievements.CHECKED or not self._is_local(row):
                 continue
             owned = self._owned_media(row, slug)
-            if isinstance(owned, str) or str(owned[0]) in seen:
+            if isinstance(owned, str):
+                where = self._row_file(row, slug) if owned == "unreadable" else None
+                if unchecked is not None and where is not None and _maybe_there(str(where)):
+                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), where.name, "access"))
+                continue
+            if str(owned[0]) in seen:
                 continue
             path, root = owned
             digest, new = self._cached_ra_hash(cache, path, slug, root)
             added += new
             if not digest:
+                if unchecked is not None and _maybe_there(str(path)):  # a file that is gone is not unchecked
+                    try:  # read with no hash (cached as ""), or not read at all
+                        stamp = (str(path), *retroachievements.cache_stamp(path))
+                        why = "nohash" if cache.get(stamp) == "" else "access"
+                    except (OSError, ValueError):
+                        why = "access"
+                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), path.name, why))
                 continue
             seen.add(str(path))
             out.append({"platform": slug, "path": str(path), "name": path.name, "hash": digest, "row": row,
@@ -8613,6 +8648,11 @@ class ROMarr:
             except OSError:
                 log.warning("the RetroAchievements hash cache could not be saved")
 
+    def _import_library_id(self, platform: str) -> str:
+        """The id of the library a platform's imports go to, or "" when none is routed."""
+        entry = self.library_for(platform)
+        return str((entry[0] if entry else {}).get("id") or "")
+
     def _preferred_copies(self, files: list[dict]) -> tuple[list[dict], dict[tuple[str, str], list[str]]]:
         """The files repairs act on, one per platform and hash, and where other copies are.
 
@@ -8621,13 +8661,7 @@ class ROMarr:
         a copy elsewhere is listed, never repaired, and never stands in for a
         copy the target library no longer has.
         """
-        targets: dict[str, str] = {}
-
-        def target(platform: str) -> str:
-            if platform not in targets:
-                entry = self.library_for(platform)
-                targets[platform] = str((entry[0] if entry else {}).get("id") or "")
-            return targets[platform]
+        target = self._import_library_id
 
         groups: dict[tuple[str, str], list[dict]] = {}
         for f in files:
@@ -8677,7 +8711,14 @@ class ROMarr:
         See docs/RETROACHIEVEMENTS.md. A case's state comes from the library
         and Wanted; its log is the game's recent History.
         """
-        files = self._library_ra_files()
+        # Another release of the game confirms a case only once the whole
+        # library was read: a partial list may not have reached the old file.
+        # The list and its flag are taken together, as they are published.
+        with self._LIBRARY_PUBLISH_LOCK:
+            rows = list((self._library_cache or (None,))[0] or ())
+            partial = bool(getattr(self, "_library_partial", False))
+        unchecked: dict[str, set[tuple[str, str, str]]] = {}
+        files = self._library_ra_files(unchecked, rows=rows)
         preferred, also_at = self._preferred_copies(files)
         sets = self._library_ra_sets()
         preferred_sets, sets_also_at = self._preferred_copies(sets)
@@ -8709,9 +8750,12 @@ class ROMarr:
                 return None
             return game, listed["releases"]
 
+        #: The RetroAchievements games each platform has a supported single file of.
+        supported_games: dict[str, set[int]] = {}
         for f in preferred if key else ():
             found = self._ra_catalogue.check(f["platform"], key, f["hash"])
             if found.get("status") == "available":
+                supported_games.setdefault(f["platform"], set()).add(found.get("game_id"))
                 continue
             if found.get("status") != "no_match":
                 summary["skipped"] += 1
@@ -8780,6 +8824,16 @@ class ROMarr:
             if "handoff" in case.sources and "romarr" not in case.sources and key:
                 title = self._ra_catalogue.title(case.platform, key, case.game_id) or title
             ranked, hidden = self._repair_candidates(case)
+            # Not while the old file may be in the library unread: the library
+            # its platform imports into, as the rest of the case is judged.
+            target = self._import_library_id(case.platform)
+            unread = [(name, why) for library_id, name, why in unchecked.get(case.platform, ())
+                      if not target or library_id == target]
+            # A file that could not be read may be the old one under any name;
+            # one read with no hash is a format the old file's hash did not come from.
+            confirming = (() if partial or any(why == "access" for _, why in unread)
+                          or case.current_name in {name for name, _ in unread}
+                          else supported_games.get(case.platform, set()))
             row = case.to_dict()
             known = resolve(case.platform)
             row.update(title=title, hidden=hidden, multi_disc=self._multi_disc_releases(case),
@@ -8792,7 +8846,7 @@ class ROMarr:
                        also_at=(sets_also_at if case.discs else also_at).get(
                            (case.platform, repairs.identity(case)), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
-                                                requested=requested),
+                                                requested=requested, supported_games=confirming),
                        candidates=[self._repair_candidate(case, c, bases) for c in ranked],
                        history=self._repair_history(recent, case, title),
                        # A repaired case's own file is gone: its supported copy's cover stands in.
@@ -20829,6 +20883,19 @@ def _damaged_archive(failure) -> bool:
     """Whether an import failure says the archive is damaged; see `library.archive_damaged`."""
     from .library import archive_damaged
     return archive_damaged(failure)
+
+
+def _maybe_there(path: str) -> bool:
+    """Whether a file might still be at `path`: anything but its proven absence says so."""
+    if not path:
+        return False
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return True
 
 
 def _patched_release_name(listed: str, staged: Path) -> str:
