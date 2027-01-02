@@ -511,3 +511,20 @@ def test_a_row_named_only_by_its_file_is_not_taken_for_gone_either(library, monk
     old_ct.unlink()
     [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
     assert ct["state"] == "confirmed"
+
+
+def test_an_unreadable_file_under_another_name_holds_the_case_open(library, monkeypatch):
+    """A handoff's file name need not be the library's; a file that could not be read may be the old one."""
+    svc, root, rev1, base, old_ct = library
+    _only_listing_the_game_elsewhere(svc, old_ct)
+    renamed = old_ct.with_name("Clock Tower (renamed).sfc")
+    old_ct.rename(renamed)
+    rows = [g for g in svc._library_cache[0] if g.file_name != old_ct.name]
+    rows.append(Game(str(renamed), renamed.stem, platform="snes", library_id="folder1", source="ROMs",
+                     local_path=str(renamed), file_name=renamed.name))
+    svc._library_cache = (rows, 0, "")
+    owned = svc._owned_media
+    monkeypatch.setattr(svc, "_owned_media", lambda row, slug: "unreadable" if row.file_name == renamed.name
+                        else owned(row, slug))
+    [ct] = [c for c in svc.repair_cases()["cases"] if c["game_id"] == 2374]
+    assert ct["state"] == "missing", "the unreadable file may be the old one"

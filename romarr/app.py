@@ -8496,16 +8496,18 @@ class ROMarr:
     def _repairs_handoff_path(self) -> Path:
         return Path(self.store.path).parent / "repairs-handoff.json"
 
-    def _library_ra_files(self, unchecked: dict[str, set[tuple[str, str]]] | None = None,
+    def _library_ra_files(self, unchecked: dict[str, set[tuple[str, str, str]]] | None = None,
                           rows: list | None = None) -> list[dict]:
         """Each local library file ROMarr can hash for RetroAchievements, with its hash.
 
         Hashes are cached by path, size and modification time, so only new or
         changed files are read again. The cache is kept on disk as well, so a
         restart does not read the whole library again. Rows ROMarr cannot read
-        are left out; with `unchecked`, the (library id, name) of files that
-        are there but were not hashed (no hash slot in time, or no hash) are
-        added to it by platform. A file that is gone is not unchecked. `rows`
+        are left out; with `unchecked`, the (library id, name, why) of files
+        that are there but were not hashed are added to it by platform: why is
+        "access" when the file could not be read or waited too long for a hash
+        slot, "nohash" when it was read and has no hash (a format ROMarr cannot
+        hash). A file that is gone is not unchecked. `rows`
         is the library list to read, when the caller took it already.
         """
         cache = self.__dict__.get("_ra_hash_cache")
@@ -8524,7 +8526,7 @@ class ROMarr:
             if isinstance(owned, str):
                 where = self._row_file(row, slug) if owned == "unreadable" else None
                 if unchecked is not None and where is not None and _maybe_there(str(where)):
-                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), where.name))
+                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), where.name, "access"))
                 continue
             if str(owned[0]) in seen:
                 continue
@@ -8533,7 +8535,12 @@ class ROMarr:
             added += new
             if not digest:
                 if unchecked is not None and _maybe_there(str(path)):  # a file that is gone is not unchecked
-                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), path.name))
+                    try:  # read with no hash (cached as ""), or not read at all
+                        stamp = (str(path), *retroachievements.cache_stamp(path))
+                        why = "nohash" if cache.get(stamp) == "" else "access"
+                    except (OSError, ValueError):
+                        why = "access"
+                    unchecked.setdefault(slug, set()).add((str(getattr(row, "library_id", "") or ""), path.name, why))
                 continue
             seen.add(str(path))
             out.append({"platform": slug, "path": str(path), "name": path.name, "hash": digest, "row": row,
@@ -8708,7 +8715,7 @@ class ROMarr:
         with self._LIBRARY_PUBLISH_LOCK:
             rows = list((self._library_cache or (None,))[0] or ())
             partial = bool(getattr(self, "_library_partial", False))
-        unchecked: dict[str, set[tuple[str, str]]] = {}
+        unchecked: dict[str, set[tuple[str, str, str]]] = {}
         files = self._library_ra_files(unchecked, rows=rows)
         preferred, also_at = self._preferred_copies(files)
         sets = self._library_ra_sets()
@@ -8741,7 +8748,7 @@ class ROMarr:
                 return None
             return game, listed["releases"]
 
-        #: The RetroAchievements games each platform has a supported file of.
+        #: The RetroAchievements games each platform has a supported single file of.
         supported_games: dict[str, set[int]] = {}
         for f in preferred if key else ():
             found = self._ra_catalogue.check(f["platform"], key, f["hash"])
@@ -8818,9 +8825,12 @@ class ROMarr:
             # Not while the old file may be in the library unread: the library
             # its platform imports into, as the rest of the case is judged.
             target = self._import_library_id(case.platform)
-            unread = {name for library_id, name in unchecked.get(case.platform, ())
-                      if not target or library_id == target}
-            confirming = (() if partial or case.current_name in unread
+            unread = [(name, why) for library_id, name, why in unchecked.get(case.platform, ())
+                      if not target or library_id == target]
+            # A file that could not be read may be the old one under any name;
+            # one read with no hash is a format the old file's hash did not come from.
+            confirming = (() if partial or any(why == "access" for _, why in unread)
+                          or case.current_name in {name for name, _ in unread}
                           else supported_games.get(case.platform, set()))
             row = case.to_dict()
             known = resolve(case.platform)
