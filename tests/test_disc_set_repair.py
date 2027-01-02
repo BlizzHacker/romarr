@@ -471,3 +471,31 @@ def test_the_chosen_folder_is_known_by_its_cues_tracks_and_times_too(tmp_path):
     track.write_bytes(b"\1" * 2352)  # the same size, patched
     os.utime(track, ns=(1, 1))
     assert sets.unlike(folder, chosen) == f"{track.name} changed"
+
+
+def test_a_cue_naming_its_track_with_a_dot_slash_is_read_as_beside_it(tmp_path):
+    folder = tmp_path / "Game"
+    folder.mkdir()
+    for n in (1, 2):
+        (folder / f"Game (Disc {n}).cue").write_text(f'FILE "./Game (Disc {n}).bin" BINARY\n')
+        (folder / f"Game (Disc {n}).bin").write_bytes(b"\0" * 2352)
+    discs = sets.set_discs(folder, {".cue", ".bin"})
+    assert [p.name for p in discs] == ["Game (Disc 1).cue", "Game (Disc 2).cue"]
+    assert sorted(sets.chosen_files(discs)) == sorted(p.name for p in folder.iterdir())
+    assert sets.cue_tracks(folder / "Game (Disc 1).cue") == ["Game (Disc 1).bin"]
+    (folder / "x.cue").write_text('FILE "./../outside.bin" BINARY\nFILE "./sub/x.bin" BINARY\n')
+    assert sets.cue_tracks(folder / "x.cue") == [], "still never a path out of the folder"
+
+
+def test_a_chosen_folder_is_never_recorded_in_part(tmp_path):
+    folder = tmp_path / "Game"
+    folder.mkdir()
+    cue = folder / "Game (Disc 1).cue"
+    cue.write_text('FILE "Game (Disc 1).bin" BINARY\n')
+    with pytest.raises(OSError):
+        sets.chosen_files([folder / "Game (Disc 2).chd"])  # a disc that cannot be looked at
+    chosen = sets.chosen_files([cue])
+    assert chosen["Game (Disc 1).bin"] is None, "a named track that is not there is noted absent"
+    assert sets.unlike(folder, chosen) == ""
+    (folder / "Game (Disc 1).bin").write_bytes(b"\0" * 2352)
+    assert sets.unlike(folder, chosen) == "Game (Disc 1).bin appeared"

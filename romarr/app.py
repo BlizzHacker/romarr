@@ -19102,7 +19102,10 @@ class ROMarr:
         self._clear_hold(game, platform.slug, keep=[Path(h["path"]) for h in held.values()])
         # `request` names this request, so work begun for an earlier one never writes to it.
         # What the chosen folder held, so a different folder at its path is never retired.
-        chosen = disc_set_repair.chosen_files(owned)
+        try:
+            chosen = disc_set_repair.chosen_files(owned)
+        except OSError as err:
+            return 400, {"ok": False, "error": f"folder: a disc could not be looked at ({err.strerror or err})"}
         disc_set = {"title": title, "discs": discs, "held": held, "format_of": str(owned[0]),
                     "request": uuid.uuid4().hex, "chosen": chosen}
         missing = [d["name"] for d in discs if str(d["disc"]) not in held]

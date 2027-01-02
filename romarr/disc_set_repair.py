@@ -106,24 +106,33 @@ def cue_tracks(cue: Path) -> list[str]:
         match = _CUE_FILE.fullmatch(line)
         if match:
             name = (match[1] or match[2]).replace("\\", "/")
-            if "/" not in name and name not in (".", ".."):
+            while name.startswith("./"):
+                name = name[2:]  # `./track.bin` is beside the cue too
+            if name and "/" not in name and name not in (".", ".."):
                 names.append(name)
     return names
 
 
-def chosen_files(discs: Iterable[Path]) -> dict[str, list[int]]:
+def chosen_files(discs: Iterable[Path]) -> dict[str, list[int] | None]:
     """What a chosen folder's discs are, to know it again: each disc and each track
-    its cue names, by name, size and modification time."""
-    out = {}
+    its cue names, by name, size and modification time.
+
+    Raises OSError when a disc cannot be looked at, so a folder is never
+    chosen on a partial record. A track its cue names that is not there is
+    noted as None, absent, and must stay so.
+    """
+    out: dict[str, list[int] | None] = {}
     for disc in discs:
         disc = Path(disc)
-        names = [disc.name, *(cue_tracks(disc) if disc.suffix.lower() == ".cue" else ())]
-        for name in names:
+        found = os.lstat(disc)
+        out[disc.name] = [found.st_size, found.st_mtime_ns]
+        for name in (cue_tracks(disc) if disc.suffix.lower() == ".cue" else ()):
             try:
-                found = os.lstat(disc.parent / name)
-            except OSError:
+                track = os.lstat(disc.parent / name)
+            except FileNotFoundError:
+                out.setdefault(name, None)
                 continue
-            out[name] = [found.st_size, found.st_mtime_ns]
+            out[name] = [track.st_size, track.st_mtime_ns]
     return out
 
 
@@ -465,8 +474,14 @@ def unlike(folder: Path, expect: Mapping[str, object]) -> str:
     for name, noted in expect.items():
         try:
             found = os.lstat(Path(folder) / name)
-        except OSError:
+        except FileNotFoundError:
+            if noted is None:
+                continue  # absent then, absent now
             return f"{name} is gone"
+        except OSError:
+            return f"{name} cannot be looked at"
+        if noted is None:
+            return f"{name} appeared"
         if not _same(found, noted):
             return f"{name} changed"
     return ""
@@ -518,7 +533,7 @@ def retire_folder(folder: Path, roots: Iterable[Path], keep: Iterable[Path] = ()
                 continue
         for name, noted in (expect or {}).items():
             # Through the opened folder: still the one chosen (see `chosen_files`).
-            if name not in found or not _same(found[name], noted):
+            if (name in found) != (noted is not None) or (noted is not None and not _same(found[name], noted)):
                 return Retired(False, shown, "not retired: it is not the folder that was chosen")
         for name in names:
             if not stat.S_ISREG(found[name].st_mode):
