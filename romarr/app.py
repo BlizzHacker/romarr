@@ -8707,9 +8707,12 @@ class ROMarr:
                 return None
             return game, listed["releases"]
 
+        #: The RetroAchievements games each platform has a supported file of.
+        supported_games: dict[str, set[int]] = {}
         for f in preferred if key else ():
             found = self._ra_catalogue.check(f["platform"], key, f["hash"])
             if found.get("status") == "available":
+                supported_games.setdefault(f["platform"], set()).add(found.get("game_id"))
                 continue
             if found.get("status") != "no_match":
                 summary["skipped"] += 1
@@ -8790,7 +8793,8 @@ class ROMarr:
                        also_at=(sets_also_at if case.discs else also_at).get(
                            (case.platform, repairs.identity(case)), []),
                        state=repairs.case_state(case, library_hashes=hashes.get(case.platform, set()),
-                                                requested=requested),
+                                                requested=requested,
+                                                supported_games=supported_games.get(case.platform, set())),
                        candidates=[self._repair_candidate(case, c, bases) for c in ranked],
                        history=self._repair_history(recent, case, title),
                        # A repaired case's own file is gone: its supported copy's cover stands in.

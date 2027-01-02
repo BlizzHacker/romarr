@@ -182,6 +182,23 @@ def test_a_fetched_or_uploaded_patch_can_replace_the_old_file(library):
     assert base.with_name("Clock Tower (Japan) [English].sfc").read_bytes() == SNES_TARGET
 
 
+def test_a_handoff_case_repaired_with_a_release_it_does_not_list_is_confirmed(library):
+    """The handoff names one release; the library now holds another the game supports."""
+    svc, root, rev1, base, old_ct = library
+    item = handoff_for(old_ct)
+    item["items"][0]["candidates"] = [{"name": "Clock Tower (Japan) (Rev 9)", "expected_hash": "c" * 32,
+                                       "english": "unknown", "english_detail": ""}]
+    other = json.loads(json.dumps(item["items"][0]))
+    other.update(game_id=9999, current_file={**other["current_file"], "hash": "d" * 32})
+    item["items"].append(other)
+    assert svc.save_repairs_handoff(item)[0] == 200
+    old_ct.unlink()
+    svc._library_cache = ([g for g in svc._library_cache[0] if g.file_name != old_ct.name], 0, "")
+    cases = {c["game_id"]: c for c in svc.repair_cases()["cases"]}
+    assert cases[2374]["state"] == "confirmed", "the clean base in the library is a supported release of the game"
+    assert cases[9999]["state"] == "missing", "a supported file of another game confirms nothing"
+
+
 def test_a_confirmed_case_keeps_its_log(library):
     svc, root, rev1, base, old_ct = library
     assert svc.save_repairs_handoff(handoff_for(old_ct))[0] == 200
